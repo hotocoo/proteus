@@ -1,0 +1,358 @@
+diff --git a/host/vulkan/async_pipelines.h b/host/vulkan/async_pipelines.h
+new file mode 100644
+index 0000000..dd6ac8c
+--- /dev/null
++++ b/host/vulkan/async_pipelines.h
+@@ -0,0 +1,331 @@
++// Graphics pipelines built off the guest's render thread (GFXSTREAM_ASYNC_PIPELINES=1).
++//
++// A game makes a pipeline when it first draws with it, and building one (SPIR-V to the driver's
++// code, then the GPU's) took 5-20 ms, often several in one frame: the guest's frame waited for all
++// of them. Here vkCreateGraphicsPipelines hands back a stand-in at once and a worker builds the
++// real pipeline. Until it is built, a command buffer that binds it leaves out its draws (what it
++// draws shows a few frames late); then it binds the real one. Destroying the pipeline waits for its
++// build, and destroying what a build reads (shader modules, layouts, render passes, caches) is put
++// off until the builds that read it are done, as the guest may destroy those as soon as creation
++// returns.
++#pragma once
++
++#include <condition_variable>
++#include <cstdlib>
++#include <deque>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++#include "gfxstream/BumpPool.h"
++#include "goldfish_vk_deepcopy.h"
++#include "goldfish_vk_dispatch.h"
++
++namespace gfxstream {
++namespace host {
++namespace vk {
++namespace async_pipelines {
++
++// Builds running at once: enough to keep up with a burst, few enough to leave the guest its cores.
++constexpr int kWorkers = 4;
++
++struct Pending {
++    std::mutex mutex;
++    std::condition_variable built;
++    bool done = false;
++    VkPipeline real = VK_NULL_HANDLE;
++    gfxstream::base::BumpPool pool;
++    VkGraphicsPipelineCreateInfo info{};
++    VkDevice device = VK_NULL_HANDLE;
++    VkPipelineCache cache = VK_NULL_HANDLE;
++    // The objects its build reads (shader modules, layout, render pass, cache).
++    std::vector<uint64_t> uses;
++};
++
++struct State {
++    VulkanDispatch original{};
++    std::mutex mutex;
++        std::condition_variable work;
++    std::deque<Pending*> queue;
++    // How many builds in progress read each object.
++    std::unordered_map<uint64_t, int> inUse;
++    // Objects the guest destroyed while a build still read them: destroyed after that build.
++    std::unordered_map<uint64_t, std::function<void()>> doomed;
++    std::unordered_set<Pending*> pending;
++    // Command buffers whose bound pipeline is still being built: their draws are left out.
++    std::unordered_set<VkCommandBuffer> skipping;
++    std::vector<std::thread> workers;
++};
++
++inline State& state() {
++    static State* s = new State();  // never freed: workers may outlive static destructors
++    return *s;
++}
++
++inline Pending* asPending(VkPipeline pipeline) {
++    auto* candidate = reinterpret_cast<Pending*>(pipeline);
++    auto& s = state();
++    std::lock_guard<std::mutex> lock(s.mutex);
++    return s.pending.count(candidate) ? candidate : nullptr;
++}
++
++inline void build(Pending* p) {
++    VkPipeline real = VK_NULL_HANDLE;
++    VkResult result = state().original.vkCreateGraphicsPipelines(p->device, p->cache, 1, &p->info,
++                                                                 nullptr, &real);
++    {
++        std::lock_guard<std::mutex> lock(p->mutex);
++        p->real = result == VK_SUCCESS ? real : VK_NULL_HANDLE;
++        p->done = true;
++    }
++    p->built.notify_all();
++    auto& s = state();
++    std::vector<std::function<void()>> destroy;
++    {
++        std::lock_guard<std::mutex> lock(s.mutex);
++        for (uint64_t used : p->uses) {
++            auto it = s.inUse.find(used);
++            if (it == s.inUse.end() || --it->second != 0) continue;
++            s.inUse.erase(it);
++            auto doomed = s.doomed.find(used);
++            if (doomed != s.doomed.end()) {
++                destroy.push_back(std::move(doomed->second));
++                s.doomed.erase(doomed);
++            }
++        }
++    }
++    for (auto& d : destroy) d();
++}
++
++inline void worker() {
++    auto& s = state();
++    for (;;) {
++        Pending* p;
++        {
++            std::unique_lock<std::mutex> lock(s.mutex);
++            s.work.wait(lock, [&] { return !s.queue.empty(); });
++            p = s.queue.front();
++            s.queue.pop_front();
++        }
++        build(p);
++    }
++}
++
++inline VkPipeline waitBuilt(Pending* p) {
++    std::unique_lock<std::mutex> lock(p->mutex);
++    p->built.wait(lock, [&] { return p->done; });
++    return p->real;
++}
++
++inline bool isDone(Pending* p, VkPipeline* real) {
++    std::lock_guard<std::mutex> lock(p->mutex);
++    *real = p->real;
++    return p->done;
++}
++
++// Destroys `object` now, or, while a build still reads it, once that build is done (`destroy`).
++inline void destroyWhenUnused(uint64_t object, std::function<void()> destroy) {
++    auto& s = state();
++    {
++        std::lock_guard<std::mutex> lock(s.mutex);
++        if (s.inUse.count(object)) {
++            s.doomed[object] = std::move(destroy);
++            return;
++        }
++    }
++    destroy();
++}
++
++inline void setSkipping(VkCommandBuffer cb, bool skip) {
++    auto& s = state();
++    std::lock_guard<std::mutex> lock(s.mutex);
++    if (skip) {
++        s.skipping.insert(cb);
++    } else {
++        s.skipping.erase(cb);
++    }
++}
++
++inline bool skipping(VkCommandBuffer cb) {
++    auto& s = state();
++    std::lock_guard<std::mutex> lock(s.mutex);
++    return !s.skipping.empty() && s.skipping.count(cb);
++}
++
++inline bool mustBuildNow(const VkGraphicsPipelineCreateInfo& info) {
++    // A probe for a cached pipeline must answer now; derivatives need their base built.
++    constexpr VkPipelineCreateFlags now = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT |
++                                          VK_PIPELINE_CREATE_DERIVATIVE_BIT |
++                                          VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
++    if (info.flags & now) return true;
++    for (auto* next = static_cast<const VkBaseInStructure*>(info.pNext); next;
++         next = next->pNext) {
++        if (next->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR ||
++            next->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) {
++            return true;
++        }
++    }
++    return false;
++}
++
++inline VkResult VKAPI_CALL createGraphicsPipelines(VkDevice device, VkPipelineCache cache,
++                                                   uint32_t count,
++                                                   const VkGraphicsPipelineCreateInfo* infos,
++                                                   const VkAllocationCallbacks* alloc,
++                                                   VkPipeline* out) {
++    auto& s = state();
++    if (count != 1 || mustBuildNow(infos[0])) {
++        return s.original.vkCreateGraphicsPipelines(device, cache, count, infos, alloc, out);
++    }
++    auto* p = new Pending();
++    p->device = device;
++    p->cache = cache;
++    deepcopy_VkGraphicsPipelineCreateInfo(&p->pool, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
++                                          &infos[0], &p->info);
++    auto use = [&](auto handle) {
++        if (handle != VK_NULL_HANDLE) p->uses.push_back(reinterpret_cast<uint64_t>(handle));
++    };
++    use(p->info.layout);
++    use(p->info.renderPass);
++    use(cache);
++    for (uint32_t i = 0; i < p->info.stageCount; i++) use(p->info.pStages[i].module);
++    {
++        std::lock_guard<std::mutex> lock(s.mutex);
++        s.pending.insert(p);
++        for (uint64_t used : p->uses) s.inUse[used]++;
++        s.queue.push_back(p);
++    }
++    s.work.notify_one();
++    out[0] = reinterpret_cast<VkPipeline>(p);
++    return VK_SUCCESS;
++}
++
++inline void VKAPI_CALL cmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint point,
++                                       VkPipeline pipeline) {
++    auto& s = state();
++    if (Pending* p = asPending(pipeline)) {
++        VkPipeline real;
++        if (!isDone(p, &real)) {
++            setSkipping(cb, true);
++            return;
++        }
++        if (real == VK_NULL_HANDLE) {
++            // Its build failed: what it draws is left out for good.
++            setSkipping(cb, true);
++            return;
++        }
++        pipeline = real;
++    }
++    // Only a graphics bind decides which draws are left out (gfxstream binds compute pipelines
++    // of its own inside guest command buffers).
++    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) setSkipping(cb, false);
++    s.original.vkCmdBindPipeline(cb, point, pipeline);
++}
++
++inline void VKAPI_CALL destroyPipeline(VkDevice device, VkPipeline pipeline,
++                                       const VkAllocationCallbacks* alloc) {
++    auto& s = state();
++    if (Pending* p = asPending(pipeline)) {
++        VkPipeline real = waitBuilt(p);
++        {
++            std::lock_guard<std::mutex> lock(s.mutex);
++            s.pending.erase(p);
++        }
++        if (real != VK_NULL_HANDLE) s.original.vkDestroyPipeline(device, real, alloc);
++        delete p;
++        return;
++    }
++    s.original.vkDestroyPipeline(device, pipeline, alloc);
++}
++
++#define GFXSTREAM_ASYNC_DESTROY_WAITS(name, Type)                                              \
++    inline void VKAPI_CALL name(VkDevice device, Type object, const VkAllocationCallbacks*) {   \
++        destroyWhenUnused(reinterpret_cast<uint64_t>(object),                                  \
++                          [=] { state().original.vk##name(device, object, nullptr); });        \
++    }
++GFXSTREAM_ASYNC_DESTROY_WAITS(DestroyShaderModule, VkShaderModule)
++GFXSTREAM_ASYNC_DESTROY_WAITS(DestroyPipelineLayout, VkPipelineLayout)
++GFXSTREAM_ASYNC_DESTROY_WAITS(DestroyRenderPass, VkRenderPass)
++GFXSTREAM_ASYNC_DESTROY_WAITS(DestroyPipelineCache, VkPipelineCache)
++#undef GFXSTREAM_ASYNC_DESTROY_WAITS
++
++inline VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer cb,
++                                              const VkCommandBufferBeginInfo* info) {
++    setSkipping(cb, false);
++    return state().original.vkBeginCommandBuffer(cb, info);
++}
++
++inline VkResult VKAPI_CALL resetCommandBuffer(VkCommandBuffer cb, VkCommandBufferResetFlags f) {
++    setSkipping(cb, false);
++    return state().original.vkResetCommandBuffer(cb, f);
++}
++
++inline void VKAPI_CALL cmdDraw(VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
++    if (!skipping(cb)) state().original.vkCmdDraw(cb, a, b, c, d);
++}
++inline void VKAPI_CALL cmdDrawIndexed(VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c,
++                                      int32_t d, uint32_t e) {
++    if (!skipping(cb)) state().original.vkCmdDrawIndexed(cb, a, b, c, d, e);
++}
++inline void VKAPI_CALL cmdDrawIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n,
++                                       uint32_t s) {
++    if (!skipping(cb)) state().original.vkCmdDrawIndirect(cb, b, o, n, s);
++}
++inline void VKAPI_CALL cmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o,
++                                              uint32_t n, uint32_t s) {
++    if (!skipping(cb)) state().original.vkCmdDrawIndexedIndirect(cb, b, o, n, s);
++}
++inline void VKAPI_CALL cmdDrawIndirectCount(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o,
++                                            VkBuffer cbuf, VkDeviceSize co, uint32_t n,
++                                            uint32_t s) {
++    if (!skipping(cb)) state().original.vkCmdDrawIndirectCount(cb, b, o, cbuf, co, n, s);
++}
++inline void VKAPI_CALL cmdDrawIndexedIndirectCount(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o,
++                                                   VkBuffer cbuf, VkDeviceSize co, uint32_t n,
++                                                   uint32_t s) {
++    if (!skipping(cb)) state().original.vkCmdDrawIndexedIndirectCount(cb, b, o, cbuf, co, n, s);
++}
++
++// Puts the stand-ins into a guest device's dispatch table, when GFXSTREAM_ASYNC_PIPELINES is 1.
++inline void install(VulkanDispatch* d) {
++    const char* on = getenv("GFXSTREAM_ASYNC_PIPELINES");
++    if (!on || on[0] != '1' || !d->vkCreateGraphicsPipelines) return;
++    auto& s = state();
++    {
++        std::lock_guard<std::mutex> lock(s.mutex);
++        if (s.workers.empty()) {
++            // The driver's entry points are the same for every device it makes.
++            s.original = *d;
++            for (int i = 0; i < kWorkers; i++) s.workers.emplace_back(worker);
++            for (auto& w : s.workers) w.detach();
++        }
++    }
++    d->vkCreateGraphicsPipelines = createGraphicsPipelines;
++    d->vkCmdBindPipeline = cmdBindPipeline;
++    d->vkDestroyPipeline = destroyPipeline;
++    d->vkDestroyShaderModule = DestroyShaderModule;
++    d->vkDestroyPipelineLayout = DestroyPipelineLayout;
++    d->vkDestroyRenderPass = DestroyRenderPass;
++    d->vkDestroyPipelineCache = DestroyPipelineCache;
++    d->vkBeginCommandBuffer = beginCommandBuffer;
++    d->vkResetCommandBuffer = resetCommandBuffer;
++    d->vkCmdDraw = cmdDraw;
++    d->vkCmdDrawIndexed = cmdDrawIndexed;
++    d->vkCmdDrawIndirect = cmdDrawIndirect;
++    d->vkCmdDrawIndexedIndirect = cmdDrawIndexedIndirect;
++    if (d->vkCmdDrawIndirectCount) d->vkCmdDrawIndirectCount = cmdDrawIndirectCount;
++    if (d->vkCmdDrawIndexedIndirectCount)
++        d->vkCmdDrawIndexedIndirectCount = cmdDrawIndexedIndirectCount;
++    if (d->vkCmdDrawIndirectCountKHR) d->vkCmdDrawIndirectCountKHR = cmdDrawIndirectCount;
++    if (d->vkCmdDrawIndexedIndirectCountKHR)
++        d->vkCmdDrawIndexedIndirectCountKHR = cmdDrawIndexedIndirectCount;
++}
++
++}  // namespace async_pipelines
++}  // namespace vk
++}  // namespace host
++}  // namespace gfxstream
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index c8460ac..bf43f90 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -13,6 +13,8 @@
+ // limitations under the License.
+ #include "vk_decoder_global_state.h"
+ 
++#include "async_pipelines.h"
++
+ #ifndef _WIN32
+ #include <unistd.h>
+ #endif
+@@ -3062,6 +3064,7 @@ class VkDecoderGlobalState::Impl {
+ 
+         VulkanDispatch* dispatch = dispatch_VkDevice(boxedDevice);
+         init_vulkan_dispatch_from_device(vk, *pDevice, dispatch);
++        async_pipelines::install(dispatch);
+ 
+         if (mLogging) {
+             GFXSTREAM_INFO("%s: init vulkan dispatch from device (end)", __func__);

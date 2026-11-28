@@ -619,10 +619,15 @@ pub fn cli_main() -> ExitCode {
     logger::init(config.log_level);
     let mut config = config;
     if config.gpu {
-        if std::env::var_os(config::ASYNC_PIPELINES_VARIABLE).is_none() {
-            let on = if config.wait_for_shaders { "0" } else { "1" };
-            // SAFETY: called from `main` before any thread is started.
-            unsafe { std::env::set_var(config::ASYNC_PIPELINES_VARIABLE, on) };
+        let on = if config.wait_for_shaders { "0" } else { "1" };
+        for variable in [
+            config::ASYNC_PIPELINES_VARIABLE,
+            config::GFXSTREAM_ASYNC_PIPELINES_VARIABLE,
+        ] {
+            if std::env::var_os(variable).is_none() {
+                // SAFETY: called from `main` before any thread is started.
+                unsafe { std::env::set_var(variable, on) };
+            }
         }
         match start_gpu() {
             Ok(()) => eprintln!("{}", copy::GPU_ACCELERATED),
