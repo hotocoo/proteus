@@ -1138,6 +1138,12 @@ impl App {
     /// takes note of frames that reached the screen.
     fn refresh(&mut self, at: f64, period: f64) {
         let now = crate::pacing::media_time();
+        if let Some((media, _, wall)) = self.clock_base {
+            // When each refresh was for and when the window got to it (frame log only).
+            let wall_at = |t: f64| wall + Duration::from_secs_f64((t - media).max(0.0));
+            crate::usage::log_frame_at('a', wall_at(at));
+            crate::usage::log_frame_at('n', wall_at(now));
+        }
         if let Some(due) = self
             .pacer
             .as_mut()
@@ -1155,6 +1161,12 @@ impl App {
         self.frame_waiting = true;
         self.draw();
         let done = crate::pacing::media_time();
+        if let Some((media, _, wall)) = self.clock_base {
+            // The refresh a frame was drawn for, and when the drawing was done (frame log only).
+            let wall_at = |t: f64| wall + Duration::from_secs_f64((t - media).max(0.0));
+            crate::usage::log_frame_at('r', wall_at(refresh));
+            crate::usage::log_frame_at('D', wall_at(done));
+        }
         let period = self.refresh_period.max(f64::EPSILON);
         let refreshes_late = ((done - refresh) / period).ceil().max(0.0);
         let shown = refresh + refreshes_late * period;
@@ -1167,6 +1179,7 @@ impl App {
 
     /// Updates the toolbar's meters: frames shown, and the CPU and memory this process uses.
     fn count(&mut self) {
+        let began = Instant::now();
         let seconds = self.counted.elapsed().as_secs_f64();
         log::trace!("{}", copy::frame_rate(self.frames, self.counted.elapsed()));
         let now = crate::usage::read();
@@ -1185,6 +1198,9 @@ impl App {
         if let Some(shown) = &self.shown {
             shown.window.request_redraw();
         }
+        // How long the meters took on the window's thread (frame log only: 'c' start, 'C' end).
+        crate::usage::log_frame_at('c', std::time::SystemTime::now() - began.elapsed());
+        crate::usage::log_frame('C');
     }
 
     /// The mouse moved by this much, wherever the pointer is.
