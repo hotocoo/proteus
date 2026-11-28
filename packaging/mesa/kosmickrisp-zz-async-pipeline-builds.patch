@@ -65,7 +65,7 @@ index b393a34..68975b6 100644
     cnd_t compile_done;
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d7d5a09..63138c9 100644
+index d7d5a09..487ae79 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -1782,6 +1782,13 @@ kk_queue_pipeline_build(struct kk_device *dev, struct kk_shader *shader)
@@ -82,7 +82,20 @@ index d7d5a09..63138c9 100644
  void
  kk_shader_wait_compiled(struct kk_device *dev, struct kk_shader *shader)
  {
-@@ -2076,7 +2083,11 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -1900,8 +1907,10 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+     * 2. Graphics with all stages (since we don't support GPL nor shader
+     * objects for now). This will be addressed later.
+     */
+-   /* A generated fragment shader is freed below, so that build stays here. */
+-   bool on_thread = dev->compile_queue_ready && shader_count == total_shaders;
++   /* A generated fragment shader (depth-only pipelines) is freed below; the
++    * build only reads the vertex shader's own copy of its code, so it can go
++    * to the build threads too. */
++   bool on_thread = dev->compile_queue_ready;
+    if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
+       struct kk_shader *s = shaders[0];
+       uint32_t local_size_threads = s->info.cs.local_size.x *
+@@ -2076,7 +2085,11 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     if (stage != MESA_SHADER_VERTEX)
        return;
  
@@ -95,7 +108,7 @@ index d7d5a09..63138c9 100644
  
     bool requires_dynamic_depth_stencil = shader->pipeline.gfx.ds_handle == NULL;
     if (cmd->state.gfx.is_depth_stencil_dynamic) {
-@@ -2096,6 +2107,18 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -2096,6 +2109,18 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     cmd->state.gfx.pipeline_sample_count = shader->info.vs.sample_count;
  }
  
