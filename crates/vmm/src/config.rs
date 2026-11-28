@@ -413,6 +413,11 @@ pub const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "tra
 pub const FRAME_RATE_PERIOD: Duration = Duration::from_secs(1);
 /// Frames the toolbar's 1% low is worked out over: about 7 s at 144 fps, 17 s at 60 fps.
 pub const LOW_FPS_FRAMES: usize = 1000;
+/// Window frames that may be on their way to the screen at once. With one, taking the next
+/// drawable waited until the compositor let go of the last: one draw in a hundred took 10 ms and
+/// some missed their display refresh. Presenting is immediate either way, so a frame is not shown
+/// later for this.
+pub const WINDOW_DRAWABLES_IN_FLIGHT: u32 = 3;
 /// Guest frames kept for drawing at most (`pacing`): more and the oldest is skipped, so the
 /// picture never falls further behind the guest than this.
 pub const PACING_MAX_QUEUED: usize = 3;

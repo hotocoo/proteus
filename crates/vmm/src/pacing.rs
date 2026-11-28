@@ -285,13 +285,22 @@ mod tests {
     /// each refresh announced 7 ms ahead; returns the refresh numbers frames were drawn for, with
     /// the frame numbers, once settled.
     fn play(period: f64, frames: usize, arrival: impl Fn(usize) -> f64) -> Vec<(i64, usize)> {
-        let ahead = 0.007;
+        play_ahead(period, frames, arrival, |_| 0.007)
+    }
+
+    /// As `play`, refresh `n` announced `ahead(n)` before it.
+    fn play_ahead(
+        period: f64,
+        frames: usize,
+        arrival: impl Fn(usize) -> f64,
+        ahead: impl Fn(i64) -> f64,
+    ) -> Vec<(i64, usize)> {
         let mut pacer = Pacer::default();
         let mut shown = Vec::new();
         let mut frame = 0usize;
         let mut refresh = 0i64;
         while frame < frames {
-            let notice = refresh as f64 * period - ahead;
+            let notice = refresh as f64 * period - ahead(refresh);
             if arrival(frame) <= notice {
                 if let Some((n, at)) = pacer.frame_arrived(arrival(frame), frame) {
                     shown.push(((at / period).round() as i64, n));
@@ -346,6 +355,28 @@ mod tests {
                 let late = if n % 200 == 150 { 0.015 } else { 0.0 };
                 n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()] + late
             });
+            let bad: Vec<_> = shown
+                .windows(2)
+                .filter(|w| w[1].0 - w[0].0 != 1 || w[1].1 != w[0].1 + 1)
+                .take(4)
+                .collect();
+            assert!(bad.is_empty(), "offset {offset}: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn refreshes_announced_now_one_now_one_and_a_half_refreshes_ahead_miss_nothing() {
+        // The display link announced refreshes about 24 ms ahead, switching for a while to
+        // about 16 ms ahead now and then.
+        let ahead = |n: i64| if (n / 37) % 3 == 1 { 0.0157 } else { 0.024 };
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / 60.0;
+            let shown = play_ahead(
+                1.0 / 60.0,
+                2000,
+                |n| n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()],
+                ahead,
+            );
             let bad: Vec<_> = shown
                 .windows(2)
                 .filter(|w| w[1].0 - w[0].0 != 1 || w[1].1 != w[0].1 + 1)
