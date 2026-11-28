@@ -95,22 +95,37 @@ fn cache_trim() -> String {
     )
 }
 /// Moves memory nobody has touched lately into zram, compressed, once the kernel has marked it
-/// inactive; the emulator runs it with `cache_trim`. A game keeps gigabytes it loaded once and
-/// never reads again (Wuthering Waves: 2.4 of its 3.1 GB), all of it host memory while it sits
-/// in the guest uncompressed. Compressed it takes about 2.4 times less, and the guest's freed
-/// pages go back to the host: 1.2 GB less on the Mac in that game, at the same 60 fps, with
-/// about 1 MB a second read back from zram while walking. Only the inactive list goes, at most
-/// `config::ANON_TRIM_MAX_KIB` a time, so a page in use is not pushed out and no single pass
-/// stalls the guest long.
+/// inactive; the emulator runs it with `cache_trim`. Apps in the background keep memory they
+/// will not need for a while, all of it host memory while it sits in the guest uncompressed;
+/// compressed it takes about 2.4 times less, and the guest's freed pages go back to the host. Only
+/// the inactive list goes, at most `config::ANON_TRIM_MAX_KIB` a time, so no single pass stalls
+/// the guest long.
+///
+/// The apps in front (the top-app cpuset) are left alone: trimmed, Wuthering Waves had 3 GB in
+/// zram and read it back in bursts of 40,000 pages a second as it walked, and each burst held up
+/// a frame by 30 to 80 ms. Each other app's memory cgroup, and the system's, is trimmed in turn.
 fn cold_memory_trim() -> String {
+    // One line (Android's adb runs a command line), quoted for `sh -c '...'`.
     format!(
         "su 0 sh -c '[ -e {MEMORY_RECLAIM} ] || exit 0; \
+         top=$(for p in $(cat {TOP_APP_PROCS}); do \
+         sed -n \"s|^0::/apps/\\(uid_[0-9]*\\)/.*|\\1|p\" /proc/$p/cgroup; done | xargs); \
          set -- $(grep \"^Inactive(anon)\" /proc/meminfo); cold=$2; \
          [ $cold -le {ANON_TRIM_MAX_KIB} ] || cold={ANON_TRIM_MAX_KIB}; \
          [ $cold -ge {ANON_TRIM_MIN_KIB} ] || exit 0; \
-         echo \"${{cold}}K swappiness={ANON_ONLY_SWAPPINESS}\" > {MEMORY_RECLAIM}'"
+         for g in {CGROUPS}/system {CGROUPS}/apps/uid_*; do \
+         case \" $top \" in *\" ${{g##*/}} \"*) continue;; esac; \
+         [ $cold -gt 0 ] || break; \
+         set -- $(grep \"^inactive_anon \" $g/memory.stat); k=$(($2 / 1024)); \
+         [ $k -le $cold ] || k=$cold; [ $k -gt 0 ] || continue; \
+         echo \"${{k}}K swappiness={ANON_ONLY_SWAPPINESS}\" > $g/memory.reclaim 2>/dev/null; \
+         cold=$((cold - k)); done'"
     )
 }
+/// The guest kernel's memory cgroups: `system`, and one per app user under `apps`.
+const CGROUPS: &str = "/sys/fs/cgroup";
+/// The processes of the apps in front.
+const TOP_APP_PROCS: &str = "/dev/cpuset/top-app/cgroup.procs";
 /// `memory.reclaim`'s swappiness that takes anonymous memory only, never file cache.
 const ANON_ONLY_SWAPPINESS: u32 = 200;
 /// Compresses zram with zstd instead of the image's lz4: in Wuthering Waves 2.3 times smaller
@@ -339,11 +354,14 @@ mod tests {
     }
 
     #[test]
-    fn cold_memory_trim_takes_only_inactive_anonymous_memory_capped() {
+    fn cold_memory_trim_takes_only_inactive_anonymous_memory_capped_and_spares_the_app_in_front() {
         let trim = cold_memory_trim();
+        println!("{trim}");
         assert!(trim.contains(r#"grep "^Inactive(anon)" /proc/meminfo"#));
         assert!(trim.contains(&format!("cold={ANON_TRIM_MAX_KIB}")));
         assert!(trim.contains(&format!("-ge {ANON_TRIM_MIN_KIB} ] || exit 0")));
-        assert!(trim.contains(r#"echo "${cold}K swappiness=200" > /sys/fs/cgroup/memory.reclaim"#));
+        assert!(trim.contains("cat /dev/cpuset/top-app/cgroup.procs"));
+        assert!(trim.contains(r#"case " $top " in *" ${g##*/} "*) continue;; esac"#));
+        assert!(trim.contains(r#"echo "${k}K swappiness=200" > $g/memory.reclaim"#));
     }
 }
