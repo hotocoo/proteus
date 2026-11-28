@@ -48,3 +48,51 @@ index a8e369a..4bc7293 100644
          ptr += packetLen;
          vkStream->clearPool();
      }
+diff --git a/host/vulkan/vk_sub_decoder.cpp b/host/vulkan/vk_sub_decoder.cpp
+index b510184..737ec42 100644
+--- a/host/vulkan/vk_sub_decoder.cpp
++++ b/host/vulkan/vk_sub_decoder.cpp
+@@ -27,6 +27,10 @@
+ // python3 $VULKAN_REGISTRY_SCRIPTS_DIR/genvk.py -registry $VULKAN_REGISTRY_XML_DIR/vk.xml cereal -o
+ // $CEREAL_OUTPUT_DIR
+ //
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++
+ #define MAX_STACK_ITEMS 16
+ #define MAX_PACKET_LENGTH (400 * 1024 * 1024)  // 400MB
+ #define CC_LIKELY(exp) (__builtin_expect(!!(exp), true))
+@@ -55,6 +59,13 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+         readStream->setBuf((uint8_t*)(ptr + 8));
+         uint8_t* readStreamPtr = readStream->getBuf();
+         uint8_t** readStreamPtrPtr = &readStreamPtr;
++        // GFXSTREAM_SLOW_CMD_US=<n>: log every command in a command buffer that takes longer than n us.
++        static const long long kSlowCmdUs = [] {
++            const char* v = getenv("GFXSTREAM_SLOW_CMD_US");
++            return v ? atoll(v) : -1LL;
++        }();
++        const auto slowCmdStart = kSlowCmdUs >= 0 ? std::chrono::system_clock::now()
++                                                   : std::chrono::system_clock::time_point{};
+         switch (opcode) {
+ #ifdef VK_BASE_VERSION_1_0
+             case OP_vkBeginCommandBuffer: {
+@@ -4710,6 +4721,18 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
+                 GFXSTREAM_FATAL("Unrecognized opcode %" PRIu32, opcode);
+             }
+         }
++        if (kSlowCmdUs >= 0) {
++            const auto slowCmdEnd = std::chrono::system_clock::now();
++            const long long us = std::chrono::duration_cast<std::chrono::microseconds>(
++                                     slowCmdEnd - slowCmdStart)
++                                     .count();
++            if (us > kSlowCmdUs) {
++                const long long at = std::chrono::duration_cast<std::chrono::microseconds>(
++                                         slowCmdEnd.time_since_epoch())
++                                         .count();
++                fprintf(stderr, "gfxslowsub %lld %u %lld\n", at, opcode, us);
++            }
++        }
+         ++count;
+         if (count % 1000 == 0) {
+             pool->freeAll();
