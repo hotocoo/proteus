@@ -31,7 +31,11 @@ pub fn cpu_percent(earlier: &Reading, later: &Reading) -> Option<f64> {
 
 /// Records a frame stamp tagged `tag` (wall-clock microseconds) when `config::FRAME_LOG_VARIABLE` names a file.
 pub fn log_frame(tag: char) {
-    log_frame_at(tag, std::time::SystemTime::now());
+    // Wall time read once and carried forward on the monotonic clock, as the window's display
+    // stamps are, so stamps from both stay in order however the wall clock is slewed.
+    static BASE: std::sync::OnceLock<(Instant, std::time::SystemTime)> = std::sync::OnceLock::new();
+    let (instant, wall) = *BASE.get_or_init(|| (Instant::now(), std::time::SystemTime::now()));
+    log_frame_at(tag, wall + instant.elapsed());
 }
 
 /// As `log_frame`, for a frame stamped at `when`.

@@ -35,6 +35,8 @@ pub struct Pacer<T> {
     /// The refresh the next frame is due at, while frames keep their cadence, and the frame
     /// length in refreshes that cadence was set with.
     next_due: Option<(f64, u32)>,
+    /// The refresh the last frame was drawn for.
+    last_shown: Option<f64>,
 }
 
 impl<T> Default for Pacer<T> {
@@ -47,6 +49,7 @@ impl<T> Default for Pacer<T> {
             phase: (0.0, 0.0),
             gaps: VecDeque::new(),
             next_due: None,
+            last_shown: None,
         }
     }
 }
@@ -107,12 +110,19 @@ impl<T> Pacer<T> {
             // Its refresh went by with no frame, none was set, or the guest's frame rate changed
             // (a loading screen at 30 fps, say): placed by when it came, which also brings the
             // buffer back.
-            _ => refresh >= arrived + self.delay(),
+            // At most one refresh more than the frame length is waited for that, though: with a
+            // frame ready, every further empty refresh would be one more visible hitch.
+            _ => {
+                let waited = self.last_shown.map_or(0.0, |last| refresh - last);
+                refresh >= arrived + self.delay()
+                    || waited >= f64::from(hold + 1) * self.period - half
+            }
         };
         if !due {
             return None;
         }
         self.slot = Some((refresh, true));
+        self.last_shown = Some(refresh);
         self.next_due = Some((refresh + f64::from(hold) * self.period, hold));
         self.queued.pop_front().map(|(_, frame)| (frame, refresh))
     }
@@ -329,6 +339,10 @@ mod tests {
             .all(|w| w[1].0 - w[0].0 == step && w[1].1 == w[0].1 + 1)
     }
 
+    fn steady_frames(shown: &[(i64, usize)]) -> bool {
+        shown.windows(2).all(|w| w[1].1 == w[0].1 + 1)
+    }
+
     const WOBBLE: [f64; 8] = [0.0, 1.0, 0.3, 0.8, 0.1, 0.95, 0.2, 0.6];
 
     #[test]
@@ -433,6 +447,38 @@ mod tests {
             late.is_empty(),
             "frames with less than a refresh of buffer: {late:?}"
         );
+    }
+
+    #[test]
+    fn a_frame_the_game_skipped_costs_one_refresh_and_no_more() {
+        // Game frames 150, 250 and 251 of every 300 never come: each may leave a refresh empty,
+        // never more.
+        let kept: Vec<usize> = (0..3000)
+            .filter(|k| ![150, 250, 251].contains(&(k % 300)))
+            .collect();
+        for ahead in [0.007, 0.012, 0.02] {
+            for tenth in 0..20 {
+                let offset = f64::from(tenth) / 20.0 / 60.0;
+                let shown = play_ahead(
+                    1.0 / 60.0,
+                    kept.len(),
+                    |i| kept[i] as f64 / 60.0 + offset + 0.0017 * WOBBLE[kept[i] % WOBBLE.len()],
+                    |_| ahead,
+                );
+                // The 1% low counts the time screens are held: refreshes left empty add up.
+                let (first, last) = (shown[0], shown[shown.len() - 1]);
+                let empty = last.0 - first.0 - (last.1 - first.1) as i64;
+                let skipped = (kept[last.1] - kept[first.1] - (last.1 - first.1)) as i64;
+                assert!(
+                    steady_frames(&shown),
+                    "ahead {ahead} offset {offset}: a frame lost"
+                );
+                assert!(
+                    empty <= skipped,
+                    "ahead {ahead} offset {offset}: {empty} empty, {skipped} skipped"
+                );
+            }
+        }
     }
 
     #[test]
