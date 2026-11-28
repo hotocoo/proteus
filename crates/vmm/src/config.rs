@@ -237,6 +237,11 @@ pub const SHADER_CACHE_DIR: &str = "shader-cache";
 /// to 0.7 s for new pipelines (32 waits over 250 ms in 80 s); with it, none, and the new things
 /// show a few frames late. "1" on, "0" off.
 pub const ASYNC_PIPELINES_VARIABLE: &str = "KK_ASYNC_PIPELINES";
+/// The same one step earlier, in gfxstream: creating a pipeline returns at once and it is built
+/// on worker threads, instead of the guest's render thread waiting 5-20 ms per new pipeline (on a
+/// first visit, frames held up to 200 ms; with it, the worst was one 50 ms frame). Set with
+/// `ASYNC_PIPELINES_VARIABLE`.
+pub const GFXSTREAM_ASYNC_PIPELINES_VARIABLE: &str = "GFXSTREAM_ASYNC_PIPELINES";
 
 /// The guest kernel a release carries.
 pub fn bundled_kernel() -> Option<PathBuf> {
