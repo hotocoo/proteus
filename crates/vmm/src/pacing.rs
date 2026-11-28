@@ -14,8 +14,8 @@
 use std::collections::VecDeque;
 
 use crate::config::{
-    PACING_BUFFER_REFRESHES, PACING_CADENCE_FRAMES, PACING_DRAW_TIME, PACING_MAX_GAP,
-    PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT,
+    PACING_BUFFER_REFRESHES, PACING_CADENCE_FRAMES, PACING_DRAW_TIME, PACING_HOLD_FRAMES,
+    PACING_MAX_GAP, PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT,
 };
 
 /// Decides which kept guest frame goes on screen at which display refresh. Times are seconds on
@@ -32,8 +32,9 @@ pub struct Pacer<T> {
     phase: (f64, f64),
     /// Recent waits between the guest's frames.
     gaps: VecDeque<f64>,
-    /// The refresh the next frame is due at, while frames keep their cadence.
-    next_due: Option<f64>,
+    /// The refresh the next frame is due at, while frames keep their cadence, and the frame
+    /// length in refreshes that cadence was set with.
+    next_due: Option<(f64, u32)>,
 }
 
 impl<T> Default for Pacer<T> {
@@ -99,23 +100,28 @@ impl<T> Pacer<T> {
             return None;
         }
         let half = self.period / 2.0;
+        let hold = self.hold();
         let due = match self.next_due {
             // Keeping cadence: the frame goes up at its refresh, even if it came late.
-            Some(due) if refresh < due + half => refresh >= due - half,
-            // Its refresh went by with no frame, or none was set: placed by when it came.
+            Some((due, held)) if refresh < due + half && held == hold => refresh >= due - half,
+            // Its refresh went by with no frame, none was set, or the guest's frame rate changed
+            // (a loading screen at 30 fps, say): placed by when it came, which also brings the
+            // buffer back.
             _ => refresh >= arrived + self.delay(),
         };
         if !due {
             return None;
         }
         self.slot = Some((refresh, true));
-        self.next_due = Some(refresh + f64::from(self.hold()) * self.period);
+        self.next_due = Some((refresh + f64::from(hold) * self.period, hold));
         self.queued.pop_front().map(|(_, frame)| (frame, refresh))
     }
 
-    /// How many refreshes each frame stays: the guest's usual frame time in refreshes.
+    /// How many refreshes each frame stays: the guest's usual frame time in refreshes, from its
+    /// last few frames.
     fn hold(&self) -> u32 {
-        let mut gaps: Vec<f64> = self.gaps.iter().copied().collect();
+        let recent = self.gaps.len().saturating_sub(PACING_HOLD_FRAMES);
+        let mut gaps: Vec<f64> = self.gaps.iter().skip(recent).copied().collect();
         gaps.sort_by(f64::total_cmp);
         let Some(usual) = gaps.get(gaps.len() / 2) else {
             return 1;
@@ -384,6 +390,49 @@ mod tests {
                 .collect();
             assert!(bad.is_empty(), "offset {offset}: {bad:?}");
         }
+    }
+
+    #[test]
+    fn frames_keep_a_refresh_of_buffer_with_refreshes_announced_far_ahead() {
+        let period = 1.0 / 60.0;
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / 60.0;
+            let arrival = |n: usize| n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()];
+            let shown = play_ahead(period, 2000, arrival, |_| 0.024);
+            let tight = shown
+                .iter()
+                .map(|&(refresh, n)| refresh as f64 * period - arrival(n))
+                .fold(f64::MAX, f64::min);
+            assert!(
+                tight >= period,
+                "offset {offset}: a frame went up {tight} after it came"
+            );
+        }
+    }
+
+    #[test]
+    fn after_30_fps_the_buffer_comes_back_at_60_fps() {
+        let period = 1.0 / 60.0;
+        // A loading screen at 30 fps, then play at 60.
+        let arrival = |n: usize| {
+            if n < 300 {
+                n as f64 / 30.0 + 0.004
+            } else {
+                10.0 + (n - 300) as f64 / 60.0 + 0.004 + 0.0017 * WOBBLE[n % WOBBLE.len()]
+            }
+        };
+        let shown = play_ahead(period, 1500, arrival, |_| 0.024);
+        let late: Vec<_> = shown
+            .iter()
+            .filter(|&&(_, n)| n > 400)
+            .map(|&(refresh, n)| refresh as f64 * period - arrival(n))
+            .filter(|&latency| latency < period)
+            .take(3)
+            .collect();
+        assert!(
+            late.is_empty(),
+            "frames with less than a refresh of buffer: {late:?}"
+        );
     }
 
     #[test]

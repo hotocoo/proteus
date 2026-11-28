@@ -425,6 +425,9 @@ pub const PACING_MAX_QUEUED: usize = 3;
 pub const PACING_CADENCE_FRAMES: usize = 32;
 /// The most display refreshes one guest frame is held for (15 fps on a 120 Hz display).
 pub const PACING_MAX_HOLD: u32 = 8;
+/// Guest frames the frame length in refreshes is judged from: few, so a change of frame rate
+/// (30 fps loading screens to 60 fps play) is followed within a few frames.
+pub const PACING_HOLD_FRAMES: usize = 8;
 /// Whole display refreshes guest frames are held beyond the least (`pacing`): a frame the game
 /// finishes up to that much late still goes on screen at its own refresh, at that much more
 /// delay between the guest drawing and the screen showing it (16.7 ms at 60 Hz). Wuthering Waves
