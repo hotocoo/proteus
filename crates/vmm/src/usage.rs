@@ -31,6 +31,11 @@ pub fn cpu_percent(earlier: &Reading, later: &Reading) -> Option<f64> {
 
 /// Records a frame stamp tagged `tag` (wall-clock microseconds) when `config::FRAME_LOG_VARIABLE` names a file.
 pub fn log_frame(tag: char) {
+    log_frame_at(tag, std::time::SystemTime::now());
+}
+
+/// As `log_frame`, for a frame stamped at `when`.
+pub fn log_frame_at(tag: char, when: std::time::SystemTime) {
     use std::io::Write;
     static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
         std::sync::OnceLock::new();
@@ -40,8 +45,8 @@ pub fn log_frame(tag: char) {
     });
     if let Some(Ok(mut log)) = log.as_ref().map(|log| log.lock()) {
         // Wall-clock time, so stamps line up with other logs (gfxstream's, Android's).
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        let _ = writeln!(log, "{tag} {}", now.unwrap_or_default().as_micros());
+        let at = when.duration_since(std::time::UNIX_EPOCH);
+        let _ = writeln!(log, "{tag} {}", at.unwrap_or_default().as_micros());
     }
 }
 

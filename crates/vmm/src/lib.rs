@@ -36,6 +36,8 @@ pub mod machine;
 pub mod modem;
 pub mod orientation;
 #[cfg(host_board)]
+mod pacing;
+#[cfg(host_board)]
 mod painter;
 #[cfg(host_board)]
 mod picture;
@@ -53,7 +55,6 @@ pub mod shared;
 mod style;
 #[cfg(host_board)]
 mod update;
-#[cfg(host_board)]
 mod usage;
 #[cfg(host_board)]
 pub mod window;
