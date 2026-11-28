@@ -408,9 +408,20 @@ pub const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "tra
 pub const FRAME_RATE_PERIOD: Duration = Duration::from_secs(1);
 /// Frames the toolbar's 1% low is worked out over: about 7 s at 144 fps, 17 s at 60 fps.
 pub const LOW_FPS_FRAMES: usize = 1000;
+/// Guest frames kept for drawing at most (`pacing`): more and the oldest is skipped, so the
+/// picture never falls further behind the guest than this.
+pub const PACING_MAX_QUEUED: usize = 2;
+/// A longer wait between guest frames is a pause, not part of its frame rate.
+pub const PACING_MAX_GAP: Duration = Duration::from_millis(250);
+/// How fast the pacer follows a change in where guest frames fall between display refreshes, and
+/// in how early refreshes are announced: about the last 20 frames count.
+pub const PACING_PHASE_WEIGHT: f64 = 0.05;
+/// Set (to anything), draws each guest frame as it comes instead of holding it to the display's
+/// refreshes: for comparing, or should pacing ever misbehave on some display.
+pub const NO_PACING_VARIABLE: &str = "PROTEUS_NO_PACING";
 /// Names a file to record when each guest frame arrives, for measuring frame pacing: one line per
-/// stamp, a tag (`g` as the GPU hands the frame over, `w` as the window takes it) and wall-clock
-/// microseconds.
+/// stamp, a tag (`g` as the GPU hands the frame over, `w` as the window takes it, `p` as it
+/// reached the screen) and wall-clock microseconds.
 pub const FRAME_LOG_VARIABLE: &str = "PROTEUS_FRAME_LOG";
 /// A longer wait between frames is a still screen (Android sends no frame when nothing changes),
 /// not a stutter, so it is left out of the 1% low.

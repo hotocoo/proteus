@@ -156,6 +156,27 @@ impl FrameSlot for Lent {
     }
 }
 
+/// A frame kept for later (see `Screen::hold_latest`).
+pub struct HeldFrame(Latest);
+
+impl HeldFrame {
+    /// Lets `look` see the frame and the shared buffer it lies in, if it does.
+    pub fn with<R>(&self, look: impl FnOnce(&Frame<'_>, Option<&Arc<SharedBuffer>>) -> R) -> R {
+        let held = &self.0;
+        let buffer = match &held.pixels {
+            Pixels::Shared(buffer) => Some(buffer),
+            Pixels::Owned(_) => None,
+        };
+        let frame = Frame {
+            width: held.width,
+            height: held.height,
+            format: held.format,
+            pixels: held.pixels.bytes(),
+        };
+        look(&frame, buffer)
+    }
+}
+
 #[derive(Default, Clone)]
 struct Latest {
     width: u32,
@@ -284,6 +305,13 @@ impl Screen {
                 buffer,
             )
         })
+    }
+
+    /// The newest frame, kept as it is for as long as the handle lives (its buffer is not reused
+    /// for later frames meanwhile). `None` if the guest has not shown anything yet.
+    pub fn hold_latest(&self) -> Option<HeldFrame> {
+        let latest = self.snapshot();
+        (latest.serial != 0).then_some(HeldFrame(latest))
     }
 
     /// Lets frames be read into memory the GPU samples as it lies, from `pool`; `None` stops it.

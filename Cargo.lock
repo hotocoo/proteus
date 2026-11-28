@@ -2967,6 +2967,7 @@ name = "vmm"
 version = "0.5.0"
 dependencies = [
  "arch",
+ "block2 0.6.2",
  "cpal",
  "devices",
  "egui",

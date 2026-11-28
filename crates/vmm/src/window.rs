@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use devices::virtio::gpu::{BYTES_PER_PIXEL, Frame};
 use winit::application::ApplicationHandler;
@@ -61,6 +61,9 @@ pub enum Notice {
         wanted: Option<(u32, u32)>,
         got: Option<Option<(u32, u32)>>,
     },
+    /// The display refreshes at `at` (seconds, the display clock's time), `period` seconds after
+    /// the one before (see `pacing`).
+    Refresh { at: f64, period: f64 },
 }
 
 /// The largest rectangle of the picture's shape that fits in `space`, centred, in points.
@@ -312,6 +315,18 @@ struct App {
     counted: Instant,
     /// Recent waits between frames, for the 1% low.
     gaps: crate::usage::FrameGaps,
+    /// Holds guest frames to the display's refreshes, while the display's clock runs.
+    pacer: Option<crate::pacing::Pacer<crate::frames::HeldFrame>>,
+    /// The guest frame the pacer picked for the window frame being drawn.
+    paced: Option<crate::frames::HeldFrame>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    clock: Option<crate::pacing::DisplayClock>,
+    /// Gaps between frames as Android handed them over, for the toolbar beside the on-screen ones.
+    arrived: crate::usage::FrameGaps,
+    /// Number of the newest guest frame.
+    frame_number: u64,
+    /// The display clock's time, the host's and the wall clock's at one moment.
+    clock_base: Option<(f64, Instant, std::time::SystemTime)>,
     /// Whether a panel was beside the picture when the window last drew.
     panel_shown: bool,
     /// Whether the toolbar is out, over the picture's right edge.
@@ -597,9 +612,16 @@ impl App {
             let turns = screen.turns();
             let picture = &mut self.picture_texture;
             let ctx = &shown.painter.ctx;
-            screen.with_latest_buffer(|frame, buffer| {
-                picture.update(frame, buffer, turns, &render, ctx);
-            });
+            match self.paced.take() {
+                Some(held) => held.with(|frame, buffer| {
+                    picture.update(frame, buffer, turns, &render, ctx);
+                }),
+                None => {
+                    screen.with_latest_buffer(|frame, buffer| {
+                        picture.update(frame, buffer, turns, &render, ctx);
+                    });
+                }
+            }
         }
         // The picture's shape is the one of the frame on screen, so clicks match what is seen.
         let upright = self
@@ -1089,6 +1111,53 @@ impl App {
         }
     }
 
+    /// Starts holding guest frames to the display's refreshes, where the display's clock and
+    /// Metal's presented times are to be had (macOS); elsewhere frames are drawn as they come.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn start_pacing(&mut self, _shown: &Shown) {
+        let now = (Instant::now(), std::time::SystemTime::now());
+        self.clock_base = Some((crate::pacing::media_time(), now.0, now.1));
+        if std::env::var_os(crate::config::NO_PACING_VARIABLE).is_some() {
+            return;
+        }
+        self.clock = crate::pacing::DisplayClock::start(Arc::clone(&self.notify));
+        if self.clock.is_some() {
+            self.pacer = Some(crate::pacing::Pacer::default());
+            eprintln!("{}", copy::PACING_ON);
+        } else {
+            eprintln!("{}", copy::PACING_NO_CLOCK);
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn start_pacing(&mut self, _shown: &Shown) {}
+
+    /// The display refreshes: draws the newest guest frame if the pacer says it is time, and
+    /// takes note of frames that reached the screen.
+    fn refresh(&mut self, at: f64, period: f64) {
+        let now = crate::pacing::media_time();
+        let Some(frame) = self
+            .pacer
+            .as_mut()
+            .and_then(|pacer| pacer.refresh(at, period, now))
+        else {
+            return;
+        };
+        self.paced = Some(frame);
+        self.frame_waiting = true;
+        self.draw();
+        // Timed at the first refresh the drawing was done in time for, so a refresh with no new
+        // frame, or a drawing that came too late, is a longer gap.
+        let done = crate::pacing::media_time();
+        let refreshes_late = ((done - at) / period).ceil().max(0.0);
+        let shown = at + refreshes_late * period;
+        if let Some((media, instant, wall)) = self.clock_base {
+            let since = Duration::from_secs_f64((shown - media).max(0.0));
+            self.gaps.frame(instant + since);
+            crate::usage::log_frame_at('p', wall + since);
+        }
+    }
+
     /// Updates the toolbar's meters: frames shown, and the CPU and memory this process uses.
     fn count(&mut self) {
         let seconds = self.counted.elapsed().as_secs_f64();
@@ -1097,6 +1166,10 @@ impl App {
         self.gui.fps = Some(f64::from(self.frames) / seconds);
         self.gui.cpu = crate::usage::cpu_percent(&self.usage, &now);
         self.gui.low_fps = self.gaps.one_percent_low();
+        self.gui.arrived_low_fps = self
+            .pacer
+            .as_ref()
+            .and_then(|_| self.arrived.one_percent_low());
         self.gui.gpu = crate::usage::gpu_percent();
         self.gui.memory_bytes = now.memory_bytes;
         self.usage = now;
@@ -1203,7 +1276,10 @@ impl ApplicationHandler<Notice> for App {
                 Ok(Shown { window, painter })
             });
         match shown {
-            Ok(shown) => self.shown = Some(shown),
+            Ok(shown) => {
+                self.start_pacing(&shown);
+                self.shown = Some(shown);
+            }
             Err(why) => {
                 self.failed = Some(why);
                 event_loop.exit();
@@ -1214,10 +1290,28 @@ impl ApplicationHandler<Notice> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, notice: Notice) {
         match notice {
             Notice::Frame => {
-                self.frame_waiting = true;
                 self.frames += 1;
-                self.gaps.frame(Instant::now());
+                self.frame_number += 1;
                 crate::usage::log_frame('w');
+                if let Some(pacer) = self.pacer.as_mut() {
+                    // Kept, and drawn at the display refresh the pacer picks, not now.
+                    if let Some(held) = self
+                        .controller
+                        .screen
+                        .as_ref()
+                        .and_then(|s| s.hold_latest())
+                    {
+                        pacer.frame_arrived(crate::pacing::media_time(), held);
+                    }
+                    self.arrived.frame(Instant::now());
+                    return;
+                }
+                self.frame_waiting = true;
+                self.gaps.frame(Instant::now());
+            }
+            Notice::Refresh { at, period } => {
+                self.refresh(at, period);
+                return;
             }
             Notice::Stopped => event_loop.exit(),
             Notice::Foreground(package) => self.follow(&package),
@@ -1529,6 +1623,13 @@ impl WindowLoop {
             frames: 0,
             counted: Instant::now(),
             gaps: crate::usage::FrameGaps::default(),
+            pacer: None,
+            paced: None,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            clock: None,
+            arrived: crate::usage::FrameGaps::default(),
+            frame_number: 0,
+            clock_base: None,
         };
         let ran = self.0.run_app(&mut app);
         unguard_quit();

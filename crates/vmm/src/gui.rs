@@ -216,6 +216,8 @@ pub struct Gui {
     pub fps: Option<f64>,
     /// The frame rate of the slowest 1% of recent frames.
     pub low_fps: Option<f64>,
+    /// The 1% low of the frames as Android handed them over, when `low_fps` is timed on screen.
+    pub arrived_low_fps: Option<f64>,
     /// How busy the host GPU is, in percent, where the host says.
     pub gpu: Option<f64>,
     /// This process's CPU use (percent of one core) and memory, as last counted.
@@ -255,6 +257,7 @@ impl Gui {
             status_seen: std::cell::RefCell::new((String::new(), Instant::now())),
             fps: None,
             low_fps: None,
+            arrived_low_fps: None,
             gpu: None,
             cpu: None,
             memory_bytes: None,
@@ -370,6 +373,10 @@ impl Gui {
             if let Some(low) = self.low_fps {
                 ui.label(text::low_fps(low))
                     .on_hover_text(text::LOW_FPS_HINT);
+            }
+            if let Some(low) = self.arrived_low_fps {
+                ui.label(text::arrived_low_fps(low))
+                    .on_hover_text(text::ARRIVED_LOW_FPS_HINT);
             }
             if let Some(cpu) = self.cpu {
                 ui.label(text::cpu(cpu)).on_hover_text(text::CPU_HINT);

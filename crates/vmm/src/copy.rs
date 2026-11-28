@@ -346,6 +346,9 @@ pub fn window_input_dropped(why: &dyn Display) -> String {
 }
 pub const CONSOLE_INPUT_THREAD: &str = "console-in";
 pub const REBOOTING: &str = "proteus: guest asked to restart; booting again";
+pub const PACING_ON: &str = "proteus: frames are held to the display's refreshes";
+pub const PACING_NO_CLOCK: &str =
+    "proteus: the display's refresh clock did not start; frames are drawn as they come";
 pub const RESET_LOOP: &str = "the guest keeps resetting right after it starts; giving up";
 /// Prefix of the serial number each disk reports to the guest, followed by its slot.
 pub const DISK_ID_PREFIX: &str = "emu-disk-";
@@ -890,8 +893,14 @@ pub mod gui {
     pub fn fps(rate: f64) -> String {
         format!("{rate:.0} fps")
     }
-    pub const LOW_FPS_HINT: &str = "The frame rate of the slowest 1% of recent frames: how bad the \
-        stutters are. Close to the fps above means smooth.";
+    pub const LOW_FPS_HINT: &str = "The frame rate of the slowest 1% of recent frames, timed at the \
+        display refresh each was drawn in time for: how bad the stutters are. Close to the fps \
+        above means smooth.";
+    pub const ARRIVED_LOW_FPS_HINT: &str = "The same, timed as Android handed the frames over, before \
+        they were evened out to the display's refreshes.";
+    pub fn arrived_low_fps(rate: f64) -> String {
+        format!("arrived {rate:.0}")
+    }
     pub fn low_fps(rate: f64) -> String {
         format!("1% low {rate:.0}")
     }
