@@ -232,6 +232,11 @@ pub const GOOGLE_INSTALLER_PROGRAM_VARIABLE: &str = "PROTEUS";
 /// the emulator's home it defaults to: a game then builds each pipeline once, not in every session.
 pub const SHADER_CACHE_DIR_VARIABLE: &str = "MESA_SHADER_CACHE_DIR";
 pub const SHADER_CACHE_DIR: &str = "shader-cache";
+/// Tells the GPU driver (KosmicKrisp) to leave out a draw whose pipeline is still being built
+/// instead of holding up the frame: in a place a game had not shown before, frames had waited up
+/// to 0.7 s for new pipelines (32 waits over 250 ms in 80 s); with it, none, and the new things
+/// show a few frames late. "1" on, "0" off.
+pub const ASYNC_PIPELINES_VARIABLE: &str = "KK_ASYNC_PIPELINES";
 
 /// The guest kernel a release carries.
 pub fn bundled_kernel() -> Option<PathBuf> {
@@ -587,6 +592,9 @@ pub struct Config {
     pub sync: Vec<PathBuf>,
     /// Draw with the host's GPU through gfxstream, if this build and the host's Vulkan driver can.
     pub gpu: bool,
+    /// Have a frame wait for GPU pipelines still being built, rather than leave out what they draw
+    /// for a few frames (`ASYNC_PIPELINES_VARIABLE`).
+    pub wait_for_shaders: bool,
     /// Whether the guest gets a gamepad.
     pub gamepad: GamepadMode,
     /// Keys and mouse movements that stand for touches, read from this file.
@@ -627,6 +635,7 @@ impl Config {
             mute: false,
             sync: Vec::new(),
             gpu: false,
+            wait_for_shaders: false,
             gamepad: GamepadMode::Auto,
             keymap: None,
             keymap_dir: None,
@@ -827,6 +836,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             Long("mute") => config.mute = true,
             Long("gamepad") => config.gamepad = GamepadMode::Always,
             Long("gpu") => config.gpu = true,
+            Long("wait-for-shaders") => config.wait_for_shaders = true,
             Long("sync") => config.sync.push(parser.value()?.into()),
             Long("no-gamepad") => config.gamepad = GamepadMode::Never,
             Long("logcat") => config.logcat = Some(parser.value()?.into()),

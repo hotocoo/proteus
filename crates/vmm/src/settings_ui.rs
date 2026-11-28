@@ -320,6 +320,12 @@ impl Form {
                 .checkbox(&mut settings.writable_system, text::WRITABLE_SYSTEM)
                 .changed();
             style::hint(ui, text::WRITABLE_SYSTEM_HINT);
+            if settings.gpu {
+                edited |= ui
+                    .checkbox(&mut settings.wait_for_shaders, text::WAIT_FOR_SHADERS)
+                    .changed();
+                style::hint(ui, text::WAIT_FOR_SHADERS_HINT);
+            }
             ui.add_space(tune::GAP);
             if self.confirm_reset {
                 ui.label(text::RESET_SURE);

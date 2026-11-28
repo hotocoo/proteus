@@ -57,6 +57,8 @@ pub struct Settings {
     /// Android's system partitions are copied into the instance so they can be changed (root,
     /// Google apps).
     pub writable_system: bool,
+    /// Frames wait for GPU pipelines still being built (`--wait-for-shaders`).
+    pub wait_for_shaders: bool,
     /// How much the emulator logs; empty for its default.
     pub log_level: String,
     /// Every other option, in order, values included.
@@ -86,6 +88,7 @@ const KEYMAP: &str = "--keymap";
 const KEYMAP_DIR: &str = "--keymap-dir";
 const SYNC: &str = "--sync";
 const WRITABLE_SYSTEM: &str = "--writable-system";
+const WAIT_FOR_SHADERS: &str = "--wait-for-shaders";
 const LOG_LEVEL: &str = "--log-level";
 const SIZE_SEPARATOR: char = 'x';
 
@@ -136,6 +139,7 @@ impl Settings {
             keymap_dir: String::new(),
             sync: Vec::new(),
             writable_system: false,
+            wait_for_shaders: false,
             log_level: String::new(),
             other: Vec::new(),
         };
@@ -175,6 +179,7 @@ impl Settings {
                 SYNC => settings.sync.push(value),
                 LOG_LEVEL => settings.log_level = value,
                 WRITABLE_SYSTEM => settings.writable_system = true,
+                WAIT_FOR_SHADERS => settings.wait_for_shaders = true,
                 GPU => settings.gpu = true,
                 MUTE => settings.sound = Sound::Muted,
                 NO_SOUND => settings.sound = Sound::Off,
@@ -254,6 +259,7 @@ impl Settings {
             (self.allow_quic, ALLOW_QUIC),
             (self.host_loopback, HOST_LOOPBACK),
             (self.writable_system, WRITABLE_SYSTEM),
+            (self.wait_for_shaders, WAIT_FOR_SHADERS),
         ];
         args.extend(
             flags
@@ -304,6 +310,7 @@ mod tests {
             "--screen-shape",
             "19.5:9",
             "--writable-system",
+            "--wait-for-shaders",
             "--log-level",
             "info",
         ]);
@@ -319,6 +326,7 @@ mod tests {
         assert_eq!(settings.display, (1080, 1920));
         assert_eq!(settings.refresh_hz, 120);
         assert!(settings.gpu);
+        assert!(settings.wait_for_shaders);
         assert_eq!(settings.sound, Sound::Muted);
         assert_eq!(settings.gamepad, Gamepad::Never);
         assert_eq!(settings.blocklists, ["/ads.txt"]);

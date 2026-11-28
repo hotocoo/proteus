@@ -46,6 +46,9 @@ Usage: proteus --kernel <file> [options]
   --logcat <file>         Write Android's system log to this file
   --no-sound              Give the guest no sound card
   --mute                  Keep the sound card but play nothing on this machine
+  --wait-for-shaders      With --gpu: hold each frame until the GPU pipelines it needs are built,
+                          rather than show new things a few frames late (stutters where a game
+                          shows something for the first time)
   --gpu                   Draw with this machine's GPU (gfxstream over Vulkan) if this build has it
                           and a Vulkan driver works; otherwise the guest draws in software
   --gamepad               Give the guest a gamepad even with no host pad plugged in
@@ -715,6 +718,10 @@ pub mod gui {
         erases this instance's apps and data: Android's data storage is encrypted and cannot be \
         grown in place.";
 
+    pub const WAIT_FOR_SHADERS: &str = "Wait for shader builds";
+    pub const WAIT_FOR_SHADERS_HINT: &str = "Off: something a game shows for the first time can \
+        appear a few frames late, with no stutter. On: every frame waits until all it draws is \
+        ready, which stutters (up to half a second) in places seen for the first time.";
     pub const WRITABLE_SYSTEM: &str = "Writable system";
     pub const WRITABLE_SYSTEM_HINT: &str = "Copies Android's system into this instance so it \
         can be changed: needed to install Google apps or root.";
