@@ -317,6 +317,8 @@ struct App {
     gaps: crate::usage::FrameGaps,
     /// Holds guest frames to the display's refreshes, while the display's clock runs.
     pacer: Option<crate::pacing::Pacer<crate::frames::HeldFrame>>,
+    /// The display's refresh period, in seconds, as last announced.
+    refresh_period: f64,
     /// The guest frame the pacer picked for the window frame being drawn.
     paced: Option<crate::frames::HeldFrame>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1136,21 +1138,26 @@ impl App {
     /// takes note of frames that reached the screen.
     fn refresh(&mut self, at: f64, period: f64) {
         let now = crate::pacing::media_time();
-        let Some(frame) = self
+        if let Some(due) = self
             .pacer
             .as_mut()
             .and_then(|pacer| pacer.refresh(at, period, now))
-        else {
-            return;
-        };
+        {
+            self.draw_paced(due);
+        }
+    }
+
+    /// Draws guest frame `frame` for the display refresh at `refresh`, and times it at the first
+    /// refresh the drawing was finished in time for: a refresh with no new frame, or a drawing
+    /// that came too late, is a longer gap.
+    fn draw_paced(&mut self, (frame, refresh): (crate::frames::HeldFrame, f64)) {
         self.paced = Some(frame);
         self.frame_waiting = true;
         self.draw();
-        // Timed at the first refresh the drawing was done in time for, so a refresh with no new
-        // frame, or a drawing that came too late, is a longer gap.
         let done = crate::pacing::media_time();
-        let refreshes_late = ((done - at) / period).ceil().max(0.0);
-        let shown = at + refreshes_late * period;
+        let period = self.refresh_period.max(f64::EPSILON);
+        let refreshes_late = ((done - refresh) / period).ceil().max(0.0);
+        let shown = refresh + refreshes_late * period;
         if let Some((media, instant, wall)) = self.clock_base {
             let since = Duration::from_secs_f64((shown - media).max(0.0));
             self.gaps.frame(instant + since);
@@ -1294,22 +1301,24 @@ impl ApplicationHandler<Notice> for App {
                 self.frame_number += 1;
                 crate::usage::log_frame('w');
                 if let Some(pacer) = self.pacer.as_mut() {
-                    // Kept, and drawn at the display refresh the pacer picks, not now.
-                    if let Some(held) = self
+                    // Kept, and drawn for the display refresh the pacer picks.
+                    self.arrived.frame(Instant::now());
+                    let held = self
                         .controller
                         .screen
                         .as_ref()
-                        .and_then(|s| s.hold_latest())
-                    {
-                        pacer.frame_arrived(crate::pacing::media_time(), held);
+                        .and_then(|s| s.hold_latest());
+                    let now = crate::pacing::media_time();
+                    if let Some(due) = held.and_then(|held| pacer.frame_arrived(now, held)) {
+                        self.draw_paced(due);
                     }
-                    self.arrived.frame(Instant::now());
                     return;
                 }
                 self.frame_waiting = true;
                 self.gaps.frame(Instant::now());
             }
             Notice::Refresh { at, period } => {
+                self.refresh_period = period;
                 self.refresh(at, period);
                 return;
             }
@@ -1625,6 +1634,7 @@ impl WindowLoop {
             gaps: crate::usage::FrameGaps::default(),
             pacer: None,
             paced: None,
+            refresh_period: 0.0,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             clock: None,
             arrived: crate::usage::FrameGaps::default(),

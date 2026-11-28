@@ -13,20 +13,27 @@
 
 use std::collections::VecDeque;
 
-use crate::config::{PACING_MAX_GAP, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT};
+use crate::config::{
+    PACING_BUFFER_REFRESHES, PACING_CADENCE_FRAMES, PACING_DRAW_TIME, PACING_MAX_GAP,
+    PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT,
+};
 
-/// Decides, refresh by refresh, which kept guest frame goes on screen. Times are seconds on the
-/// display clock.
+/// Decides which kept guest frame goes on screen at which display refresh. Times are seconds on
+/// the display clock.
 pub struct Pacer<T> {
     /// Frames that came and are not drawn yet, oldest first, with when each came.
     queued: VecDeque<(f64, T)>,
     last_arrival: Option<f64>,
-    /// The display's refresh grid: one refresh time, and the period.
-    grid: Option<(f64, f64)>,
+    /// The display's refresh period.
+    period: f64,
+    /// The next refresh, once announced, and whether a frame is drawn for it already.
+    slot: Option<(f64, bool)>,
     /// Where in the refresh period frames come, as a running mean of unit vectors.
     phase: (f64, f64),
-    /// How far ahead of now refreshes are announced (the earliest a frame can still make).
-    ahead: f64,
+    /// Recent waits between the guest's frames.
+    gaps: VecDeque<f64>,
+    /// The refresh the next frame is due at, while frames keep their cadence.
+    next_due: Option<f64>,
 }
 
 impl<T> Default for Pacer<T> {
@@ -34,24 +41,33 @@ impl<T> Default for Pacer<T> {
         Self {
             queued: VecDeque::new(),
             last_arrival: None,
-            grid: None,
+            period: 0.0,
+            slot: None,
             phase: (0.0, 0.0),
-            ahead: 0.0,
+            gaps: VecDeque::new(),
+            next_due: None,
         }
     }
 }
 
 impl<T> Pacer<T> {
-    /// Guest frame `frame` came at `at`.
-    pub fn frame_arrived(&mut self, at: f64, frame: T) {
+    /// Guest frame `frame` came at `at`: it is to be drawn now, for refresh `.1`, if returned.
+    pub fn frame_arrived(&mut self, at: f64, frame: T) -> Option<(T, f64)> {
         let settled = self
             .last_arrival
             .is_some_and(|last| at - last <= PACING_MAX_GAP.as_secs_f64());
-        if let Some((tick, period)) = self.grid.filter(|_| settled) {
-            let angle = std::f64::consts::TAU * (at - tick).rem_euclid(period) / period;
+        if let Some((refresh, _)) = self.slot.filter(|_| settled && self.period > 0.0) {
+            let period = self.period;
+            let angle = std::f64::consts::TAU * (at - refresh).rem_euclid(period) / period;
             let w = PACING_PHASE_WEIGHT;
             self.phase.0 += w * (angle.cos() - self.phase.0);
             self.phase.1 += w * (angle.sin() - self.phase.1);
+        }
+        if let Some(gap) = self.last_arrival.map(|last| at - last).filter(|_| settled) {
+            if self.gaps.len() == PACING_CADENCE_FRAMES {
+                self.gaps.pop_front();
+            }
+            self.gaps.push_back(gap);
         }
         self.last_arrival = Some(at);
         // Behind by more than the queue holds: the oldest is skipped, so delay never builds up.
@@ -59,41 +75,68 @@ impl<T> Pacer<T> {
             self.queued.pop_front();
         }
         self.queued.push_back((at, frame));
+        self.release(at)
     }
 
-    /// The display refreshes at `at`, every `period`, announced at `now`: the frame to draw for it,
-    /// if one is due.
-    pub fn refresh(&mut self, at: f64, period: f64, now: f64) -> Option<T> {
+    /// The next display refresh is at `at`, every `period`, announced at `now`: the frame to draw
+    /// for it now, if one is due.
+    pub fn refresh(&mut self, at: f64, period: f64, now: f64) -> Option<(T, f64)> {
         if period <= 0.0 {
             return None;
         }
-        self.grid = Some((at, period));
-        // The lead refreshes are announced with, kept at its recent worst so frames make it.
-        let lead = (at - now).clamp(0.0, period * 2.0);
-        self.ahead = if lead > self.ahead {
-            lead
-        } else {
-            self.ahead + PACING_PHASE_WEIGHT * (lead - self.ahead)
-        };
-        let delay = self.delay(period);
-        let &(arrived, _) = self.queued.front()?;
-        if at < arrived + delay {
-            return None;
-        }
-        self.queued.pop_front().map(|(_, frame)| frame)
+        self.period = period;
+        self.slot = Some((at, false));
+        self.release(now)
     }
 
-    /// How long after it came a frame is drawn at the earliest (`D` above): at least the lead
-    /// refreshes are announced with, and half a period from where frames come.
-    fn delay(&self, period: f64) -> f64 {
-        let earliest = self.ahead;
+    /// Takes the oldest frame if the announced refresh is free, the frame is due for it, and there
+    /// is still time to draw it.
+    fn release(&mut self, now: f64) -> Option<(T, f64)> {
+        let (refresh, taken) = self.slot?;
+        let &(arrived, _) = self.queued.front()?;
+        let in_time = refresh - now >= PACING_DRAW_TIME.as_secs_f64();
+        if taken || !in_time {
+            return None;
+        }
+        let half = self.period / 2.0;
+        let due = match self.next_due {
+            // Keeping cadence: the frame goes up at its refresh, even if it came late.
+            Some(due) if refresh < due + half => refresh >= due - half,
+            // Its refresh went by with no frame, or none was set: placed by when it came.
+            _ => refresh >= arrived + self.delay(),
+        };
+        if !due {
+            return None;
+        }
+        self.slot = Some((refresh, true));
+        self.next_due = Some(refresh + f64::from(self.hold()) * self.period);
+        self.queued.pop_front().map(|(_, frame)| (frame, refresh))
+    }
+
+    /// How many refreshes each frame stays: the guest's usual frame time in refreshes.
+    fn hold(&self) -> u32 {
+        let mut gaps: Vec<f64> = self.gaps.iter().copied().collect();
+        gaps.sort_by(f64::total_cmp);
+        let Some(usual) = gaps.get(gaps.len() / 2) else {
+            return 1;
+        };
+        ((usual / self.period).round() as u32).clamp(1, PACING_MAX_HOLD)
+    }
+
+    /// How long after it came a frame is drawn at the earliest (`D` above): at least the time a
+    /// drawing takes, and half a period from where frames come.
+    fn delay(&self) -> f64 {
+        let earliest = PACING_DRAW_TIME.as_secs_f64();
+        let period = self.period;
+        // Plus whole refreshes of buffer: a frame that much late still makes its refresh.
+        let buffer = f64::from(PACING_BUFFER_REFRESHES) * period;
         let (x, y) = self.phase;
-        if x.hypot(y) < 0.5 {
-            // No settled phase (frames come at all points of the period): draw as they come.
-            return earliest;
+        if period <= 0.0 || x.hypot(y) < 0.5 {
+            // No settled phase (frames come at all points of the period).
+            return earliest + buffer;
         }
         let phase = y.atan2(x).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * period;
-        earliest + (period / 2.0 - phase - earliest).rem_euclid(period)
+        earliest + (period / 2.0 - phase - earliest).rem_euclid(period) + buffer
     }
 }
 
@@ -238,90 +281,86 @@ mod mac {
 mod tests {
     use super::*;
 
-    /// Runs guest frames `frame_time` apart, each up to `wobble` late (a fixed pattern), against
-    /// a display refreshing every `period`, refreshes announced 7 ms ahead; returns, once the
-    /// pacer settled, the gaps between drawn frames in refreshes, and whether they came in order.
-    fn run(frame_time: f64, period: f64, offset: f64, wobble: f64) -> (Vec<i64>, bool) {
+    /// Plays guest frames arriving at `arrival(n)` against a display refreshing every `period`,
+    /// each refresh announced 7 ms ahead; returns the refresh numbers frames were drawn for, with
+    /// the frame numbers, once settled.
+    fn play(period: f64, frames: usize, arrival: impl Fn(usize) -> f64) -> Vec<(i64, usize)> {
         let ahead = 0.007;
-        let pattern = [0.0, 1.0, 0.3, 0.8, 0.1, 0.95, 0.2, 0.6];
         let mut pacer = Pacer::default();
         let mut shown = Vec::new();
         let mut frame = 0usize;
-        for refresh in 0..2400i64 {
-            let at = refresh as f64 * period;
-            let now = at - ahead;
-            // Frames that came by `now` are known when this refresh is announced.
-            loop {
-                let arrival =
-                    frame as f64 * frame_time + offset + wobble * pattern[frame % pattern.len()];
-                if arrival > now {
-                    break;
+        let mut refresh = 0i64;
+        while frame < frames {
+            let notice = refresh as f64 * period - ahead;
+            if arrival(frame) <= notice {
+                if let Some((n, at)) = pacer.frame_arrived(arrival(frame), frame) {
+                    shown.push(((at / period).round() as i64, n));
                 }
-                pacer.frame_arrived(arrival, frame);
                 frame += 1;
-            }
-            if let Some(drawn) = pacer.refresh(at, period, now) {
-                shown.push((refresh, drawn));
+            } else {
+                let at = refresh as f64 * period;
+                if let Some((n, at)) = pacer.refresh(at, period, notice) {
+                    shown.push(((at / period).round() as i64, n));
+                }
+                refresh += 1;
             }
         }
-        let settled = &shown[100..];
-        let gaps = settled.windows(2).map(|w| w[1].0 - w[0].0).collect();
-        let in_order = settled.windows(2).all(|w| w[1].1 == w[0].1 + 1);
-        (gaps, in_order)
+        shown.split_off(100)
     }
+
+    fn steady(shown: &[(i64, usize)], step: i64) -> bool {
+        shown
+            .windows(2)
+            .all(|w| w[1].0 - w[0].0 == step && w[1].1 == w[0].1 + 1)
+    }
+
+    const WOBBLE: [f64; 8] = [0.0, 1.0, 0.3, 0.8, 0.1, 0.95, 0.2, 0.6];
 
     #[test]
     fn uneven_60_fps_frames_land_one_per_refresh_at_60_hz_whatever_their_phase() {
-        for tenth in 0..10 {
-            let offset = f64::from(tenth) / 10.0 / 60.0;
-            let (gaps, in_order) = run(1.0 / 60.0, 1.0 / 60.0, offset, 0.0017);
-            assert!(
-                in_order && gaps.iter().all(|&gap| gap == 1),
-                "{offset}: {gaps:?}"
-            );
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / 60.0;
+            let shown = play(1.0 / 60.0, 2000, |n| {
+                n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()]
+            });
+            assert!(steady(&shown, 1), "offset {offset}: {:?}", &shown[..20]);
         }
     }
 
     #[test]
     fn uneven_60_fps_frames_land_every_second_refresh_at_120_hz() {
-        for tenth in 0..10 {
-            let offset = f64::from(tenth) / 10.0 / 60.0;
-            let (gaps, in_order) = run(1.0 / 60.0, 1.0 / 120.0, offset, 0.0017);
-            assert!(
-                in_order && gaps.iter().all(|&gap| gap == 2),
-                "{offset}: {gaps:?}"
-            );
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / 60.0;
+            let shown = play(1.0 / 120.0, 2000, |n| {
+                n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()]
+            });
+            assert!(steady(&shown, 2), "offset {offset}: {:?}", &shown[..20]);
+        }
+    }
+
+    #[test]
+    fn a_frame_almost_a_refresh_late_still_lands_on_time() {
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / 60.0;
+            let shown = play(1.0 / 60.0, 1000, |n| {
+                let late = if n % 200 == 150 { 0.015 } else { 0.0 };
+                n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()] + late
+            });
+            let bad: Vec<_> = shown
+                .windows(2)
+                .filter(|w| w[1].0 - w[0].0 != 1 || w[1].1 != w[0].1 + 1)
+                .take(4)
+                .collect();
+            assert!(bad.is_empty(), "offset {offset}: {bad:?}");
         }
     }
 
     #[test]
     fn after_a_stall_frames_go_back_to_one_per_refresh() {
-        let period = 1.0 / 60.0;
-        let mut pacer = Pacer::default();
-        let mut drawn = Vec::new();
-        let mut frame = 0i64;
-        for refresh in 0..600i64 {
-            let at = refresh as f64 * period;
-            let now = at - 0.007;
-            loop {
-                // The guest stalls for 50 ms at frame 300, then carries on.
-                let stall = if frame >= 300 { 0.05 } else { 0.0 };
-                let arrival = frame as f64 * period + 0.004 + stall;
-                if arrival > now {
-                    break;
-                }
-                pacer.frame_arrived(arrival, frame);
-                frame += 1;
-            }
-            if let Some(frame) = pacer.refresh(at, period, now) {
-                drawn.push((refresh, frame));
-            }
-        }
-        let after = drawn.iter().skip_while(|(_, frame)| *frame < 330);
-        let refreshes: Vec<i64> = after.map(|(refresh, _)| *refresh).collect();
-        assert!(
-            refreshes.windows(2).all(|w| w[1] - w[0] == 1),
-            "{refreshes:?}"
-        );
+        let shown = play(1.0 / 60.0, 600, |n| {
+            n as f64 / 60.0 + 0.004 + if n >= 300 { 0.05 } else { 0.0 }
+        });
+        let after: Vec<_> = shown.into_iter().filter(|&(_, n)| n >= 330).collect();
+        assert!(steady(&after, 1), "{after:?}");
     }
 }
