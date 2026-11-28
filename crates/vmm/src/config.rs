@@ -415,12 +415,25 @@ pub const FRAME_RATE_PERIOD: Duration = Duration::from_secs(1);
 pub const LOW_FPS_FRAMES: usize = 1000;
 /// Guest frames kept for drawing at most (`pacing`): more and the oldest is skipped, so the
 /// picture never falls further behind the guest than this.
-pub const PACING_MAX_QUEUED: usize = 2;
+pub const PACING_MAX_QUEUED: usize = 3;
+/// Guest frames the pacer judges the guest's frame rate from: about half a second.
+pub const PACING_CADENCE_FRAMES: usize = 32;
+/// The most display refreshes one guest frame is held for (15 fps on a 120 Hz display).
+pub const PACING_MAX_HOLD: u32 = 8;
+/// Whole display refreshes guest frames are held beyond the least (`pacing`): a frame the game
+/// finishes up to that much late still goes on screen at its own refresh, at that much more
+/// delay between the guest drawing and the screen showing it (16.7 ms at 60 Hz). Wuthering Waves
+/// handed over a frame about 16 ms late a couple of times in five minutes; each was a visible
+/// hitch without the buffer.
+pub const PACING_BUFFER_REFRESHES: u32 = 1;
 /// A longer wait between guest frames is a pause, not part of its frame rate.
 pub const PACING_MAX_GAP: Duration = Duration::from_millis(250);
-/// How fast the pacer follows a change in where guest frames fall between display refreshes, and
-/// in how early refreshes are announced: about the last 20 frames count.
+/// How fast the pacer follows a change in where guest frames fall between display refreshes:
+/// about the last 20 frames count.
 pub const PACING_PHASE_WEIGHT: f64 = 0.05;
+/// A frame is drawn for a refresh only if at least this long is left before it: the time the
+/// window takes to draw and hand it over.
+pub const PACING_DRAW_TIME: Duration = Duration::from_millis(4);
 /// Set (to anything), draws each guest frame as it comes instead of holding it to the display's
 /// refreshes: for comparing, or should pacing ever misbehave on some display.
 pub const NO_PACING_VARIABLE: &str = "PROTEUS_NO_PACING";
