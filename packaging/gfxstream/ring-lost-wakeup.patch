@@ -1,42 +1,67 @@
 diff --git a/host/address_space/address_space_graphics.cpp b/host/address_space/address_space_graphics.cpp
-index 49fb390..3598916 100644
+index 49fb390..545de7e 100644
 --- a/host/address_space/address_space_graphics.cpp
 +++ b/host/address_space/address_space_graphics.cpp
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,8 @@
  
  #include "gfxstream/host/address_space_graphics.h"
  
 +#include <chrono>
++#include <cstdlib>
  #include <memory>
  #include <optional>
  
-@@ -629,7 +630,10 @@ void AddressSpaceGraphicsContext::perform(AddressSpaceDevicePingInfo* info) {
+@@ -629,10 +631,32 @@ void AddressSpaceGraphicsContext::perform(AddressSpaceDevicePingInfo* info) {
  AsgOnUnavailableReadStatus AddressSpaceGraphicsContext::onUnavailableRead() {
      std::unique_lock<std::mutex> lock(mConsumerStateMutex);
      gfxstream::base::ScopedLockAssertion lockAssertion(mConsumerStateMutex);
 -    mConsumerStateCv.wait(lock, [this]() {
 +    // Bounded, so a wake-up that is lost anyway costs at most this long instead of a hang; the
-+    // caller looks at the ring again either way.
-+    constexpr auto kMaxSleep = std::chrono::milliseconds(50);
-+    mConsumerStateCv.wait_for(lock, kMaxSleep, [this]() {
++    // caller looks at the ring again either way. The guest's ring writes and its look at the
++    // host's state are not ordered against each other, so wake-ups are lost in normal running
++    // (about 6 a minute in a game, each a frame or more late at 50 ms). The bound is short while
++    // the guest is busy here (pinged lately): 1 ms within half a second, 5 ms within 10 s.
++    // GFXSTREAM_RING_BUSY_SLEEP_US overrides the busy bound (diagnostics).
++    static const auto kBusySleep = [] {
++        const char* v = getenv("GFXSTREAM_RING_BUSY_SLEEP_US");
++        return std::chrono::microseconds(v ? atoll(v) : 1000);
++    }();
++    constexpr auto kWarmSleep = std::chrono::milliseconds(5);
++    constexpr auto kIdleSleep = std::chrono::milliseconds(50);
++    constexpr auto kBusyFor = std::chrono::milliseconds(500);
++    constexpr auto kWarmFor = std::chrono::seconds(10);
++    thread_local auto lastPinged = std::chrono::steady_clock::time_point{};
++    const auto quiet = std::chrono::steady_clock::now() - lastPinged;
++    const std::chrono::microseconds bound = quiet < kBusyFor   ? kBusySleep
++                                            : quiet < kWarmFor ? std::chrono::microseconds(kWarmSleep)
++                                                               : std::chrono::microseconds(kIdleSleep);
++    const bool pinged = mConsumerStateCv.wait_for(lock, bound, [this]() {
          gfxstream::base::ScopedLockAssertion lockAssertion(mConsumerStateMutex);
          return mConsumerState.hasPendingWork();
      });
++    if (pinged) {
++        lastPinged = std::chrono::steady_clock::now();
++    }
+ 
+     if (mConsumerState.exiting) {
+         return AsgOnUnavailableReadStatus::kExit;
 diff --git a/host/ring_stream.cpp b/host/ring_stream.cpp
-index 034e63a..8f93e2e 100644
+index 034e63a..9b6cdfb 100644
 --- a/host/ring_stream.cpp
 +++ b/host/ring_stream.cpp
-@@ -15,6 +15,9 @@
+@@ -15,6 +15,11 @@
  #include "ring_stream.h"
  
  #include <assert.h>
 +#include <stdio.h>
++#include <stdlib.h>
 +
 +#include <atomic>
++#include <chrono>
  #include <memory.h>
  
  #include "gfxstream/host/dma_device.h"
-@@ -259,6 +262,20 @@ const unsigned char* RingStream::readRaw(void* buf, size_t* inout_len) {
+@@ -259,8 +264,23 @@ const unsigned char* RingStream::readRaw(void* buf, size_t* inout_len) {
              ++mUnavailableReadCount;
              if (mUnavailableReadCount >= kMaxUnavailableReads) {
                  *(mContext.host_state) = ASG_HOST_STATE_NEED_NOTIFY;
@@ -56,7 +81,29 @@ index 034e63a..8f93e2e 100644
 +                }
  
                  bool sleeping = false;
++                const auto sleptFrom = std::chrono::steady_clock::now();
                  do {
+                     const AsgOnUnavailableReadStatus status = mCallbacks.onUnavailableRead();
+                     switch (status) {
+@@ -287,6 +307,18 @@ const unsigned char* RingStream::readRaw(void* buf, size_t* inout_len) {
+                         }
+                     }
+                 } while (sleeping);
++                // GFXSTREAM_SLOW_CMD_US set: logs a sleep of over 5 ms that ended with the guest's
++                // data already waiting (most likely a lost wake-up).
++                static const bool kLogLate = getenv("GFXSTREAM_SLOW_CMD_US") != nullptr;
++                const long long slept = std::chrono::duration_cast<std::chrono::microseconds>(
++                                            std::chrono::steady_clock::now() - sleptFrom)
++                                            .count();
++                if (kLogLate && slept > 5000 && ring_buffer_available_read(mContext.to_host, 0)) {
++                    const long long at = std::chrono::duration_cast<std::chrono::microseconds>(
++                                             std::chrono::system_clock::now().time_since_epoch())
++                                             .count();
++                    fprintf(stderr, "gfxlate %lld %lld\n", at, slept);
++                }
+             }
+             continue;
+         }
 diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
 index 39eb8d2..a8e369a 100644
 --- a/host/vulkan/vk_decoder.cpp
