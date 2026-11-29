@@ -177,6 +177,17 @@ const UNREAL_NO_HANG_ABORT: &str = "su 0 sh -c 'for ini in \
      /data/media/0/Android/data/*/files/UnrealGame/*/*/Saved/Config/Android/Engine.ini; do \
      [ -f \"$ini\" ] || continue; grep -q ^HangDuration=0 \"$ini\" && continue; \
      printf \"\\n[Core.System]\\nHangDuration=0\\nPresentHangDuration=0\\n\" >> \"$ini\"; done'";
+/// Stops Unreal games from collecting garbage every time the world streams a piece out, and halves
+/// how often they collect otherwise (61 s by default, 120 s here). Each collection holds the game
+/// thread for about 150 ms in Wuthering Waves (reference collection, level streaming), a frame or
+/// more that never reaches the screen; in a 30-minute run they went from 5-9 to one. The game's
+/// memory stayed the same (3.8 GB). Appended like `UNREAL_NO_HANG_ABORT`, read at each game start.
+const UNREAL_FEWER_COLLECTIONS: &str = "su 0 sh -c 'for ini in \
+     /data/media/0/Android/data/*/files/UE4Game/*/*/Saved/Config/Android/Engine.ini \
+     /data/media/0/Android/data/*/files/UnrealGame/*/*/Saved/Config/Android/Engine.ini; do \
+     [ -f \"$ini\" ] || continue; grep -q ^s.ForceGCAfterLevelStreamedOut=0 \"$ini\" && continue; \
+     printf \"\\n[SystemSettings]\\ns.ForceGCAfterLevelStreamedOut=0\\n\
+gc.TimeBetweenPurgingPendingKillObjects=120\\n\" >> \"$ini\"; done'";
 /// Has Android manage memory the way a phone does, which this image leaves off: apps in the
 /// background have their memory compressed into zram (app compaction), and cached apps are frozen
 /// so they stop touching it. The game in front is left alone. Compressed memory is memory the
@@ -286,6 +297,7 @@ fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Pat
         REPORT_SMALL_FREES,
         ZRAM_ZSTD,
         UNREAL_NO_HANG_ABORT,
+        UNREAL_FEWER_COLLECTIONS,
         PHONE_MEMORY,
         BLUETOOTH_OFF,
         UWB_OFF,
@@ -341,6 +353,35 @@ mod tests {
         assert_eq!(to_install(&bundled, ""), bundled);
         assert_eq!(to_install(&bundled, "aurora.apk\n"), ["fdroid.apk"]);
         assert!(to_install(&bundled, "fdroid.apk\naurora.apk\n").is_empty());
+    }
+
+    #[test]
+    fn unreal_collection_settings_are_appended_once_and_read_back_as_written() {
+        // The script as the guest's shell runs it, against a scratch copy of the game folders.
+        let script = UNREAL_FEWER_COLLECTIONS
+            .strip_prefix("su 0 sh -c '")
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("unreal-gc-{}", std::process::id()));
+        let dir = root.join("Android/data/game/files/UE4Game/Client/Client/Saved/Config/Android");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("Engine.ini");
+        std::fs::write(&ini, "[Core.System]\nPaths=x\n").unwrap();
+        let script = script.replace("/data/media/0", root.to_str().unwrap());
+        for _ in 0..2 {
+            let ran = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .status()
+                .unwrap();
+            assert!(ran.success());
+        }
+        let written = std::fs::read_to_string(&ini).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            written,
+            "[Core.System]\nPaths=x\n\n[SystemSettings]\ns.ForceGCAfterLevelStreamedOut=0\n\
+             gc.TimeBetweenPurgingPendingKillObjects=120\n"
+        );
     }
 
     #[test]
