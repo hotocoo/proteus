@@ -133,7 +133,7 @@ index 39eb8d2..a8e369a 100644
 +                    // number's thread, which waits for the host: nothing then comes for good and
 +                    // the app hangs. After kSeqnoGiveUpUs the turn is given up on and this
 +                    // command runs; the missing one runs whenever it does arrive.
-+                    constexpr uint64_t kSeqnoGiveUpUs = 1000000;
++                    constexpr uint64_t kSeqnoGiveUpUs = 100000;
 +                    uint64_t spins = 0;
 +                    uint64_t waitStartUs = 0;
                      while ((seqno - seqnoPtr->load(std::memory_order_seq_cst) != 1)) {

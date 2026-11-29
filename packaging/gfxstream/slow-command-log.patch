@@ -96,3 +96,42 @@ index b510184..737ec42 100644
          ++count;
          if (count % 1000 == 0) {
              pool->freeAll();
+diff --git a/host/render_thread.cpp b/host/render_thread.cpp
+index 05b1973..797072d 100644
+--- a/host/render_thread.cpp
++++ b/host/render_thread.cpp
+@@ -15,6 +15,10 @@
+ */
+ #include "render_thread.h"
+ 
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++
+ #include <assert.h>
+ #include <cstring>
+ #include <string.h>
+@@ -513,8 +517,23 @@ intptr_t RenderThread::main() {
+                     .gfxApiLogger = &gfxLogger,
+                     .shouldExit = &mDecodersShouldStop,
+                 };
++                static const bool kLogBatches = getenv("GFXSTREAM_SLOW_CMD_US") != nullptr;
++                const auto batchFrom = std::chrono::steady_clock::now();
+                 last = tInfo->m_vkInfo->m_vkDec.decode(readBuf.buf(), readBuf.validData(), ioStream,
+                                                       processResources.get(), context);
++                if (kLogBatches) {
++                    const long long us = std::chrono::duration_cast<std::chrono::microseconds>(
++                                             std::chrono::steady_clock::now() - batchFrom)
++                                             .count();
++                    if (us > 8000) {
++                        const long long at =
++                            std::chrono::duration_cast<std::chrono::microseconds>(
++                                std::chrono::system_clock::now().time_since_epoch())
++                                .count();
++                        fprintf(stderr, "gfxbatch %lld %lld %zu %s\n", at, us, (size_t)last,
++                                contextName ? contextName : "?");
++                    }
++                }
+                 if (last > 0) {
+                     if (!processResources) {
+                         GFXSTREAM_ERROR(
