@@ -23,6 +23,9 @@ pub const ADB_PORT_ATTEMPTS: u16 = 16;
 /// How long a new TCP flow may stay silent before it is judged without a server name.
 /// TLS clients speak at once and never wait this long; protocols where the server speaks first do.
 const SNIFF_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long a flow whose first bytes are part of a TLS record may take to send the rest. A slow
+/// guest must not get a blocked server name past the check by being late with it.
+const SNIFF_PARTIAL_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the guest has to finish a TCP handshake it started.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A relayed TCP flow with no bytes moving either way for this long is reset. Generous: push
@@ -71,6 +74,7 @@ pub struct NetConfig {
     /// any app in the guest talk to services that listen only on the host's localhost.
     pub host_loopback: bool,
     pub sniff_timeout: Duration,
+    pub sniff_partial_timeout: Duration,
     pub handshake_timeout: Duration,
     pub udp_idle_timeout: Duration,
     pub tcp_idle_timeout: Duration,
@@ -101,6 +105,7 @@ impl Default for NetConfig {
             adb_bound: Arc::default(),
             host_loopback: false,
             sniff_timeout: SNIFF_TIMEOUT,
+            sniff_partial_timeout: SNIFF_PARTIAL_TIMEOUT,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             udp_idle_timeout: UDP_IDLE_TIMEOUT,
             tcp_idle_timeout: TCP_IDLE_TIMEOUT,

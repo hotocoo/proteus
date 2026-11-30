@@ -13,6 +13,8 @@ use crate::sni::MAX_NAME_LEN;
 const HTTPS_PORT: u16 = 443;
 /// Port of DNS over TLS and of DNS over QUIC.
 const DNS_OVER_TLS_PORT: u16 = 853;
+/// Port of plain DNS. Over UDP the NAT answers it itself; over TCP it would go past the check.
+const DNS_PORT: u16 = 53;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proto {
@@ -162,6 +164,7 @@ impl FlowPolicy for Sinkhole {
         let dropped = match (proto, dst.port()) {
             (Proto::Udp, HTTPS_PORT) => self.drop_quic,
             (_, DNS_OVER_TLS_PORT) => self.drop_encrypted_dns,
+            (Proto::Tcp, DNS_PORT) => self.inspects_dns(),
             _ => false,
         };
         if dropped {
@@ -321,5 +324,12 @@ mod tests {
         assert_eq!(strict.connect(addr(853), Proto::Tcp), Verdict::Sinkhole);
         assert_eq!(strict.connect(addr(853), Proto::Udp), Verdict::Sinkhole);
         assert_eq!(strict.connect(addr(27015), Proto::Udp), Verdict::Allow);
+        // DNS over TCP would skip the name check, so it goes only while nothing is blocked.
+        assert_eq!(open.connect(addr(53), Proto::Tcp), Verdict::Allow);
+        let blocking = Sinkhole {
+            blocked: set(&["ads.example"]),
+            ..Sinkhole::default()
+        };
+        assert_eq!(blocking.connect(addr(53), Proto::Tcp), Verdict::Sinkhole);
     }
 }
