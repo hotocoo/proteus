@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 
 use virtio_bindings::virtio_gpu::{
     VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX, VIRTIO_GPU_MAX_SCANOUTS,
+    virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_DESTROY as CMD_CTX_DESTROY,
     virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_GET_DISPLAY_INFO as CMD_GET_DISPLAY_INFO,
     virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_GET_EDID as CMD_GET_EDID,
     virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING as CMD_ATTACH_BACKING,
@@ -505,6 +506,9 @@ struct Accelerated {
     sink: Option<Arc<dyn FrameSink>>,
     /// Descriptor heads and bytes written, of fenced commands not yet answered.
     pending: PendingFences<(u16, u32)>,
+    /// Answers held for a context the guest destroyed: its fences will never be reported, so they
+    /// go back to the guest with the next answers.
+    orphaned: Vec<(u16, u32)>,
 }
 
 impl Accelerated {
@@ -576,6 +580,10 @@ impl Accelerated {
             Ok(answer) => answer.response(),
             Err(error) => (error, Vec::new()),
         };
+        if header.kind == CMD_CTX_DESTROY {
+            let orphaned = self.pending.release_context(header.ctx);
+            self.orphaned.extend(orphaned);
+        }
         // The answer waits for the fence, if the renderer takes it; otherwise it goes now.
         let fence = Fence::of(&header).filter(|fence| match self.gpu.fence(*fence) {
             Ok(()) => true,
@@ -634,6 +642,12 @@ fn drain_control(
                 }
                 _ => {
                     queue.add_used(mem, head, written as u32)?;
+                    used_any = true;
+                }
+            }
+            if let Backend::Accelerated(gpu) = backend {
+                for (head, written) in std::mem::take(&mut gpu.orphaned) {
+                    queue.add_used(mem, head, written)?;
                     used_any = true;
                 }
             }
@@ -733,6 +747,7 @@ fn serve(
                     gpu: Gpu3d::new(renderer, mapper, window, page),
                     sink: sink.clone(),
                     pending: PendingFences::default(),
+                    orphaned: Vec::new(),
                 })),
                 Err(why) => {
                     log::error!("{}", copy::gpu_renderer_failed(&why));

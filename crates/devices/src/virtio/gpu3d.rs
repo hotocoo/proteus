@@ -863,6 +863,15 @@ impl<T> PendingFences<T> {
         self.waiting = still;
         ready.into_iter().map(|(_, answer)| answer).collect()
     }
+
+    /// Takes every held answer on a per-ring timeline of context `ctx`, which is gone.
+    pub fn release_context(&mut self, ctx: u32) -> Vec<T> {
+        let (gone, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(fence, _)| fence.timeline.ctx == ctx && fence.timeline.ring.is_some());
+        self.waiting = still;
+        gone.into_iter().map(|(_, answer)| answer).collect()
+    }
 }
 
 #[cfg(test)]
@@ -1279,6 +1288,15 @@ mod tests {
         );
         assert_eq!(pending.release(fence(1, ring(7, 1))), ["c"]);
         assert!(pending.waiting.is_empty());
+
+        // A destroyed context's answers all go; the global timeline's and others' stay.
+        pending.hold(fence(8, ring(7, 0)), "e");
+        pending.hold(fence(9, ring(7, 3)), "f");
+        pending.hold(fence(8, ring(6, 0)), "g");
+        pending.hold(fence(8, Timeline { ctx: 0, ring: None }), "h");
+        assert_eq!(pending.release_context(7), ["e", "f"]);
+        assert_eq!(pending.waiting.len(), 2);
+        pending.waiting.clear();
 
         let fenced = Header {
             flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,
