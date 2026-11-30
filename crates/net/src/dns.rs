@@ -22,6 +22,10 @@ pub const TYPE_A: u16 = 1;
 pub const CLASS_IN: u16 = 1;
 /// A pointer to offset 12, where the question's name starts.
 const POINTER_TO_QUESTION_NAME: [u8; 2] = [0xc0, HEADER_LEN as u8];
+/// Largest DNS message over UDP without EDNS; a longer answer would never reach the guest.
+const MAX_UDP_MESSAGE: usize = 512;
+/// One A record pointing back at the question's name: name pointer, type, class, TTL, length, address.
+const A_RECORD_LEN: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Query {
@@ -103,7 +107,9 @@ pub fn build_response(query: &Query, answer: Answer<'_>, ttl_secs: u32) -> Vec<u
         0
     };
     let flags = FLAG_RESPONSE | desired | FLAG_RECURSION_AVAILABLE | rcode;
-    let answer_count = u16::try_from(addresses.len()).unwrap_or(u16::MAX);
+    // Addresses past what fits in one message are left out: the guest still gets the first ones.
+    let room = MAX_UDP_MESSAGE.saturating_sub(HEADER_LEN + query.question.len()) / A_RECORD_LEN;
+    let answer_count = u16::try_from(addresses.len().min(room)).unwrap_or(u16::MAX);
 
     let mut out = Vec::with_capacity(HEADER_LEN + query.question.len());
     out.extend(query.id.to_be_bytes());
@@ -142,6 +148,29 @@ pub(crate) mod tests {
         packet.extend(qtype.to_be_bytes());
         packet.extend(CLASS_IN.to_be_bytes());
         packet
+    }
+
+    #[test]
+    fn an_answer_with_more_addresses_than_fit_keeps_the_first_ones() {
+        let mut packet = vec![0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        packet.extend(b"\x04many\x07example\x00");
+        packet.extend(TYPE_A.to_be_bytes());
+        packet.extend(CLASS_IN.to_be_bytes());
+        let query = parse_query(&packet).unwrap();
+        let addresses: Vec<_> = (0..200u8)
+            .map(|n| std::net::Ipv4Addr::new(10, 0, 0, n))
+            .collect();
+        let reply = build_response(&query, Answer::Addresses(&addresses), 60);
+        assert!(reply.len() <= MAX_UDP_MESSAGE);
+        let count = u16::from_be_bytes([reply[6], reply[7]]);
+        assert_eq!(
+            usize::from(count),
+            (reply.len() - HEADER_LEN - query.question.len()) / A_RECORD_LEN
+        );
+        assert_eq!(
+            &reply[reply.len() - (usize::from(count) * A_RECORD_LEN) + 12..][..4],
+            [10, 0, 0, 0]
+        );
     }
 
     #[test]

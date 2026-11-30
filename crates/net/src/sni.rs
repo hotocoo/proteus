@@ -72,7 +72,10 @@ fn host_name(extension: &[u8]) -> Option<&str> {
         let name_type = list.u8()?;
         let name = list.vec16()?;
         if name_type == NAME_TYPE_HOST {
-            let name = std::str::from_utf8(name).ok()?;
+            // Padding around the name is shed, so `tracker.example ` still meets its block.
+            let name = std::str::from_utf8(name)
+                .ok()?
+                .trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0');
             let plain = !name.is_empty()
                 && name.len() <= MAX_NAME_LEN
                 && name.bytes().all(|b| b.is_ascii_graphic());
@@ -230,6 +233,21 @@ pub(crate) mod tests {
                 client_hello_sni(&client_hello(&sni_extension(bad))),
                 Sni::Absent,
                 "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn padding_around_a_name_is_shed_so_it_still_meets_its_block() {
+        for padded in [
+            &b"tracker.example "[..],
+            b" tracker.example",
+            b"tracker.example\0",
+        ] {
+            assert_eq!(
+                client_hello_sni(&client_hello(&sni_extension(padded))),
+                Sni::Name("tracker.example"),
+                "{padded:?}"
             );
         }
     }

@@ -124,6 +124,8 @@ enum Phase {
     /// The guest is connected to the stack; its first bytes decide whether a host connection is made.
     Sniffing {
         deadline: Instant,
+        /// Later deadline once part of a TLS record is in.
+        partial: Instant,
     },
     /// The host connection is being established.
     Connecting,
@@ -707,13 +709,14 @@ impl Worker {
                 (false, Some(local)) if socket.state() != tcp::State::Closed => {
                     let token = self.token();
                     let deadline = now + self.cfg.sniff_timeout;
+                    let partial = now + self.cfg.sniff_partial_timeout;
                     self.flows.insert(
                         token,
                         TcpFlow {
                             handle: opening.handle,
                             dst: v4(local),
                             host: None,
-                            phase: Phase::Sniffing { deadline },
+                            phase: Phase::Sniffing { deadline, partial },
                             host_readable: false,
                             host_writable: false,
                             host_eof: false,
@@ -763,9 +766,10 @@ impl Worker {
             socket.abort();
             return false;
         }
-        if let Phase::Sniffing { deadline } = flow.phase {
+        if let Phase::Sniffing { deadline, partial } = flow.phase {
             let guest_may_send_more = socket.may_recv();
             let seen = socket.peek(sni::MAX_CLIENT_HELLO).unwrap_or_default();
+            let deadline = if seen.is_empty() { deadline } else { partial };
             let (verdict, name) = match sni::client_hello_sni(seen) {
                 Sni::Name(name) => (
                     self.policy.tls_sni(flow.dst, Some(name)),
@@ -962,8 +966,12 @@ impl Worker {
                 .poll_delay(StackInstant::now(), &self.sockets)
                 .map(|delay| Duration::from_micros(delay.total_micros()))
         };
+        // Chosen as `pump` chooses: the later deadline only once some of the guest's bytes are in.
         let sniffing = self.flows.values().filter_map(|flow| match flow.phase {
-            Phase::Sniffing { deadline } => Some(deadline),
+            Phase::Sniffing { deadline, partial } => {
+                let some_in = self.sockets.get::<tcp::Socket>(flow.handle).recv_queue() > 0;
+                Some(if some_in { partial } else { deadline })
+            }
             Phase::Connecting | Phase::Relaying => None,
         });
         let opening = self.opening.iter().map(|opening| opening.deadline);
