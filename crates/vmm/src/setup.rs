@@ -149,6 +149,76 @@ fn shader_cache() -> String {
          setprop debug.egl.blobcache.multifile_limit {SHADER_CACHE_BYTES}'"
     )
 }
+/// The image's Vulkan driver (gfxstream's guest encoder, as AOSP builds it).
+const VULKAN_DRIVER: &str = "/apex/com.google.cf.vulkan/lib64/hw/vulkan.ranchu.so";
+/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH` is made for. Another
+/// build (an updated image) is left as it is.
+const VULKAN_DRIVER_SHA256: &str =
+    "3910089c6abe5031dc09d846a292e6d0705ee0c29e31dab3262e1e59f1366419";
+/// Where the patched copy of `VULKAN_DRIVER` is kept; mounted over the original every boot.
+const VULKAN_DRIVER_PATCHED: &str = "/data/proteus/vulkan.ranchu.so";
+/// SELinux label of `VULKAN_DRIVER`, which every app must be allowed to load the copy under.
+const VULKAN_DRIVER_LABEL: &str = "u:object_r:same_process_hal_file:s0";
+/// Instruction words (file offset, little-endian word) that fix `on_vkImportFenceFdKHR` in
+/// `VULKAN_DRIVER`. Android's Vulkan loader imports each frame's present fence into the app's
+/// VkFence; the driver keeps a dup of it there and dropped the dup the fence already held without
+/// closing it. One file descriptor leaked per frame: a 60 fps game reached its 32768 limit in
+/// about nine minutes and was killed ("acquireNextBufferLocked failed to apply transaction.
+/// status=-24", Honor of Kings). Patched, a fence that already holds one has the new fence
+/// dup3'd onto that same number, which closes the old one (a fence holding none still gets a
+/// fresh dup). The words replace two trace calls the build left in, so nothing else moves.
+const VULKAN_FENCE_PATCH: [(u32, u32); 13] = [
+    (0x1ef298, 0x37f8_03a8), // tbnz w8, #31, keep-minus-one   (skips the first trace call)
+    (0x1ef29c, 0x3941_12e9), // ldrb w9, [x23, #0x44]          fence holds an fd?
+    (0x1ef2a0, 0x3400_00a9), // cbz  w9, dup                   no: fresh dup, as before
+    (0x1ef2a4, 0xb940_42e1), // ldr  w1, [x23, #0x40]          the fd it holds
+    (0x1ef2a8, 0x36f8_0261), // tbz  w1, #31, reuse            held fd >= 0: reuse its number
+    (0x1ef2ac, 0xd503_201f), // nop
+    (0x1ef2b0, 0xd503_201f), // nop                             (was the first trace call)
+    (0x1ef2f4, 0xb940_2280), // reuse: ldr w0, [x20, #0x20]    the imported fd
+    (0x1ef2f8, 0x52a0_0102), // mov  w2, #O_CLOEXEC
+    (0x1ef2fc, 0xd280_0308), // mov  x8, #24                    dup3
+    (0x1ef300, 0xd400_0001), // svc  #0
+    (0x1ef304, 0x37ff_fd80), // tbnz w0, #31, dup               failed: fresh dup, as before
+    (0x1ef308, 0x17ff_fff4), // b    close-imported            the caller's fd is closed as before
+];
+
+/// Writes `VULKAN_FENCE_PATCH` into `file` in place.
+fn vulkan_patch_writes(file: &str) -> String {
+    VULKAN_FENCE_PATCH
+        .iter()
+        .map(|(offset, word)| {
+            let bytes: String = word
+                .to_le_bytes()
+                .iter()
+                .map(|b| format!("\\{b:03o}"))
+                .collect();
+            format!(
+                "printf \"{bytes}\" | dd of={file} bs=1 seek={offset} conv=notrunc 2>/dev/null; "
+            )
+        })
+        .collect()
+}
+
+/// Mounts a fixed copy of the image's Vulkan driver over it in zygote's mount namespace, so every
+/// app started from then on loads it (apps already running keep the old one). Done once a boot;
+/// skipped when the driver is not the build the fix is made for.
+fn vulkan_fence_fix() -> String {
+    let tmp = format!("{VULKAN_DRIVER_PATCHED}.partial");
+    format!(
+        "su 0 sh -c 'z=$(pidof zygote64) || exit 0; \
+         nsenter -t $z -m -- grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0; \
+         set -- $(sha256sum {VULKAN_DRIVER}); [ \"$1\" = {VULKAN_DRIVER_SHA256} ] || exit 0; \
+         mkdir -p {dir} && cp {VULKAN_DRIVER} {tmp} && \
+         {writes}mv {tmp} {VULKAN_DRIVER_PATCHED} && chmod 644 {VULKAN_DRIVER_PATCHED} && \
+         chcon {VULKAN_DRIVER_LABEL} {VULKAN_DRIVER_PATCHED} && \
+         nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER}'",
+        dir = VULKAN_DRIVER_PATCHED
+            .rsplit_once('/')
+            .map_or("", |(dir, _)| dir),
+        writes = vulkan_patch_writes(&tmp),
+    )
+}
 /// Makes apps share memory through memfd. The guest kernel has no `/dev/ashmem`, and without this
 /// Android still tries it: every shared bitmap (a notification's icon, say) and database cursor
 /// fails, and apps that post notifications crash in `Bitmap_copyAshmem`. Read once per process,
@@ -288,7 +358,9 @@ fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
 
 fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Path>) {
     let shader_cache = shader_cache();
+    let vulkan_fence_fix = vulkan_fence_fix();
     let mut steps = vec![
+        &vulkan_fence_fix,
         DIRTY_LIMITS,
         SHARED_MEMORY,
         &shader_cache,
@@ -382,6 +454,48 @@ mod tests {
             "[Core.System]\nPaths=x\n\n[SystemSettings]\ns.ForceGCAfterLevelStreamedOut=0\n\
              gc.TimeBetweenPurgingPendingKillObjects=120\n"
         );
+    }
+
+    #[test]
+    fn vulkan_patch_writes_each_word_little_endian_at_its_offset() {
+        let file = std::env::temp_dir().join(format!("vk-patch-{}", std::process::id()));
+        let end = VULKAN_FENCE_PATCH
+            .iter()
+            .map(|(offset, _)| offset + 4)
+            .max()
+            .unwrap();
+        std::fs::write(&file, vec![0xaa; end as usize + 8]).unwrap();
+        let ran = std::process::Command::new("sh")
+            .args(["-c", &vulkan_patch_writes(file.to_str().unwrap())])
+            .status()
+            .unwrap();
+        assert!(ran.success());
+        let patched = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            patched.len(),
+            end as usize + 8,
+            "written in place, not truncated"
+        );
+        for (offset, word) in VULKAN_FENCE_PATCH {
+            let at = offset as usize;
+            assert_eq!(patched[at..at + 4], word.to_le_bytes(), "at {offset:#x}");
+        }
+        assert_eq!(patched[0], 0xaa);
+    }
+
+    #[test]
+    fn vulkan_fence_fix_checks_the_build_and_mounts_once_where_apps_start() {
+        let fix = vulkan_fence_fix();
+        println!("{fix}");
+        assert!(fix.contains(&format!("[ \"$1\" = {VULKAN_DRIVER_SHA256} ] || exit 0")));
+        assert!(fix.contains(&format!(
+            "grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0"
+        )));
+        assert!(fix.contains(&format!(
+            "nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER}'"
+        )));
+        assert!(!fix[fix.find('\'').unwrap() + 1..fix.len() - 1].contains('\''));
     }
 
     #[test]

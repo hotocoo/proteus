@@ -14,10 +14,10 @@ use crate::copy;
 
 /// The guest command that prints the app in front, in a line like
 /// `ResumedActivity: ActivityRecord{201862590 u0 com.android.launcher3/.Launcher t7}` (older
-/// releases call it `mResumedActivity`). Its other error output is dropped: `grep` stopping early
-/// makes `dumpsys` complain of a broken pipe.
+/// releases call it `mResumedActivity`). `grep` reads the whole dump: stopping at the first match
+/// (`-m1`) broke the pipe, and system_server logged a ten-line stack trace for it every poll.
 const FOREGROUND_COMMAND: &str =
-    "sh -c 'dumpsys activity activities 2>/dev/null | grep -m1 \"ResumedActivity: \"'";
+    "sh -c 'dumpsys activity activities 2>/dev/null | grep \"ResumedActivity: \"'";
 const FOREGROUND_FIELD: &str = "ResumedActivity: ActivityRecord{";
 const DEFAULT_MAP: &str = "default";
 const MAP_EXTENSION: &str = "toml";
