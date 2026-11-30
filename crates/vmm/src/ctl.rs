@@ -82,6 +82,7 @@ const WORD_PAD: &str = "pad";
 const WORD_SCREENSHOT: &str = "screenshot";
 const WORD_SCREENRECORD: &str = "screenrecord";
 const WORD_INSTALL: &str = "install";
+const WORD_PUSH: &str = "push";
 pub const WORD_LOCATION: &str = "location";
 const WORD_WALK: &str = "walk";
 const WORD_ROUTE: &str = "route";
@@ -158,6 +159,11 @@ pub enum Command {
     },
     /// Install the app at this path.
     Install(PathBuf),
+    /// Copy the file at `path` into the guest, to `to` (a path with no spaces).
+    Push {
+        path: PathBuf,
+        to: String,
+    },
     Location {
         latitude: f64,
         longitude: f64,
@@ -260,6 +266,7 @@ impl std::fmt::Display for Command {
                 )
             }
             Self::Install(path) => write!(f, "{WORD_INSTALL} {}", path.display()),
+            Self::Push { path, to } => write!(f, "{WORD_PUSH} {} {to}", path.display()),
             Self::Screenshot(path) => write!(f, "{WORD_SCREENSHOT} {}", path.display()),
             Self::Location {
                 latitude,
@@ -427,6 +434,14 @@ pub fn parse(line: &str) -> Option<Command> {
             })
         }
         (WORD_INSTALL, _) if !rest.is_empty() => Some(Command::Install(rest.into())),
+        (WORD_PUSH, _) => {
+            let (path, to) = rest.rsplit_once(char::is_whitespace)?;
+            let path = path.trim_end();
+            (!path.is_empty() && to.starts_with('/')).then(|| Command::Push {
+                path: path.into(),
+                to: to.to_owned(),
+            })
+        }
         (WORD_WINDOW_SHOT, _) if !rest.is_empty() => Some(Command::WindowShot(rest.into())),
         _ => None,
     }
@@ -441,6 +456,7 @@ pub fn with_absolute_paths(line: &str, dir: &Path) -> String {
     let path = match &mut command {
         Command::Screenshot(path)
         | Command::Install(path)
+        | Command::Push { path, .. }
         | Command::WindowShot(path)
         | Command::Record(path)
         | Command::Screenrecord { path, .. }
@@ -871,6 +887,15 @@ impl Controller {
             Command::Install(ref path) => {
                 let port = self.adb_port.load(Ordering::SeqCst);
                 crate::install::install(port, path).map_err(|err| copy::install_failed(path, &err))
+            }
+            Command::Push { ref path, ref to } => {
+                let port = self.adb_port.load(Ordering::SeqCst);
+                std::fs::File::open(path)
+                    .and_then(|mut file| {
+                        let size = file.metadata()?.len();
+                        crate::install::push(port, to, size, &mut file)
+                    })
+                    .map_err(|err| copy::push_failed(path, &err))
             }
             Command::Screenrecord { ref path, duration } => self.screenrecord(path, duration),
             Command::Screenshot(ref path) => {
@@ -1411,6 +1436,10 @@ mod tests {
                 duration: Duration::from_secs(30),
             },
             Command::Install("my game.xapk".into()),
+            Command::Push {
+                path: "my tar.tar".into(),
+                to: "/data/local/tmp/x.tar".into(),
+            },
             Command::Screenshot("a b.png".into()),
             Command::Location {
                 latitude: -3.5,

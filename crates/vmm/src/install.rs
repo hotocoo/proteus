@@ -296,15 +296,22 @@ fn install_session(
 
 /// Copies one OBB file into the guest's shared storage at the path it has in the archive.
 fn push_obb(port: u16, name: &str, size: u64, reader: &mut dyn Read) -> io::Result<()> {
-    let target = format!("{GUEST_SHARED_STORAGE}/{name}");
-    let directory = target
-        .rsplit_once('/')
-        .map_or(GUEST_SHARED_STORAGE, |(dir, _)| dir);
+    push(
+        port,
+        &format!("{GUEST_SHARED_STORAGE}/{name}"),
+        size,
+        reader,
+    )
+}
+
+/// Copies `size` bytes from `reader` into the guest at `target`, making its folder if missing.
+pub fn push(port: u16, target: &str, size: u64, reader: &mut dyn Read) -> io::Result<()> {
+    let directory = target.rsplit_once('/').map_or("/", |(dir, _)| dir);
     // `head -c` stops after the file's length, because an exec stream has no end-of-input signal.
     let command = format!(
         "mkdir -p {dir} && head -c {size} > {file} && echo {SUCCESS}",
         dir = adb::quote(directory),
-        file = adb::quote(&target),
+        file = adb::quote(target),
     );
     let said = exec_text(
         port,

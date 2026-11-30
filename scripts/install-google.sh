@@ -13,8 +13,6 @@ set -eu
 instance=$1
 zip=${2:-}
 repo=MindTheGapps/17.0.0-arm64
-# Port the Mac serves the package on while the guest fetches it.
-port=8766
 # Most reboots the overlay setup may ask for.
 reboots=3
 # How long to wait for Android to boot, in 3-second steps.
@@ -61,18 +59,41 @@ paths=$(find product system_ext -mindepth 1 -maxdepth 2 | tr '\n' ' ')
 
 # Overlays over the system partitions: the first remount turns verity off and wants a reboot,
 # the next sets the overlays up and may want another.
+# Android keeps the overlays in a file on the data partition as big as the system disk (8 GiB)
+# unless data has less room, then 85% of what is free. A file fills data for the remounts so the
+# overlay gets about overlay_mib, which holds Google's apps with room to spare, then goes.
+overlay_mib=2048
+# fallocate refuses one very large file here, so the filler is several of this many MiB.
+filler_mib=512
+filler=/data/local/tmp/proteus-overlay-filler
+fill() {
+    shell "su 0 sh -c 'free=\$(( \$(df -k /data | tail -1 | tr -s \" \" | cut -d\" \" -f4) / 1024 )); \
+        need=\$(( free - $overlay_mib * 100 / 85 )); i=0; \
+        while [ \$need -gt 0 ]; do \
+            n=\$(( need < $filler_mib ? need : $filler_mib )); \
+            fallocate -l \${n}M $filler.\$i || break; need=\$(( need - n )); i=\$(( i + 1 )); \
+        done'" >/dev/null 2>&1 || true
+}
+unfill() { shell "su 0 sh -c 'rm -f $filler.*'" >/dev/null 2>&1 || true; }
+trap 'unfill; rm -rf "$work"' EXIT
 n=0
-until shell "su 0 remount" 2>&1 | grep -q 'Remount succeeded'; do
+until fill; shell "su 0 remount" 2>&1 | grep -q 'Remount succeeded'; do
+    unfill
     n=$((n + 1))
     [ "$n" -le "$reboots" ] || { echo "the system partitions could not be made writable; was the instance started with --writable-system?" >&2; exit 1; }
     shell "su 0 reboot" >/dev/null 2>&1 || true
     booted
 done
 
-host=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1)
-nc -l "$port" < "$work/google.tar" &
-sleep 1
-shell "su 0 sh -c 'cd / && nc -w 30 $host $port | tar -xf -'"
+unfill
+
+sum=$(shasum -a 256 "$work/google.tar" | cut -d' ' -f1)
+received=/data/local/tmp/proteus-google.tar
+# Over adb: the guest cannot reach the Mac's own addresses.
+"$proteus" ctl "$instance" push "$work/google.tar" "$received"
+# Unpacked only when what arrived is the whole package.
+shell "su 0 sh -c 'echo \"$sum  $received\" | sha256sum -c - >/dev/null && cd / && tar -xf $received && echo unpacked; rm -f $received'" | grep -q unpacked ||
+    { echo "the package did not arrive whole; run the script again" >&2; exit 1; }
 # What the MindTheGapps installer does: root-owned, 0755 folders, 0644 files, system labels.
 shell "su 0 sh -c 'for p in $paths; do chown -R root:root /\$p; find /\$p -type d -exec chmod 0755 {} +; find /\$p -type f -exec chmod 0644 {} +; restorecon -R /\$p >/dev/null 2>&1; done; sync'"
 shell "su 0 reboot" >/dev/null 2>&1 || true
