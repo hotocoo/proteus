@@ -85,19 +85,35 @@ pub const DEFAULT_USERDATA_GIB: u64 = 8;
 /// power of two in decimal gigabytes, and counts the rounding as used. The data partition is made
 /// this much under the size asked for, so the system partition fits and Android shows that size.
 const STORAGE_SYSTEM_ALLOWANCE: u64 = 1_500_000_000;
+/// With a writable system, Android's `remount` keeps the system overlay in a file on the data
+/// partition, as big as the system partitions' disk (Cuttlefish's `super`, 8 GiB) when data has
+/// room and 85% of the free space when not, and the system partition Android counts is that
+/// overlay. Allowed for as well, so the size Android shows stays the one asked for.
+const WRITABLE_SYSTEM_ALLOWANCE: u64 = 8 << 30;
+/// The overlay's share of a data partition too small to give it all of `WRITABLE_SYSTEM_ALLOWANCE`.
+const WRITABLE_SYSTEM_SHARE_DIVISOR: u64 = 4;
 const DECIMAL_GB: u64 = 1_000_000_000;
 
 /// The storage size, in GB, a data partition of `bytes` was made for (`userdata_bytes` turned
-/// back), rounded to the nearest GB.
-pub fn storage_gb(bytes: u64) -> u64 {
-    (bytes + STORAGE_SYSTEM_ALLOWANCE + DECIMAL_GB / 2) / DECIMAL_GB
+/// back): the size whose partition is nearest.
+pub fn storage_gb(bytes: u64, writable_system: bool) -> u64 {
+    (1..=*USERDATA_GIB_RANGE.end())
+        .filter_map(|gb| Some((gb, userdata_bytes(gb, writable_system)?)))
+        .min_by_key(|(_, made)| made.abs_diff(bytes))
+        .map_or(0, |(gb, _)| gb)
 }
 
 /// The data partition's size, in bytes, for a phone that shows `gb` GB of storage. `None` if too
 /// small to hold the system allowance, or too large to count.
-pub fn userdata_bytes(gb: u64) -> Option<u64> {
-    gb.checked_mul(DECIMAL_GB)?
-        .checked_sub(STORAGE_SYSTEM_ALLOWANCE)
+pub fn userdata_bytes(gb: u64, writable_system: bool) -> Option<u64> {
+    let total = gb.checked_mul(DECIMAL_GB)?;
+    let overlay = if writable_system {
+        WRITABLE_SYSTEM_ALLOWANCE.min(total / WRITABLE_SYSTEM_SHARE_DIVISOR)
+    } else {
+        0
+    };
+    total
+        .checked_sub(STORAGE_SYSTEM_ALLOWANCE + overlay)
         .filter(|bytes| *bytes > 0)
 }
 /// Where an Android instance keeps what the guest writes, inside the images directory, unless told otherwise.
@@ -523,6 +539,21 @@ pub const BUNDLED_KEYMAPS_DIR: &str = "keymaps";
 /// opened to be on screen (Wuthering Waves' Terminal takes over a second from the finger lifting).
 pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
 pub const INSTALLED_APPS_FILE: &str = "bundled-apps-installed";
+/// Growing Android's data filesystem into a bigger partition (`guest/f2fs-resize`): the patched
+/// tool a release carries, where setup puts it and the boot hook that runs it in the guest
+/// (inside the writable system's overlay), the guest's log of attempts, and the file in the data
+/// folder noting the partition size last tried, so a grow that cannot happen restarts Android once,
+/// not on every boot.
+pub const GROW_TOOL: &str = "resize.f2fs";
+pub const GROW_TOOL_GUEST: &str = "/product/etc/proteus/resize.f2fs";
+pub const GROW_SCRIPT_GUEST: &str = "/product/etc/proteus/grow-data.sh";
+pub const GROW_HOOK_GUEST: &str = "/product/etc/init/proteus-grow-data.rc";
+pub const GROW_LOG_GUEST: &str = "/metadata/proteus-grow.log";
+pub const GROW_TRIED_FILE: &str = "grow-tried";
+/// Error lines of the guest's grow log shown when a grow did not happen.
+pub const GROW_LOG_LINES: usize = 3;
+/// Least room, in 4 KiB filesystem blocks, worth growing into (the hook's own threshold).
+pub const GROW_MIN_BLOCKS: u64 = 4096;
 /// How often the guest is asked whether it has booted, and how long it may take to answer.
 pub const SETUP_POLL: Duration = Duration::from_secs(2);
 /// How often Android's file cache is checked and, when too big, dropped.
@@ -988,7 +1019,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             if config.initrd.is_some() {
                 return Err(ConfigError(copy::ANDROID_WITH_INITRD.into()));
             }
-            let userdata_bytes = userdata_bytes(userdata_gib)
+            let userdata_bytes = userdata_bytes(userdata_gib, writable_system)
                 .ok_or_else(|| ConfigError(copy::bad_number("userdata-gib")))?;
             let data = data_dir.unwrap_or_else(|| images.join(DEFAULT_DATA_DIR));
             Some(AndroidOptions {
@@ -1161,15 +1192,21 @@ mod tests {
         assert_eq!(android.data, PathBuf::from("images").join(DEFAULT_DATA_DIR));
         assert_eq!(
             Some(android.userdata_bytes),
-            userdata_bytes(DEFAULT_USERDATA_GIB)
+            userdata_bytes(DEFAULT_USERDATA_GIB, false)
         );
         // 64 GB asked for: data plus system stays under 64e9, so Android shows 64 GB, not 128.
-        let data = userdata_bytes(64).unwrap();
+        let data = userdata_bytes(64, false).unwrap();
         assert!(data + 918_964 * 1024 <= 64 * DECIMAL_GB);
         assert!(data > 60 * DECIMAL_GB);
-        assert_eq!(storage_gb(data), 64);
+        assert_eq!(storage_gb(data, false), 64);
+        // With a writable system Android counts the 8 GiB overlay as system: 128 GB asked for
+        // still shows 128 GB, not 256.
+        let data = userdata_bytes(128, true).unwrap();
+        assert!(data + 8_386_560 * 1024 <= 128 * DECIMAL_GB);
+        assert!(data > 115 * DECIMAL_GB);
+        assert_eq!(storage_gb(data, true), 128);
         // A 64 GiB partition made by an older release is not what "64 GB" makes now.
-        assert_ne!(storage_gb(64 << 30), 64);
+        assert_ne!(storage_gb(64 << 30, false), 64);
         let custom = run(&[
             "--kernel",
             "k",
@@ -1183,7 +1220,7 @@ mod tests {
         let custom = custom.android.unwrap();
         assert_eq!(
             (custom.data, custom.userdata_bytes),
-            (PathBuf::from("mine"), userdata_bytes(32).unwrap())
+            (PathBuf::from("mine"), userdata_bytes(32, false).unwrap())
         );
     }
 

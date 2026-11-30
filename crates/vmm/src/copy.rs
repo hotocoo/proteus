@@ -22,7 +22,8 @@ Usage: proteus --kernel <file> [options]
   --android <dir>         Boot Android from a directory of AOSP virtual-device images
                           (init_boot.img, vendor_boot.img, super.img, vbmeta*.img)
   --data-dir <dir>        Where this Android instance keeps its data (default: <dir>/proteus-data)
-  --userdata-gib <n>      Storage, in GB as Android shows it, when the data is first made
+  --userdata-gib <n>      Storage, in GB as Android shows it: the size the data is made with,
+                          or grown to (apps and data kept; needs --writable-system)
   --cmdline <text>        Kernel command line
   --ram-mib <n>           Guest RAM in MiB
   --vcpus <n>             Number of virtual CPUs
@@ -79,6 +80,7 @@ Usage: proteus --kernel <file> [options]
   screenrecord <file> [<seconds>]        Record the screen as MP4, up to 180 seconds
   install <file or folder>               Install an APK, a folder of split APKs, or an
                                          .apks/.xapk archive with its OBB files
+  push <file> <guest path>               Copy a file into Android, such as /data/local/tmp/x
   location <lat> <lon> [<metres>]        Put the device at this position on Earth
   location <map link>                    The same, from a geo: or map link with coordinates
   walk <degrees> <km/h> | walk stop      Walk from there, degrees clockwise from north
@@ -478,6 +480,9 @@ pub fn install_refused(said: &str) -> String {
     format!("Android refused the app: {said}")
 }
 
+pub fn push_failed(path: &Path, err: &dyn Display) -> String {
+    format!("could not copy {} into Android: {err}", path.display())
+}
 pub fn install_failed(path: &Path, err: &dyn Display) -> String {
     format!("could not install {}: {err}", path.display())
 }
@@ -537,6 +542,17 @@ pub fn frame_path(shared: bool) -> &'static str {
 }
 pub fn bad_screen_shape(name: &str) -> String {
     format!("--screen-shape: unknown shape `{name}`; use free, 16:9, 18:9, 19:9, 19.5:9 or 20:9")
+}
+pub fn userdata_grown(from: u64, to: u64) -> String {
+    format!("growing this instance's storage from {from} to {to} bytes")
+}
+pub const GROW_NEEDS_OVERLAY: &str = "this instance's storage was made bigger, but Android can only \
+    grow into it with the writable system set up (scripts/install-google.sh does it)";
+pub const GROW_TOOL_MISSING: &str = "this instance's storage was made bigger, but this release \
+    has no resize.f2fs to grow Android's data with";
+pub const GROW_RESTART: &str = "restarting Android once to grow its storage";
+pub fn grow_result(log: &str) -> String {
+    format!("growing Android's storage: {log}")
 }
 pub fn system_copy_made(path: &std::path::Path) -> String {
     format!(
@@ -757,9 +773,13 @@ pub mod gui {
     pub const DATA_SIZE: &str = "Storage";
     pub const GIB: &str = " GB";
     pub const DATA_SIZE_HINT: &str = "Used when the data is made: on first start or after a reset.";
-    pub const DATA_SIZE_NEEDS_RESET: &str = "A new size takes effect after a factory reset, which \
-        erases this instance's apps and data: Android's data storage is encrypted and cannot be \
-        grown in place.";
+    pub const DATA_SIZE_NEEDS_RESET: &str = "A smaller size takes effect after a factory reset, \
+        which erases this instance's apps and data.";
+    pub const DATA_SIZE_GROWS: &str = "The storage grows to this size, apps and data kept, on the \
+        next start (Android restarts once to do it).";
+    pub const DATA_SIZE_GROWS_NEEDS_WRITABLE: &str = "Growing the storage with apps and data kept \
+        needs the writable system (with Google apps installed); otherwise a new size takes \
+        effect after a factory reset.";
 
     pub const WAIT_FOR_SHADERS: &str = "Wait for shader builds";
     pub const WAIT_FOR_SHADERS_HINT: &str = "Off: something a game shows for the first time can \
