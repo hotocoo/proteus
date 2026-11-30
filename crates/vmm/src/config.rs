@@ -271,6 +271,15 @@ pub const BUNDLED_KERNEL: &str = if cfg!(target_arch = "x86_64") {
 };
 /// The GitHub repository `proteus update` installs releases from.
 pub const UPSTREAM: &str = "hotocoo/proteus";
+/// The Ed25519 key releases are signed with (`scripts/sign-release.sh`): `proteus update` installs
+/// only a package whose signature this key checks. The private half stays with the maintainer.
+pub const RELEASE_PUBLIC_KEY: [u8; 32] = [
+    0xb9, 0x00, 0xeb, 0x0b, 0x8a, 0x91, 0xd2, 0x15, 0xa3, 0xee, 0x42, 0xe2, 0x52, 0x11, 0xb7, 0x48,
+    0xc8, 0x42, 0x44, 0x8b, 0x02, 0xd5, 0x95, 0xa0, 0x56, 0x12, 0xb9, 0x46, 0x60, 0x59, 0x5b, 0x32,
+];
+/// Beside each release package: its signature, the 64 raw bytes of an Ed25519 signature of the
+/// whole file.
+pub const SIGNATURE_SUFFIX: &str = ".sig";
 pub const APP_RESOURCES: &str = "../Resources";
 
 /// The emulator's home folder when `PROTEUS_HOME` is not set: the platform's place for app data.
