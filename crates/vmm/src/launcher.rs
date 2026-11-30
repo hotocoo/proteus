@@ -152,9 +152,17 @@ fn play_protect(name: &str, ask: Ask) -> Result<String, String> {
 /// Starts the instance `name` as its own program, so it keeps running if the launcher closes.
 fn start(name: &str) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|err| err.to_string())?;
+    // Nobody reads the launcher's own output, so why an instance quit would be lost.
+    let log = instance::root()
+        .and_then(|root| instance::log(&root, name))
+        .and_then(std::fs::File::create)
+        .map_err(|err| err.to_string())?;
+    let errors = log.try_clone().map_err(|err| err.to_string())?;
     crate::no_console_window(&mut std::process::Command::new(program))
         .args([config::INSTANCE_SUBCOMMAND, config::INSTANCE_START, name])
         .stdin(std::process::Stdio::null())
+        .stdout(log)
+        .stderr(errors)
         .spawn()
         .map(drop)
         .map_err(|err| err.to_string())
