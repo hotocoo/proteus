@@ -78,4 +78,6 @@ shell "su 0 sh -c 'for p in $paths; do chown -R root:root /\$p; find /\$p -type 
 shell "su 0 reboot" >/dev/null 2>&1 || true
 booted
 shell "pm list packages com.google.android.gms; pm list packages com.android.vending"
-echo "Google apps installed; open the Play Store to sign in."
+echo "Google apps installed. Before signing in, register the device at"
+echo "https://www.google.com/android/uncertified (launcher: Play Protect shows the device ID),"
+echo "or the Play Store says the device isn't Play Protect certified."
