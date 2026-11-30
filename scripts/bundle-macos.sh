@@ -35,7 +35,9 @@ cp "$repo/packaging/macos/MoltenVK_icd.json" "$out/lib64/vulkan/"
 kk_icd="$brew/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json"
 if [ -n "${KOSMICKRISP:-}" ] || [ -f "$kk_icd" ]; then
     kk=${KOSMICKRISP:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"]["library_path"])' "$kk_icd")}
-    for package in $(python3 "$repo/scripts/bundle-dylib.py" "$kk" "$out/lib64/vulkan"); do
+    # Its own line, so a failure stops the script (a failing $(...) in a for list would not).
+    packages=$(python3 "$repo/scripts/bundle-dylib.py" "$kk" "$out/lib64/vulkan")
+    for package in $packages; do
         for licence in "$brew/opt/$package"/LICENSE* "$brew/opt/$package"/COPYING* "$brew/opt/$package"/license*; do
             [ -f "$licence" ] && cp "$licence" "$out/licenses/$package-$(basename "$licence")"
         done

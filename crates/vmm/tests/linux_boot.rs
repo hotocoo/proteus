@@ -568,6 +568,18 @@ fn guest_network_gets_dhcp_dns_tcp_adb_and_respects_the_sinkhole() {
         "a blocked flow reached the host"
     );
 
+    // A client that waits past the sniff before its ClientHello is still judged by it: the host
+    // connection made meanwhile never gets the blocked hello.
+    session.type_line(&format!(
+        "(sleep 1; printf '{}') | nc -w 5 10.0.2.2 {port} | grep -q pong || echo la''te=refused",
+        printf_escaped(&blocked)
+    ));
+    at = transcript.expect("late=refused\r\n", at);
+    assert!(
+        !server.seen().contains(&blocked),
+        "a late blocked hello reached the host"
+    );
+
     // TLS to any other name passes through byte for byte.
     let allowed = client_hello("play.allowed.test");
     session.type_line(&format!(

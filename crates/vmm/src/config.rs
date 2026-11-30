@@ -346,6 +346,8 @@ pub const MACRO_EXTENSION: &str = ".txt";
 /// comments and all, since the editor writes the map anew and keeps none.
 pub const KEYMAP_BACKUP_SUFFIX: &str = ".bak";
 pub const PLACES_FILE: &str = "places.toml";
+/// Where a places file that no longer reads is moved, so the next save does not replace it.
+pub const PLACES_BAD_SUFFIX: &str = ".bad";
 pub const GUI_TASK_THREAD: &str = "gui task";
 /// What the panels' sliders and fields allow.
 pub const KMH_RANGE: std::ops::RangeInclusive<f64> = 0.5..=300.0;

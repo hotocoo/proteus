@@ -149,6 +149,14 @@ pub const BAD_LOG_LEVEL: &str = "--log-level needs one of off, error, warn, info
 pub const BOOT_MARKER_NEEDS_SERIAL: &str =
     "--boot-timing needs --serial, because the marker is read from the console";
 
+pub fn places_unreadable(path: &Path, moved_to: &Path, err: &dyn Display) -> String {
+    format!(
+        "saved places in {} do not read ({err}); moved to {} to fix by hand",
+        path.display(),
+        moved_to.display()
+    )
+}
+
 pub fn file(path: &Path, err: &dyn Display) -> String {
     format!("{}: {err}", path.display())
 }

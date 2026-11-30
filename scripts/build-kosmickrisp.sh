@@ -13,11 +13,15 @@ brew=$(brew --prefix)
 mkdir -p "$work"
 src="$work/mesa"
 if [ ! -d "$src" ]; then
-    git clone --quiet --depth 1 --branch "$MESA_TAG" "$MESA_REPO" "$src"
+    # Moved into place only once every patch applied: a rerun never builds a half-patched tree.
+    fresh="$src.partial"
+    rm -rf "$fresh"
+    git clone --quiet --depth 1 --branch "$MESA_TAG" "$MESA_REPO" "$fresh"
     # In name order: a later patch may be made on top of the earlier ones (the zz- one is).
     for patch in "$repo"/packaging/mesa/*.patch; do
-        git -C "$src" apply "$patch"
+        git -C "$fresh" apply "$patch"
     done
+    mv "$fresh" "$src"
 fi
 # Meson and Mesa's code generators, kept out of the system Python.
 venv="$work/venv"
