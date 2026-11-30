@@ -38,6 +38,7 @@ pub struct Query {
     pub qclass: u16,
 }
 
+#[derive(Clone, Copy)]
 pub enum Answer<'a> {
     Addresses(&'a [Ipv4Addr]),
     /// The name exists as far as we know, but has no record of the type asked for.

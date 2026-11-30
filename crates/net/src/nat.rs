@@ -74,6 +74,18 @@ struct Wire {
     to_stack: VecDeque<Vec<u8>>,
     to_guest: VecDeque<Vec<u8>>,
     max_queued: usize,
+    /// Buffers of frames already handed to the guest, reused for the next ones instead of a fresh
+    /// allocation per frame; at most `max_queued` are kept.
+    spare: Vec<Vec<u8>>,
+}
+
+impl Wire {
+    /// An empty buffer, reused if one is spare.
+    fn buffer(spare: &mut Vec<Vec<u8>>) -> Vec<u8> {
+        let mut buffer = spare.pop().unwrap_or_default();
+        buffer.clear();
+        buffer
+    }
 }
 
 struct WireRx(Vec<u8>);
@@ -84,11 +96,12 @@ impl RxToken for WireRx {
     }
 }
 
-struct WireTx<'a>(&'a mut VecDeque<Vec<u8>>);
+struct WireTx<'a>(&'a mut VecDeque<Vec<u8>>, &'a mut Vec<Vec<u8>>);
 
 impl TxToken for WireTx<'_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
-        let mut frame = vec![0u8; len];
+        let mut frame = Wire::buffer(self.1);
+        frame.resize(len, 0);
         let result = f(&mut frame);
         self.0.push_back(frame);
         result
@@ -105,11 +118,12 @@ impl Device for Wire {
             return None;
         }
         let frame = self.to_stack.pop_front()?;
-        Some((WireRx(frame), WireTx(&mut self.to_guest)))
+        Some((WireRx(frame), WireTx(&mut self.to_guest, &mut self.spare)))
     }
 
     fn transmit(&mut self, _now: StackInstant) -> Option<WireTx<'_>> {
-        (self.to_guest.len() < self.max_queued).then_some(WireTx(&mut self.to_guest))
+        (self.to_guest.len() < self.max_queued)
+            .then_some(WireTx(&mut self.to_guest, &mut self.spare))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -150,6 +164,20 @@ struct TcpFlow {
     /// When bytes last moved in either direction (or the flow was created); drives the reaping of
     /// dead flows.
     last_active: Instant,
+    /// Whether the guest's first bytes still have to be judged before any reach the host.
+    late: Late,
+}
+
+/// A flow that sent nothing while it was sniffed (as when the server speaks first) is connected
+/// unjudged; with names blocked, the guest's first bytes are still judged once they come, so a
+/// client cannot get a blocked name through by waiting before its ClientHello.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Judged,
+    /// No bytes from the guest yet.
+    Waiting,
+    /// Part of a TLS record is in; the rest has until then.
+    Partial(Instant),
 }
 
 /// How long a flow may go without moving bytes before it is reset.
@@ -206,7 +234,41 @@ fn host_addr(cfg: &NetConfig, dst: SocketAddrV4) -> SocketAddr {
 fn reachable(cfg: &NetConfig, dst: SocketAddrV4) -> bool {
     let ip = dst.ip();
     !(ip.is_broadcast() || ip.is_multicast() || ip.is_unspecified() || ip.is_loopback())
-        && (cfg.host_loopback || *ip != cfg.gateway_ip)
+        && (cfg.host_loopback || (*ip != cfg.gateway_ip && !cfg.host_addrs.contains(ip)))
+}
+
+/// The IPv4 addresses of the host's interfaces now.
+/// shortcut: read once when the network starts; an address the host gets later (a new Wi-Fi, a
+/// VPN) stays reachable until the guest restarts. Windows reads none; upgrade with
+/// GetAdaptersAddresses if the Windows build matters.
+fn host_ipv4s() -> Vec<Ipv4Addr> {
+    #[cfg(unix)]
+    {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: `getifaddrs` fills `list` with a list it allocates, freed below.
+        if unsafe { libc::getifaddrs(&mut list) } != 0 {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut at = list;
+        while !at.is_null() {
+            // SAFETY: `at` is a node of the list `getifaddrs` returned, not yet freed; an
+            // `AF_INET` address is a `sockaddr_in`.
+            unsafe {
+                let addr = (*at).ifa_addr;
+                if !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
+                    let v4 = &*addr.cast::<libc::sockaddr_in>();
+                    found.push(Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr)));
+                }
+                at = (*at).ifa_next;
+            }
+        }
+        // SAFETY: `list` came from `getifaddrs` and is not used after this.
+        unsafe { libc::freeifaddrs(list) };
+        found
+    }
+    #[cfg(not(unix))]
+    Vec::new()
 }
 
 fn v4(endpoint: IpEndpoint) -> SocketAddrV4 {
@@ -231,6 +293,8 @@ struct Worker {
     udp_by_guest_port: HashMap<u16, Token>,
     lookups: SyncSender<Lookup>,
     resolved: Receiver<Resolved>,
+    /// Names being looked up, with the later queries for each that wait for the same answer.
+    waiting: HashMap<String, Vec<Lookup>>,
     adb: Option<TcpListener>,
     next_token: usize,
     next_ephemeral: u16,
@@ -314,6 +378,7 @@ impl Worker {
             to_stack: VecDeque::new(),
             to_guest: VecDeque::new(),
             max_queued: cfg.max_queued_frames,
+            spare: Vec::new(),
         };
         let mut stack_config =
             StackConfig::new(HardwareAddress::Ethernet(EthernetAddress(cfg.gateway_mac)));
@@ -361,6 +426,7 @@ impl Worker {
             udp_by_guest_port: HashMap::new(),
             lookups,
             resolved,
+            waiting: HashMap::new(),
             adb,
             next_token: FIRST_DYNAMIC_TOKEN,
             next_ephemeral: *EPHEMERAL_PORTS.start(),
@@ -426,7 +492,9 @@ impl Worker {
 
     fn queue_to_stack(&mut self, frame: &[u8]) {
         if self.wire.to_stack.len() < self.cfg.max_queued_frames {
-            self.wire.to_stack.push_back(frame.to_vec());
+            let mut copied = Wire::buffer(&mut self.wire.spare);
+            copied.extend_from_slice(frame);
+            self.wire.to_stack.push_back(copied);
         }
     }
 
@@ -545,14 +613,31 @@ impl Worker {
             // Only IPv4 addresses are served; the guest network has no IPv6, and leaving HTTPS records
             // unanswered keeps Encrypted Client Hello keys from reaching the guest.
             self.dns_answer(&query, guest_port, server, Answer::NoData);
-        } else if let Err(TrySendError::Full(unsent) | TrySendError::Disconnected(unsent)) =
-            self.lookups.try_send(Lookup {
+        } else if let Some(waiters) = self.waiting.get_mut(&query.name) {
+            if waiters.len() < self.cfg.max_waiting_per_name {
+                waiters.push(Lookup {
+                    query,
+                    guest_port,
+                    server,
+                });
+            } else {
+                self.dns_answer(&query, guest_port, server, Answer::ServerFailure);
+            }
+        } else {
+            let name = query.name.clone();
+            let sent = self.lookups.try_send(Lookup {
                 query,
                 guest_port,
                 server,
-            })
-        {
-            self.dns_answer(&unsent.query, guest_port, server, Answer::ServerFailure);
+            });
+            match sent {
+                Ok(()) => {
+                    self.waiting.insert(name, Vec::new());
+                }
+                Err(TrySendError::Full(unsent) | TrySendError::Disconnected(unsent)) => {
+                    self.dns_answer(&unsent.query, guest_port, server, Answer::ServerFailure);
+                }
+            }
         }
     }
 
@@ -575,12 +660,10 @@ impl Worker {
                 // The host resolver does not say why it failed; an unknown name is by far the usual reason.
                 Err(_) => Answer::NameError,
             };
-            self.dns_answer(
-                &done.lookup.query,
-                done.lookup.guest_port,
-                done.lookup.server,
-                answer,
-            );
+            let waiters = self.waiting.remove(&done.lookup.query.name);
+            for asked in std::iter::once(&done.lookup).chain(waiters.iter().flatten()) {
+                self.dns_answer(&asked.query, asked.guest_port, asked.server, answer);
+            }
         }
     }
 
@@ -684,6 +767,7 @@ impl Worker {
                 guest_eof: false,
                 host_read_closed: false,
                 last_active: Instant::now(),
+                late: Late::Judged,
             },
         );
     }
@@ -723,6 +807,7 @@ impl Worker {
                             guest_eof: false,
                             host_read_closed: false,
                             last_active: now,
+                            late: Late::Judged,
                         },
                     );
                 }
@@ -769,6 +854,9 @@ impl Worker {
         if let Phase::Sniffing { deadline, partial } = flow.phase {
             let guest_may_send_more = socket.may_recv();
             let seen = socket.peek(sni::MAX_CLIENT_HELLO).unwrap_or_default();
+            if seen.is_empty() && self.policy.inspects_dns() {
+                flow.late = Late::Waiting;
+            }
             let deadline = if seen.is_empty() { deadline } else { partial };
             let (verdict, name) = match sni::client_hello_sni(seen) {
                 Sni::Name(name) => (
@@ -841,9 +929,41 @@ impl Worker {
             }
         }
 
+        if flow.late != Late::Judged {
+            let guest_may_send_more = socket.may_recv();
+            let seen = socket.peek(sni::MAX_CLIENT_HELLO).unwrap_or_default();
+            if !seen.is_empty() {
+                let by = match flow.late {
+                    Late::Partial(by) => by,
+                    Late::Judged | Late::Waiting => now + self.cfg.sniff_partial_timeout,
+                };
+                let blocked = match sni::client_hello_sni(seen) {
+                    Sni::Incomplete if now < by && guest_may_send_more => {
+                        flow.late = Late::Partial(by);
+                        None
+                    }
+                    Sni::Name(name)
+                        if self.policy.tls_sni(flow.dst, Some(name)) == Verdict::Sinkhole =>
+                    {
+                        Some(name.to_owned())
+                    }
+                    _ => {
+                        flow.late = Late::Judged;
+                        None
+                    }
+                };
+                if let Some(name) = blocked {
+                    log::info!("{}", copy::sinkholed(copy::BLOCKED_TLS, &name));
+                    socket.abort();
+                    return false;
+                }
+            }
+        }
+
         let mut failed = false;
         // Guest to host: hand the stack's received bytes to the host socket until either runs dry.
-        while flow.host_writable && socket.can_recv() && !failed {
+        // Held while the guest's first bytes are still to be judged.
+        while flow.late == Late::Judged && flow.host_writable && socket.can_recv() && !failed {
             let moved = socket.recv(|data| match host.write(data) {
                 Ok(written) => (written, written),
                 Err(err) if err.kind() == ErrorKind::WouldBlock => {
@@ -919,7 +1039,11 @@ impl Worker {
             if !self.link.send_to_guest(frame) {
                 break;
             }
-            self.wire.to_guest.pop_front();
+            if let Some(sent) = self.wire.to_guest.pop_front()
+                && self.wire.spare.len() < self.wire.max_queued
+            {
+                self.wire.spare.push(sent);
+            }
         }
         self.link.flush();
     }
@@ -974,6 +1098,10 @@ impl Worker {
             }
             Phase::Connecting | Phase::Relaying => None,
         });
+        let late = self.flows.values().filter_map(|flow| match flow.late {
+            Late::Partial(by) => Some(by),
+            Late::Judged | Late::Waiting => None,
+        });
         let opening = self.opening.iter().map(|opening| opening.deadline);
         let reaping = self.flows.values().map(|flow| {
             let state = self.sockets.get::<tcp::Socket>(flow.handle).state();
@@ -984,6 +1112,7 @@ impl Worker {
             .values()
             .map(|peer| peer.last_used + self.cfg.udp_idle_timeout);
         let deadline = sniffing
+            .chain(late)
             .chain(opening)
             .chain(reaping)
             .chain(udp)
@@ -1044,7 +1173,10 @@ impl Network {
         let policy = Arc::clone(&self.policy);
         let worker = Worker::new(
             link,
-            self.cfg.clone(),
+            NetConfig {
+                host_addrs: host_ipv4s(),
+                ..self.cfg.clone()
+            },
             policy,
             &self.resolver,
             poll,
@@ -1112,6 +1244,25 @@ mod tests {
         assert!(!reachable(&cfg, dst(Ipv4Addr::new(127, 1, 2, 3))));
         assert!(!reachable(&cfg, dst(cfg.gateway_ip)));
         assert!(reachable(&cfg, dst(Ipv4Addr::new(203, 0, 113, 9))));
+    }
+
+    #[test]
+    fn the_hosts_own_addresses_are_unreachable_unless_loopback_is_allowed() {
+        let lan = Ipv4Addr::new(192, 168, 1, 20);
+        let mut cfg = NetConfig {
+            host_addrs: vec![lan],
+            ..NetConfig::default()
+        };
+        assert!(!reachable(&cfg, dst(lan)));
+        assert!(reachable(&cfg, dst(Ipv4Addr::new(192, 168, 1, 21))));
+        cfg.host_loopback = true;
+        assert!(reachable(&cfg, dst(lan)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_has_a_loopback_address_among_its_own() {
+        assert!(host_ipv4s().contains(&Ipv4Addr::LOCALHOST));
     }
 
     #[test]
