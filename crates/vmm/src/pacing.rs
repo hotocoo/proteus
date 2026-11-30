@@ -482,6 +482,25 @@ mod tests {
     }
 
     #[test]
+    fn frames_arriving_around_a_far_ahead_notice_keep_their_refresh() {
+        // Refreshes announced about 1.5 refreshes ahead, frames landing within a millisecond of
+        // the announcements, either side.
+        let jitter = [
+            0.0, 0.0006, -0.0004, 0.0009, -0.0008, 0.0003, -0.0001, 0.0007,
+        ];
+        for tenth in 0..20 {
+            let lead = 0.024 + 0.0002 * f64::from(tenth);
+            let shown = play_ahead(
+                1.0 / 60.0,
+                3000,
+                |n| (n as f64 + 2.0) / 60.0 - lead + jitter[n % jitter.len()],
+                |r| lead + 0.0005 * jitter[r as usize % jitter.len()] / 0.0009,
+            );
+            assert!(steady(&shown, 1), "lead {lead}: {:?}", &shown[..20]);
+        }
+    }
+
+    #[test]
     fn after_a_stall_frames_go_back_to_one_per_refresh() {
         let shown = play(1.0 / 60.0, 600, |n| {
             n as f64 / 60.0 + 0.004 + if n >= 300 { 0.05 } else { 0.0 }
