@@ -18,10 +18,10 @@ use crate::adb;
 use crate::config::{ORIENTATION_POLL, ORIENTATION_TIMEOUT};
 use crate::copy;
 
-/// Prints the display's rotation as `mCurrentOrientation=<turns>`. Other output is dropped: `grep`
-/// stopping early makes `dumpsys` complain of a broken pipe.
-const ORIENTATION_COMMAND: &str =
-    "sh -c 'dumpsys display 2>/dev/null | grep -m1 mCurrentOrientation='";
+/// Prints the display's rotation as `mCurrentOrientation=<turns>`. `grep` reads the whole dump:
+/// stopping at the first match (`-m1`) broke the pipe, and system_server logged a ten-line stack
+/// trace for it every poll.
+const ORIENTATION_COMMAND: &str = "sh -c 'dumpsys display 2>/dev/null | grep mCurrentOrientation='";
 const ORIENTATION_FIELD: &str = "mCurrentOrientation=";
 /// Quarter turns in a whole turn.
 const TURNS: u8 = 4;
