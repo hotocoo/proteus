@@ -295,6 +295,8 @@ struct Worker {
     resolved: Receiver<Resolved>,
     /// Names being looked up, with the later queries for each that wait for the same answer.
     waiting: HashMap<String, Vec<Lookup>>,
+    /// Whether a datagram too big for one frame was logged already (once is enough).
+    oversize_noted: bool,
     adb: Option<TcpListener>,
     next_token: usize,
     next_ephemeral: u16,
@@ -427,6 +429,7 @@ impl Worker {
             lookups,
             resolved,
             waiting: HashMap::new(),
+            oversize_noted: false,
             adb,
             next_token: FIRST_DYNAMIC_TOKEN,
             next_ephemeral: *EPHEMERAL_PORTS.start(),
@@ -465,10 +468,14 @@ impl Worker {
 
     fn udp_to_guest(&mut self, src: SocketAddrV4, guest_port: u16, payload: &[u8]) {
         let dst = SocketAddrV4::new(self.cfg.guest_ip, guest_port);
-        if let Some(frame) =
-            frames::udp_frame(self.cfg.gateway_mac, self.cfg.guest_mac, src, dst, payload)
-        {
-            self.queue_to_guest(frame);
+        match frames::udp_frame(self.cfg.gateway_mac, self.cfg.guest_mac, src, dst, payload) {
+            Some(frame) => self.queue_to_guest(frame),
+            // The guest link has no IP fragments, so a datagram past one frame cannot reach it.
+            None if !self.oversize_noted => {
+                self.oversize_noted = true;
+                log::warn!("{}", copy::udp_too_big(&src, payload.len()));
+            }
+            None => {}
         }
     }
 
@@ -502,7 +509,15 @@ impl Worker {
     /// the SYN with a reset, which is how refused destinations are refused.
     fn expect_connection(&mut self, src: SocketAddrV4, dst: SocketAddrV4) {
         let key = (src, dst);
-        let known = self.opening.iter().any(|opening| opening.key == key);
+        // A retransmitted SYN of a connection already accepted needs no second listener; a new
+        // connection reusing a 4-tuple whose old socket is only waiting out TIME-WAIT does.
+        let relayed = self.flows.values().any(|flow| {
+            let socket = self.sockets.get::<tcp::Socket>(flow.handle);
+            socket.remote_endpoint().map(v4) == Some(src)
+                && socket.local_endpoint().map(v4) == Some(dst)
+                && !matches!(socket.state(), tcp::State::TimeWait | tcp::State::Closed)
+        });
+        let known = relayed || self.opening.iter().any(|opening| opening.key == key);
         let full = self.flows.len() + self.opening.len() >= self.cfg.max_tcp_flows;
         if known || full || *src.ip() != self.cfg.guest_ip || !reachable(&self.cfg, dst) {
             return;
