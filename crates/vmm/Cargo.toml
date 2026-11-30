@@ -16,6 +16,7 @@ gpu = ["gfx/gfxstream"]
 [dependencies]
 gfx.workspace = true
 arch.workspace = true
+ed25519-dalek.workspace = true
 devices.workspace = true
 getrandom.workspace = true
 hv.workspace = true

@@ -555,6 +555,10 @@ pub const UPDATE_STOPPED: &str = "the update stopped unexpectedly";
 pub const UPDATE_NO_RELEASE: &str = "the repository has no release yet";
 pub const UPDATE_NO_ASSET: &str = "the newest release has no package for this system";
 pub const UPDATE_UNPACK_FAILED: &str = "the downloaded package could not be unpacked";
+pub const UPDATE_UNSIGNED: &str =
+    "the newest release's package is not signed; it was not installed";
+pub const UPDATE_BAD_SIGNATURE: &str =
+    "the downloaded package does not match its signature; it was not installed";
 
 pub fn update_bad_listing(why: &str) -> String {
     format!("GitHub's list of releases could not be read: {why}")

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::UPSTREAM;
+use crate::config::{RELEASE_PUBLIC_KEY, SIGNATURE_SUFFIX, UPSTREAM};
 use crate::copy;
 
 /// Beside the program: the release tag it came from, so an up-to-date install is left alone.
@@ -97,8 +97,16 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// The newest release: its tag and the address of this host's package in it.
-fn newest(suffix: &str) -> Result<(String, String), String> {
+/// A release's tag, and the addresses of this host's package and of its signature.
+#[derive(Debug, PartialEq, Eq)]
+struct Package {
+    tag: String,
+    url: String,
+    signature_url: String,
+}
+
+/// The newest release and this host's package in it.
+fn newest(suffix: &str) -> Result<Package, String> {
     let url = format!("{GITHUB_API}/repos/{UPSTREAM}/releases?per_page={RELEASES_LISTED}");
     let listing = fetch(&["-H", GITHUB_JSON, &url])?;
     let releases: Vec<Release> = serde_json::from_slice(&listing)
@@ -108,7 +116,7 @@ fn newest(suffix: &str) -> Result<(String, String), String> {
 
 /// Of `releases`, the one published last (GitHub lists them by tag text, "alpha.9" before
 /// "alpha.13"), and its package ending in `suffix`.
-fn pick(releases: Vec<Release>, suffix: &str) -> Result<(String, String), String> {
+fn pick(releases: Vec<Release>, suffix: &str) -> Result<Package, String> {
     let release = releases
         .into_iter()
         .filter(|release| release.published_at.is_some())
@@ -116,19 +124,45 @@ fn pick(releases: Vec<Release>, suffix: &str) -> Result<(String, String), String
         .ok_or(copy::UPDATE_NO_RELEASE)?;
     let asset = release
         .assets
-        .into_iter()
+        .iter()
         .find(|asset| asset.name.ends_with(suffix))
         .ok_or(copy::UPDATE_NO_ASSET)?;
-    Ok((release.tag_name, asset.browser_download_url))
+    let signature_name = format!("{}{SIGNATURE_SUFFIX}", asset.name);
+    let signature = release
+        .assets
+        .iter()
+        .find(|candidate| candidate.name == signature_name)
+        .ok_or(copy::UPDATE_UNSIGNED)?;
+    Ok(Package {
+        url: asset.browser_download_url.clone(),
+        signature_url: signature.browser_download_url.clone(),
+        tag: release.tag_name,
+    })
 }
 
-/// Downloads the package at `url` into `work`, which it empties first.
-fn download(url: &str, suffix: &str, work: &Path) -> Result<PathBuf, String> {
+/// Downloads `package` into `work`, which it empties first, and checks its signature against
+/// `RELEASE_PUBLIC_KEY`; a package that does not match is deleted, not returned.
+fn download(package: &Package, suffix: &str, work: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|err| err.to_string())?;
     let file = work.join(format!("{DOWNLOAD_NAME}{suffix}"));
-    fetch(&["-o", &file.to_string_lossy(), url])?;
+    fetch(&["-o", &file.to_string_lossy(), &package.url])?;
+    let signature = fetch(&[&package.signature_url])?;
+    let bytes = std::fs::read(&file).map_err(|err| err.to_string())?;
+    if !signed_by(&bytes, &signature, &RELEASE_PUBLIC_KEY) {
+        let _ = std::fs::remove_file(&file);
+        return Err(copy::UPDATE_BAD_SIGNATURE.to_owned());
+    }
     Ok(file)
+}
+
+/// Whether `signature` (64 raw bytes) is `key`'s Ed25519 signature of `bytes`.
+fn signed_by(bytes: &[u8], signature: &[u8], key: &[u8; 32]) -> bool {
+    let Ok(signature) = ed25519_dalek::Signature::from_slice(signature) else {
+        return false;
+    };
+    ed25519_dalek::VerifyingKey::from_bytes(key)
+        .is_ok_and(|key| key.verify_strict(bytes, &signature).is_ok())
 }
 
 /// The app bundle `program` runs from.
@@ -145,13 +179,14 @@ fn bundle_of(program: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 fn update_bundle(program: &Path, suffix: &str) -> Result<Outcome, String> {
     let bundle = bundle_of(program).ok_or(copy::UPDATE_UNSUPPORTED)?;
-    let (tag, url) = newest(suffix)?;
+    let package = newest(suffix)?;
+    let tag = package.tag.clone();
     if installed(&bundle.join(BUNDLE_RESOURCES)).as_deref() == Some(tag.as_str()) {
         return Ok(Outcome::UpToDate(tag));
     }
     let parent = bundle.parent().ok_or(copy::UPDATE_UNSUPPORTED)?;
     let work = parent.join(WORK_DIR);
-    let done = download(&url, suffix, &work).and_then(|archive| {
+    let done = download(&package, suffix, &work).and_then(|archive| {
         // `ditto` keeps the bundle's signature and links as they were packed.
         let unpacked = Command::new("ditto")
             .arg("-x")
@@ -195,12 +230,13 @@ fn update_folder(program: &Path, suffix: &str) -> Result<Outcome, String> {
         .parent()
         .ok_or(copy::UPDATE_UNSUPPORTED)?
         .to_path_buf();
-    let (tag, url) = newest(suffix)?;
+    let package = newest(suffix)?;
+    let tag = package.tag.clone();
     if installed(&dir).as_deref() == Some(tag.as_str()) {
         return Ok(Outcome::UpToDate(tag));
     }
     let work = dir.join(WORK_DIR);
-    let done = download(&url, suffix, &work)
+    let done = download(&package, suffix, &work)
         .and_then(|archive| download_and_install(&tag, &archive, &work, &dir));
     let _ = std::fs::remove_dir_all(&work);
     done.map(|()| Outcome::Updated(tag))
@@ -425,19 +461,51 @@ mod tests {
              "assets": [{"name": "p-macos-arm64-app.zip", "browser_download_url": "https://x/9"}]},
             {"tag_name": "v1-alpha.13", "published_at": "2026-01-05T00:00:00Z",
              "assets": [{"name": "p-linux-x86_64.tar.gz", "browser_download_url": "https://x/l"},
-                        {"name": "p-macos-arm64-app.zip", "browser_download_url": "https://x/13"}]},
+                        {"name": "p-macos-arm64-app.zip", "browser_download_url": "https://x/13"},
+                        {"name": "p-macos-arm64-app.zip.sig", "browser_download_url": "https://x/13.sig"}]},
             {"tag_name": "draft", "published_at": null, "assets": []}
         ]"#;
         let releases: Vec<Release> = serde_json::from_str(listing).unwrap();
         assert_eq!(
             pick(releases, "-macos-arm64-app.zip").unwrap(),
-            ("v1-alpha.13".to_owned(), "https://x/13".to_owned())
+            Package {
+                tag: "v1-alpha.13".to_owned(),
+                url: "https://x/13".to_owned(),
+                signature_url: "https://x/13.sig".to_owned(),
+            }
         );
         let releases: Vec<Release> = serde_json::from_str(listing).unwrap();
         assert_eq!(
             pick(releases, "-windows-x86_64.zip"),
             Err(copy::UPDATE_NO_ASSET.to_owned())
         );
+    }
+
+    #[test]
+    fn a_package_without_a_signature_beside_it_is_refused() {
+        let listing = r#"[{"tag_name": "v2", "published_at": "2026-02-01T00:00:00Z",
+            "assets": [{"name": "p-macos-arm64-app.zip", "browser_download_url": "https://x/2"}]}]"#;
+        let releases: Vec<Release> = serde_json::from_str(listing).unwrap();
+        assert_eq!(
+            pick(releases, "-macos-arm64-app.zip"),
+            Err(copy::UPDATE_UNSIGNED.to_owned())
+        );
+    }
+
+    #[test]
+    fn only_the_keys_own_signature_of_the_same_bytes_is_accepted() {
+        use ed25519_dalek::Signer;
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let key = signer.verifying_key().to_bytes();
+        let package = b"the release package";
+        let signature = signer.sign(package).to_bytes();
+        assert!(signed_by(package, &signature, &key));
+        assert!(!signed_by(b"the release packagE", &signature, &key));
+        assert!(!signed_by(package, &signature, &RELEASE_PUBLIC_KEY));
+        assert!(!signed_by(package, &signature[..63], &key));
+        let mut flipped = signature;
+        flipped[0] ^= 1;
+        assert!(!signed_by(package, &flipped, &key));
     }
 
     #[test]
