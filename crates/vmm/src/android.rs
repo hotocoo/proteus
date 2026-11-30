@@ -330,6 +330,24 @@ fn scratch(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
     Ok(disk)
 }
 
+/// The data partition: made at `bytes`, or grown to it when it is smaller (never shrunk, which
+/// would cut off data). Android grows its filesystem into the new room itself, at its next boot
+/// (`guest/f2fs-resize`, installed by setup).
+fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len() > 0
+        && meta.len() < bytes
+    {
+        log::warn!("{}", copy::userdata_grown(meta.len(), bytes));
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_len(bytes))
+            .map_err(file_error(path))?;
+    }
+    scratch(path, bytes)
+}
+
 fn read_header<const N: usize>(path: &Path) -> Result<(File, [u8; N], u64), VmmError> {
     let mut file = File::open(path).map_err(file_error(path))?;
     let len = file.seek(SeekFrom::End(0)).map_err(file_error(path))?;
@@ -423,7 +441,7 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
             }
             Contents::Scratch { file, bytes } => scratch(&options.data.join(file), *bytes)?,
             Contents::Userdata { file } => {
-                scratch(&options.data.join(file), options.userdata_bytes)?
+                userdata(&options.data.join(file), options.userdata_bytes)?
             }
         };
         partitions.push(Partition {
@@ -506,6 +524,28 @@ mod tests {
         lock_data(&dir).unwrap();
         drop(held);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_data_partition_grows_when_asked_for_more_and_never_shrinks() {
+        let path = std::env::temp_dir().join(format!("proteus-grow-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let len = |path: &Path| std::fs::metadata(path).unwrap().len();
+        userdata(&path, 8 * MIB).unwrap();
+        assert_eq!(len(&path), 8 * MIB);
+        std::fs::write(&path, b"kept").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(8 * MIB)
+            .unwrap();
+        userdata(&path, 16 * MIB).unwrap();
+        assert_eq!(len(&path), 16 * MIB);
+        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"kept");
+        userdata(&path, 4 * MIB).unwrap();
+        assert_eq!(len(&path), 16 * MIB);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

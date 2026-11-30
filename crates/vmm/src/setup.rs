@@ -15,7 +15,9 @@ use std::thread::JoinHandle;
 use crate::adb;
 use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
-    INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES,
+    GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
+    GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT,
+    SHADER_CACHE_BYTES,
 };
 use crate::copy;
 use crate::session::PowerSwitch;
@@ -352,7 +354,174 @@ fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
     }
 }
 
+/// Prints how many 4 KiB blocks /data's partition has that its filesystem does not use, then
+/// `overlay` if the writable system's overlay is set up. The f2fs superblock keeps its block count
+/// at byte 1060 of the partition.
+const GROW_PROBE: &str = "su 0 sh -c 'd=$(grep \" /data f2fs \" /proc/mounts | cut -d\" \" -f1); \
+     [ -n \"$d\" ] || exit 0; \
+     p=$(( $(cat /sys/class/block/${d##*/}/size) / 8 )); \
+     f=$(dd if=$d bs=1 skip=1060 count=8 2>/dev/null | od -An -tu8 | tr -d \" \"); \
+     echo $((p - f)); echo $p; grep -q \" /mnt/scratch \" /proc/mounts && echo overlay'";
+/// Makes the writable system's overlay writable for this boot.
+const REMOUNT: &str = "su 0 remount";
+const REMOUNT_DONE: &str = "Remount succeeded";
+const RESTART: &str = "su 0 reboot";
+const GROW_SCRIPT: &str = include_str!("../../../guest/f2fs-resize/grow-data.sh");
+const GROW_HOOK: &str = include_str!("../../../guest/f2fs-resize/grow-data.rc");
+
+/// What the grow probe found.
+#[derive(Debug, PartialEq)]
+pub struct Growth {
+    /// Unused blocks at the end of /data's partition.
+    pub room: u64,
+    /// The partition's size in blocks, which names this grow.
+    pub partition: u64,
+    pub overlay: bool,
+}
+
+pub fn parse_growth(printed: &str) -> Option<Growth> {
+    let mut lines = printed.lines().map(str::trim);
+    let room = lines.next()?.parse().ok()?;
+    let partition = lines.next()?.parse().ok()?;
+    Some(Growth {
+        room,
+        partition,
+        overlay: lines.next() == Some("overlay"),
+    })
+}
+
+/// Runs `command` (for `sh -c`, as root) with `bytes` as its input; returns what it printed.
+fn feed(port: u16, command: &str, bytes: &[u8]) -> std::io::Result<String> {
+    let mut printed = Vec::new();
+    adb::exec(
+        port,
+        &format!("su 0 sh -c {}", adb::quote(command)),
+        Some(adb::Input {
+            reader: &mut &*bytes,
+            length: bytes.len() as u64,
+        }),
+        &mut printed,
+    )?;
+    Ok(String::from_utf8_lossy(&printed).into_owned())
+}
+
+/// Whether the guest's `path` holds exactly `bytes`. An exec stream never ends its input, so
+/// `head -c` stops after the length.
+fn same_in_guest(port: u16, path: &str, bytes: &[u8]) -> bool {
+    let command = format!(
+        "head -c {} | cmp -s - {} && echo {SAME}",
+        bytes.len(),
+        adb::quote(path)
+    );
+    feed(port, &command, bytes).is_ok_and(|said| said.trim() == SAME)
+}
+const SAME: &str = "same";
+
+/// Writes `bytes` to `path` in the guest, as root.
+fn put(port: u16, path: &str, mode: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.rsplit_once('/').map_or("/", |(dir, _)| dir);
+    let command = format!(
+        "mkdir -p {dir} && head -c {len} > {path} && chmod {mode} {path} && restorecon {path}",
+        len = bytes.len(),
+        dir = adb::quote(dir),
+        path = adb::quote(path),
+    );
+    feed(port, &command, bytes).map(drop)
+}
+
+/// Puts the grow hook (the tool, its script and the init file that runs it) into the writable
+/// system's overlay, unless the guest has this release's already. Returns whether it is there.
+fn install_grow_hook(port: u16, tool: &Path) -> bool {
+    let tool = match std::fs::read(tool) {
+        Ok(tool) => tool,
+        Err(err) => {
+            log::warn!("{}", copy::file(tool, &err));
+            return false;
+        }
+    };
+    let files: [(&str, &str, &[u8]); 3] = [
+        (GROW_TOOL_GUEST, "755", &tool),
+        (GROW_SCRIPT_GUEST, "644", GROW_SCRIPT.as_bytes()),
+        (GROW_HOOK_GUEST, "644", GROW_HOOK.as_bytes()),
+    ];
+    if files
+        .iter()
+        .all(|(path, _, bytes)| same_in_guest(port, path, bytes))
+    {
+        return true;
+    }
+    if !adb::output(port, REMOUNT).is_ok_and(|said| said.contains(REMOUNT_DONE)) {
+        return false;
+    }
+    files
+        .iter()
+        .try_for_each(|(path, mode, bytes)| put(port, path, mode, bytes))
+        .inspect_err(|err| log::warn!("{}", copy::setup_failed(err)))
+        .is_ok()
+}
+
+/// Keeps the grow hook current in a writable system, and when /data's partition was made bigger
+/// than its filesystem restarts Android once so the hook grows it. Returns whether Android is
+/// restarting.
+fn grow_data(port: u16, data: Option<&Path>) -> bool {
+    let Some(growth) = adb::output(port, GROW_PROBE)
+        .ok()
+        .as_deref()
+        .and_then(parse_growth)
+    else {
+        return false;
+    };
+    let tool = crate::config::bundled(GROW_TOOL).map(|(_, path)| path);
+    // Kept current even with nothing to grow: the hook runs at boot, before setup could update it.
+    let hook = growth.overlay
+        && tool
+            .as_deref()
+            .is_some_and(|tool| install_grow_hook(port, tool));
+    let tried = data.map(|data| data.join(GROW_TRIED_FILE));
+    let tried_before = tried
+        .as_deref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|text| text.trim() == growth.partition.to_string());
+    if growth.room <= GROW_MIN_BLOCKS {
+        if let Some(path) = tried.as_deref().filter(|path| path.exists()) {
+            let _ = std::fs::remove_file(path);
+        }
+        return false;
+    }
+    if tried_before {
+        // Tried at the last boot and still not grown: say why, once, and leave Android be.
+        let log = adb::output(
+            port,
+            &format!("su 0 sh -c 'grep Error: {GROW_LOG_GUEST} | tail -n {GROW_LOG_LINES}'"),
+        );
+        log::warn!("{}", copy::grow_result(log.unwrap_or_default().trim()));
+        return false;
+    }
+    if !growth.overlay {
+        log::warn!("{}", copy::GROW_NEEDS_OVERLAY);
+        return false;
+    }
+    if tool.is_none() {
+        log::warn!("{}", copy::GROW_TOOL_MISSING);
+        return false;
+    }
+    if !hook {
+        return false;
+    }
+    if let Some(path) = tried.as_deref()
+        && let Err(err) = std::fs::write(path, growth.partition.to_string())
+    {
+        log::warn!("{}", copy::file(path, &err));
+    }
+    log::warn!("{}", copy::GROW_RESTART);
+    let _ = adb::output(port, &format!("sync; {RESTART}"));
+    true
+}
+
 fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Path>) {
+    if grow_data(port, data) {
+        return;
+    }
     let shader_cache = shader_cache();
     let vulkan_fence_fix = vulkan_fence_fix();
     let mut steps = vec![
@@ -414,6 +583,28 @@ fn install_bundled(port: u16, apps: &Path, data: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_grow_probe_is_read() {
+        assert_eq!(
+            parse_growth("3784179\n7324218\noverlay\n"),
+            Some(Growth {
+                room: 3_784_179,
+                partition: 7_324_218,
+                overlay: true
+            })
+        );
+        assert_eq!(
+            parse_growth("0\n7324218\n"),
+            Some(Growth {
+                room: 0,
+                partition: 7_324_218,
+                overlay: false
+            })
+        );
+        assert_eq!(parse_growth(""), None);
+        assert_eq!(parse_growth("adbd not ready\n"), None);
+    }
 
     #[test]
     fn bundled_apps_are_installed_once() {

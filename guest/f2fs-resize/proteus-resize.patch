@@ -1,0 +1,287 @@
+diff --git a/fsck/defrag.c b/fsck/defrag.c
+index 9889b70..417d312 100644
+--- a/fsck/defrag.c
++++ b/fsck/defrag.c
+@@ -7,26 +7,128 @@
+  * it under the terms of the GNU General Public License version 2 as
+  * published by the Free Software Foundation.
+  */
++#define _GNU_SOURCE
+ #include "fsck.h"
++#include <fcntl.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++/*
++ * Proteus: on Android, /data sits on dm-default-key (metadata encryption).
++ * File contents encrypted with inline-crypto FBE skip dm-default-key, so
++ * their blocks hold FBE ciphertext on the disk under it. Moving such a block
++ * through the dm device decrypts it with the metadata key of the old sector
++ * and encrypts it with that of the new one: garbage. When
++ * F2FS_RAW_DEVICE names the device under the dm device (same block
++ * numbers), those blocks are copied there instead, untouched. Pinned files
++ * (a libfiemap image mapped by its physical extents) must not move at all.
++ */
++enum { CLASS_UNKNOWN, CLASS_DM, CLASS_RAW, CLASS_PINNED };
++
++static int raw_fd = -1;
++static unsigned char *nid_class;
++/* What moved, by how it was copied; and where to list moved files' inode numbers, if anywhere. */
++static u64 moved_raw, moved_dm_data, moved_node;
++static FILE *moved_list;
++static nid_t moved_last_ino;
++
++static int raw_device_open(void)
++{
++	const char *path = getenv("F2FS_RAW_DEVICE");
++
++	if (raw_fd >= 0 || !path)
++		return 0;
++	raw_fd = open(path, O_RDWR | O_DIRECT | O_SYNC);
++	if (raw_fd < 0) {
++		MSG(0, "\tError: cannot open raw device %s\n", path);
++		return -1;
++	}
++	return 0;
++}
++
++/* How the blocks owned by direct node `nid` are stored on the disk. */
++static int block_class(struct f2fs_sb_info *sbi, nid_t nid)
++{
++	struct node_info ni;
++	struct f2fs_node *inode;
++	int class;
++
++	if (nid < NM_I(sbi)->max_nid && nid_class && nid_class[nid])
++		return nid_class[nid];
++
++	get_node_info(sbi, nid, &ni);
++	get_node_info(sbi, ni.ino, &ni);
++	inode = calloc(F2FS_BLKSIZE, 1);
++	ASSERT(inode != NULL);
++	ASSERT(dev_read_block(inode, ni.blk_addr) >= 0);
++	if (inode->i.i_inline & F2FS_PIN_FILE)
++		class = CLASS_PINNED;
++	else if (LINUX_S_ISREG(le16_to_cpu(inode->i.i_mode)) &&
++			file_is_encrypt(&inode->i))
++		class = CLASS_RAW;
++	else
++		class = CLASS_DM;
++	free(inode);
++
++	if (nid < NM_I(sbi)->max_nid && nid_class)
++		nid_class[nid] = class;
++	return class;
++}
++
++static int copy_block(struct f2fs_sb_info *sbi, u64 from, u64 to, int type)
++{
++	struct f2fs_summary sum;
++	void *buf;
++	int ret;
++
++	get_sum_entry(sbi, from, &sum);
++	if (IS_DATASEG(type) && moved_list) {
++		struct node_info ni;
++
++		get_node_info(sbi, le32_to_cpu(sum.nid), &ni);
++		if (ni.ino != moved_last_ino)
++			fprintf(moved_list, "%u %d\n", ni.ino,
++				block_class(sbi, le32_to_cpu(sum.nid)));
++		moved_last_ino = ni.ino;
++	}
++	if (!IS_DATASEG(type))
++		moved_node++;
++	else if (raw_fd >= 0 &&
++			block_class(sbi, le32_to_cpu(sum.nid)) == CLASS_RAW)
++		moved_raw++;
++	else
++		moved_dm_data++;
++	if (raw_fd >= 0 && IS_DATASEG(type) &&
++			block_class(sbi, le32_to_cpu(sum.nid)) == CLASS_RAW) {
++		if (posix_memalign(&buf, F2FS_BLKSIZE, F2FS_BLKSIZE))
++			return -1;
++		ret = pread(raw_fd, buf, F2FS_BLKSIZE, from * F2FS_BLKSIZE) ==
++							F2FS_BLKSIZE &&
++			pwrite(raw_fd, buf, F2FS_BLKSIZE, to * F2FS_BLKSIZE) ==
++							F2FS_BLKSIZE ? 0 : -1;
++		free(buf);
++		return ret;
++	}
++
++	buf = calloc(F2FS_BLKSIZE, 1);
++	ASSERT(buf != NULL);
++	ret = dev_read_block(buf, from);
++	if (ret >= 0)
++		ret = dev_write_block(buf, to, f2fs_io_type_to_rw_hint(type));
++	free(buf);
++	return ret < 0 ? -1 : 0;
++}
+ 
+ static int migrate_block(struct f2fs_sb_info *sbi, u64 from, u64 to)
+ {
+-	void *raw = calloc(F2FS_BLKSIZE, 1);
+ 	struct seg_entry *se;
+ 	struct f2fs_summary sum;
+ 	u64 offset;
+ 	int ret, type;
+ 
+-	ASSERT(raw != NULL);
+-
+-	/* read from */
+-	ret = dev_read_block(raw, from);
+-	ASSERT(ret >= 0);
+-
+ 	/* get segment type */
+ 	se = get_seg_entry(sbi, GET_SEGNO(sbi, from));
+-	/* write to */
+-	ret = dev_write_block(raw, to, f2fs_io_type_to_rw_hint(se->type));
++	ret = copy_block(sbi, from, to, se->type);
+ 	ASSERT(ret >= 0);
+ 
+ 	/* update sit bitmap & valid_blocks && se->type */
+@@ -57,18 +159,49 @@ static int migrate_block(struct f2fs_sb_info *sbi, u64 from, u64 to)
+ 	DBG(1, "Migrate %s block %"PRIx64" -> %"PRIx64"\n",
+ 					IS_DATASEG(type) ? "data" : "node",
+ 					from, to);
+-	free(raw);
+ 	return 0;
+ }
+ 
++/* Takes or gives back `blk` while planning; taking it gives its segment `type`, as migrate_block() will. */
++static void mark_block(struct f2fs_sb_info *sbi, u64 blk, int valid, int type)
++{
++	struct seg_entry *se = get_seg_entry(sbi, GET_SEGNO(sbi, blk));
++	u64 offset = OFFSET_IN_SEG(sbi, blk);
++
++	if (valid) {
++		f2fs_set_bit(offset, (char *)se->cur_valid_map);
++		se->valid_blocks++;
++		se->type = type;
++	} else {
++		f2fs_clear_bit(offset, (char *)se->cur_valid_map);
++		se->valid_blocks--;
++	}
++}
++
+ int f2fs_defragment(struct f2fs_sb_info *sbi, u64 from, u64 len, u64 to, int left)
+ {
+ 	struct seg_entry *se;
+-	u64 idx, offset;
++	u64 idx, offset, *targets, n = 0, i;
++	unsigned char *old_types;
++	struct f2fs_summary sum;
++	int err = 0;
++
++	if (raw_device_open())
++		return -1;
++	if (getenv("F2FS_MOVED_LIST"))
++		moved_list = fopen(getenv("F2FS_MOVED_LIST"), "w");
++	nid_class = calloc(NM_I(sbi)->max_nid, 1);
++	targets = calloc(len, sizeof(*targets));
++	old_types = calloc(len, 1);
++	ASSERT(nid_class != NULL && targets != NULL && old_types != NULL);
+ 
+ 	/* flush NAT/SIT journal entries */
+ 	flush_journal_entries(sbi);
+ 
++	/*
++	 * Proteus: find every target before moving anything, so a full
++	 * filesystem or a pinned file stops the resize with nothing changed.
++	 */
+ 	for (idx = from; idx < from + len; idx++) {
+ 		u64 target = to;
+ 
+@@ -78,16 +211,56 @@ int f2fs_defragment(struct f2fs_sb_info *sbi, u64 from, u64 len, u64 to, int lef
+ 		if (!f2fs_test_bit(offset, (const char *)se->cur_valid_map))
+ 			continue;
+ 
++		if (IS_DATASEG(se->type)) {
++			get_sum_entry(sbi, idx, &sum);
++			if (block_class(sbi, le32_to_cpu(sum.nid)) == CLASS_PINNED) {
++				MSG(0, "\tError: a pinned file (such as the writable system's overlay) has block %"PRIx64" where the metadata grows; grow by less\n", idx);
++				err = -1;
++				break;
++			}
++		}
+ 		if (find_next_free_block(sbi, &target, left, se->type, false)) {
+-			MSG(0, "Not enough space to migrate blocks");
+-			return -1;
++			MSG(0, "\tError: not enough free space to move the blocks where the metadata grows; free some space first (%"PRIu64" placed, type %d, free segments %u, reserved %u)\n",
++				n, se->type, SM_I(sbi)->free_segments,
++				SM_I(sbi)->reserved_segments);
++			err = -1;
++			break;
+ 		}
++		old_types[n] = get_seg_entry(sbi, GET_SEGNO(sbi, target))->type;
++		mark_block(sbi, target, 1, se->type);
++		targets[n++] = target;
++	}
++	/* give everything back, newest first, so each segment gets its type back */
++	for (i = n; i-- > 0;) {
++		mark_block(sbi, targets[i], 0, 0);
++		get_seg_entry(sbi, GET_SEGNO(sbi, targets[i]))->type = old_types[i];
++	}
++	free(old_types);
++	if (err) {
++		free(targets);
++		return err;
++	}
++
++	for (idx = from, i = 0; idx < from + len; idx++) {
++		se = get_seg_entry(sbi, GET_SEGNO(sbi, idx));
++		offset = OFFSET_IN_SEG(sbi, idx);
++
++		if (!f2fs_test_bit(offset, (const char *)se->cur_valid_map))
++			continue;
+ 
+-		if (migrate_block(sbi, idx, target)) {
++		if (migrate_block(sbi, idx, targets[i++])) {
+ 			ASSERT_MSG("Found inconsistency: please run FSCK");
++			free(targets);
+ 			return -1;
+ 		}
+ 	}
++	free(targets);
++	MSG(0, "Info: moved %"PRIu64" blocks out of the grown metadata area: %"PRIu64" encrypted file blocks on the raw disk, %"PRIu64" other data blocks and %"PRIu64" node blocks through the filesystem's device\n",
++			n, moved_raw, moved_dm_data, moved_node);
++	if (moved_list)
++		fclose(moved_list);
++	if (raw_fd >= 0 && fsync(raw_fd))
++		return -1;
+ 
+ 	/* update curseg info; can update sit->types */
+ 	move_curseg_info(sbi, to, left);
+diff --git a/fsck/resize.c b/fsck/resize.c
+index beb7ce0..71d1196 100644
+--- a/fsck/resize.c
++++ b/fsck/resize.c
+@@ -169,7 +169,7 @@ safe_resize:
+ 	return 0;
+ }
+ 
+-static void migrate_main(struct f2fs_sb_info *sbi, unsigned int offset)
++static void __attribute__((unused)) migrate_main(struct f2fs_sb_info *sbi, unsigned int offset)
+ {
+ 	void *raw = calloc(F2FS_BLKSIZE, 1);
+ 	struct seg_entry *se;
+@@ -710,9 +710,16 @@ static int f2fs_resize_grow(struct f2fs_sb_info *sbi)
+ 			offset_seg = offset >> get_sb(log_blocks_per_seg);
+ 		MSG(0, "Try to do defragement: %s\n", err ? "Skip": "Done");
+ 	}
+-	/* move whole data region */
+-	if (err)
+-		migrate_main(sbi, offset);
++	/*
++	 * Proteus: never move the whole data region. migrate_main() copies
++	 * every block through the dm device, which garbles inline-crypto
++	 * file contents under dm-default-key and moves pinned files.
++	 */
++	if (err) {
++		MSG(0, "\tError: could not move the %u blocks where the metadata grows (see above); nothing was changed\n",
++				offset);
++		return -1;
++	}
+ 
+ 	migrate_ssa(sbi, new_sb, offset_seg);
+ 	migrate_nat(sbi, new_sb);

@@ -308,10 +308,19 @@ impl Form {
                 .changed();
             match self.userdata_now {
                 Some(bytes) => {
-                    let now = config::storage_gb(bytes);
+                    let now = config::storage_gb(bytes, settings.writable_system);
                     style::hint(ui, &text::data_size_now(now));
-                    if now != settings.userdata_gib {
+                    if settings.userdata_gib < now {
                         style::hint(ui, text::DATA_SIZE_NEEDS_RESET);
+                    } else if settings.userdata_gib > now {
+                        style::hint(
+                            ui,
+                            if settings.writable_system {
+                                text::DATA_SIZE_GROWS
+                            } else {
+                                text::DATA_SIZE_GROWS_NEEDS_WRITABLE
+                            },
+                        );
                     }
                 }
                 None => style::hint(ui, text::DATA_SIZE_HINT),
