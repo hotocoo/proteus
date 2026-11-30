@@ -55,6 +55,9 @@ struct Launcher {
     play_protect_job: Option<(String, Ask, GuestJob)>,
     /// The instance whose device ID the Play Protect section shows, and that ID.
     play_protect: Option<(String, String)>,
+    /// Instances this launcher started, while their program runs: Start stays off for them even
+    /// before their control socket is up, so a second click cannot start a second copy.
+    started: std::collections::HashMap<String, std::process::Child>,
 }
 
 /// A question to the guest running on its own thread, and its answer.
@@ -150,7 +153,7 @@ fn play_protect(name: &str, ask: Ask) -> Result<String, String> {
 }
 
 /// Starts the instance `name` as its own program, so it keeps running if the launcher closes.
-fn start(name: &str) -> Result<(), String> {
+fn start(name: &str) -> Result<std::process::Child, String> {
     let program = std::env::current_exe().map_err(|err| err.to_string())?;
     // Nobody reads the launcher's own output, so why an instance quit would be lost.
     let log = instance::root()
@@ -164,7 +167,6 @@ fn start(name: &str) -> Result<(), String> {
         .stdout(log)
         .stderr(errors)
         .spawn()
-        .map(drop)
         .map_err(|err| err.to_string())
 }
 
@@ -177,6 +179,9 @@ impl Launcher {
             return;
         }
         self.listed_at = Some(Instant::now());
+        // Waiting on an ended program also lets the system forget it.
+        self.started
+            .retain(|_, child| matches!(child.try_wait(), Ok(None)));
         let Ok(root) = instance::root() else {
             return;
         };
@@ -363,6 +368,7 @@ impl Launcher {
             }
             let mut open = None;
             let mut ask_id = None;
+            let mut to_start = None;
             for entry in &self.entries {
                 ui.horizontal(|ui| {
                     let word = if entry.running {
@@ -419,12 +425,10 @@ impl Launcher {
                             if clicked {
                                 ask_id = Some(entry.name.clone());
                             }
+                        } else if self.started.contains_key(&entry.name) {
+                            ui.add_enabled(false, egui::Button::new(text::START));
                         } else if style::primary(ui, text::START) {
-                            self.status = match start(&entry.name) {
-                                Ok(()) => text::starting(&entry.name),
-                                Err(why) => why,
-                            };
-                            self.listed_at = None;
+                            to_start = Some(entry.name.clone());
                         }
                     });
                 });
@@ -441,6 +445,10 @@ impl Launcher {
             }
             if let Some(name) = ask_id {
                 self.ask_play_protect(&name, Ask::DeviceId);
+            }
+            if let Some(name) = to_start {
+                self.status = self.start(&name);
+                self.listed_at = None;
             }
         });
     }
@@ -498,8 +506,16 @@ impl Launcher {
             return err.to_string();
         }
         self.new = NewInstance::default();
-        match start(&name) {
-            Ok(()) => text::starting(&name),
+        self.start(&name)
+    }
+
+    /// Starts `name` and keeps hold of its program; gives the status line.
+    fn start(&mut self, name: &str) -> String {
+        match start(name) {
+            Ok(child) => {
+                self.started.insert(name.to_owned(), child);
+                text::starting(name)
+            }
             Err(why) => why,
         }
     }
@@ -646,6 +662,7 @@ pub fn run() -> Result<(), String> {
         adding_google: None,
         play_protect_job: None,
         play_protect: None,
+        started: std::collections::HashMap::new(),
     };
     let ran = event_loop.run_app(&mut launcher);
     launcher.window = None;
@@ -678,6 +695,7 @@ mod tests {
             adding_google: None,
             play_protect_job: None,
             play_protect: None,
+            started: std::collections::HashMap::new(),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -692,6 +710,49 @@ mod tests {
         assert_eq!(device_id("1234567890").as_deref(), Ok("1234567890"));
         assert!(device_id("").is_err());
         assert!(device_id("Error: unable to open database").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_instance_this_launcher_is_starting_cannot_be_started_again() {
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let launcher = Launcher {
+            window: None,
+            entries: vec![Entry {
+                name: "phone".to_owned(),
+                running: false,
+                image: String::new(),
+                writable_system: false,
+            }],
+            listed_at: Some(Instant::now()),
+            new: NewInstance::default(),
+            form: None,
+            confirm_delete: None,
+            status: String::new(),
+            failed: None,
+            updating: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
+            started: [("phone".to_owned(), child)].into(),
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(720.0, 900.0))
+            .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        use egui_kittest::kittest::NodeT as _;
+        assert!(
+            harness
+                .get_by_label(text::START)
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.state_mut().started.values_mut().for_each(|child| {
+            let _ = child.kill();
+            let _ = child.wait();
+        });
     }
 
     #[test]
@@ -714,6 +775,7 @@ mod tests {
             adding_google: None,
             play_protect_job: None,
             play_protect: Some(("phone".to_owned(), "1234567890".to_owned())),
+            started: std::collections::HashMap::new(),
         };
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))

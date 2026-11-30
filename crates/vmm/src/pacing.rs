@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 use crate::config::{
     PACING_BUFFER_REFRESHES, PACING_CADENCE_FRAMES, PACING_DRAW_TIME, PACING_HOLD_FRAMES,
-    PACING_MAX_GAP, PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT,
+    PACING_MAX_GAP, PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT, PACING_WHOLE_SLACK,
 };
 
 /// Decides which kept guest frame goes on screen at which display refresh. Times are seconds on
@@ -103,10 +103,16 @@ impl<T> Pacer<T> {
             return None;
         }
         let half = self.period / 2.0;
-        let hold = self.hold();
+        let length = self.frame_length();
+        let hold = length.round() as u32;
+        let whole = (length - f64::from(hold)).abs() <= PACING_WHOLE_SLACK;
+        // Most refreshes one frame stays when it is placed by when it came.
+        let most = if whole { hold } else { length.ceil() as u32 };
         let due = match self.next_due {
             // Keeping cadence: the frame goes up at its refresh, even if it came late.
-            Some((due, held)) if refresh < due + half && held == hold => refresh >= due - half,
+            Some((due, held)) if whole && refresh < due + half && held == hold => {
+                refresh >= due - half
+            }
             // Its refresh went by with no frame, none was set, or the guest's frame rate changed
             // (a loading screen at 30 fps, say): placed by when it came, which also brings the
             // buffer back.
@@ -115,7 +121,7 @@ impl<T> Pacer<T> {
             _ => {
                 let waited = self.last_shown.map_or(0.0, |last| refresh - last);
                 refresh >= arrived + self.delay()
-                    || waited >= f64::from(hold + 1) * self.period - half
+                    || waited >= f64::from(most + 1) * self.period - half
             }
         };
         if !due {
@@ -123,20 +129,19 @@ impl<T> Pacer<T> {
         }
         self.slot = Some((refresh, true));
         self.last_shown = Some(refresh);
-        self.next_due = Some((refresh + f64::from(hold) * self.period, hold));
+        self.next_due = whole.then_some((refresh + f64::from(hold) * self.period, hold));
         self.queued.pop_front().map(|(_, frame)| (frame, refresh))
     }
 
-    /// How many refreshes each frame stays: the guest's usual frame time in refreshes, from its
-    /// last few frames.
-    fn hold(&self) -> u32 {
+    /// The guest's usual frame time in refreshes, from its last few frames: 1 to `PACING_MAX_HOLD`.
+    fn frame_length(&self) -> f64 {
         let recent = self.gaps.len().saturating_sub(PACING_HOLD_FRAMES);
         let mut gaps: Vec<f64> = self.gaps.iter().skip(recent).copied().collect();
         gaps.sort_by(f64::total_cmp);
         let Some(usual) = gaps.get(gaps.len() / 2) else {
-            return 1;
+            return 1.0;
         };
-        ((usual / self.period).round() as u32).clamp(1, PACING_MAX_HOLD)
+        (usual / self.period).clamp(1.0, f64::from(PACING_MAX_HOLD))
     }
 
     /// How long after it came a frame is drawn at the earliest (`D` above): at least the time a
@@ -364,6 +369,48 @@ mod tests {
                 n as f64 / 60.0 + offset + 0.0017 * WOBBLE[n % WOBBLE.len()]
             });
             assert!(steady(&shown, 2), "offset {offset}: {:?}", &shown[..20]);
+        }
+    }
+
+    /// Every frame drawn, in order, each `low` or `high` refreshes after the one before.
+    fn every_frame_within(shown: &[(i64, usize)], low: i64, high: i64) -> bool {
+        steady_frames(shown)
+            && shown
+                .windows(2)
+                .all(|w| (low..=high).contains(&(w[1].0 - w[0].0)))
+    }
+
+    #[test]
+    fn uneven_60_fps_frames_all_show_on_displays_that_are_not_a_multiple_of_60() {
+        for (hz, low, high) in [(90.0, 1, 2), (144.0, 2, 3)] {
+            frames_all_show(60.0, hz, low, high);
+        }
+    }
+
+    /// Plays uneven frames at `fps` on a `hz` display at twenty phases and checks that every frame
+    /// shows, `low` to `high` refreshes after the one before.
+    fn frames_all_show(fps: f64, hz: f64, low: i64, high: i64) {
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / fps;
+            let shown = play(1.0 / hz, 2000, |n| {
+                n as f64 / fps + offset + 0.0017 * WOBBLE[n % WOBBLE.len()]
+            });
+            assert!(
+                every_frame_within(&shown, low, high),
+                "{fps} fps at {hz} Hz, offset {offset}: {:?}",
+                &shown[..20]
+            );
+        }
+    }
+
+    #[test]
+    fn a_guest_slower_than_the_display_still_shows_every_frame() {
+        // Around where a frame length stops counting as whole refreshes (0.25 off), both sides.
+        for fps in [40.0, 45.0, 48.0, 50.0] {
+            frames_all_show(fps, 60.0, 1, 2);
+        }
+        for fps in [50.0, 53.0, 55.0] {
+            frames_all_show(fps, 120.0, 2, 3);
         }
     }
 

@@ -62,7 +62,9 @@ use uds_windows::{UnixListener, UnixStream};
 use devices::virtio::input::{InputEvent, InputHandle};
 
 use crate::config::{CTL_ACCEPT_RETRY, CTL_REPLY_TIMEOUT, SYNC_IO_TIMEOUT, SYNC_QUEUE};
-use crate::config::{DEFAULT_SWIPE, MACRO_CANCEL_POLL, MACRO_MAX_BYTES, SWIPE_STEP, TAP_HOLD};
+use crate::config::{
+    DEFAULT_SWIPE, MACRO_CANCEL_POLL, MACRO_MAX_BYTES, SWIPE_MAX, SWIPE_STEP, TAP_HOLD,
+};
 use crate::config::{GUEST_RECORDING, MAX_KMH, ROUTE_DEFAULT_KMH, SCREENRECORD_MAX};
 use crate::copy;
 use crate::frames::Screen;
@@ -369,11 +371,14 @@ pub fn parse(line: &str) -> Option<Command> {
             to: (x2, y2),
             duration: DEFAULT_SWIPE,
         }),
-        (WORD_SWIPE, Some(&[x1, y1, x2, y2, millis])) => Some(Command::Swipe {
-            from: (x1, y1),
-            to: (x2, y2),
-            duration: Duration::from_millis(millis.into()),
-        }),
+        (WORD_SWIPE, Some(&[x1, y1, x2, y2, millis])) => {
+            let duration = Duration::from_millis(millis.into());
+            (duration <= SWIPE_MAX).then_some(Command::Swipe {
+                from: (x1, y1),
+                to: (x2, y2),
+                duration,
+            })
+        }
         (WORD_TOUCH, Some(&[finger, x, y])) => Some(Command::Touch { finger, x, y }),
         (WORD_LIFT, Some(&[finger])) => Some(Command::Lift { finger }),
         (WORD_KEY, _) => {
@@ -425,6 +430,29 @@ pub fn parse(line: &str) -> Option<Command> {
         (WORD_WINDOW_SHOT, _) if !rest.is_empty() => Some(Command::WindowShot(rest.into())),
         _ => None,
     }
+}
+
+/// `line` with a relative file name made absolute against `dir`, the caller's folder: the machine
+/// would otherwise look for it in its own working folder. Other lines come back as they are.
+pub fn with_absolute_paths(line: &str, dir: &Path) -> String {
+    let Some(mut command) = parse(line) else {
+        return line.to_owned();
+    };
+    let path = match &mut command {
+        Command::Screenshot(path)
+        | Command::Install(path)
+        | Command::WindowShot(path)
+        | Command::Record(path)
+        | Command::Screenrecord { path, .. }
+        | Command::Route { path, .. }
+        | Command::Run { path, .. } => path,
+        _ => return line.to_owned(),
+    };
+    if path.is_absolute() {
+        return line.to_owned();
+    }
+    *path = dir.join(&*path);
+    command.to_string()
 }
 
 /// A file name, which may have spaces in it, and a last word that is a number, if there is one.
@@ -1160,8 +1188,27 @@ mod tests {
     }
 
     #[test]
+    fn relative_file_names_are_made_absolute_for_the_caller() {
+        let dir = Path::new("/work");
+        assert_eq!(
+            with_absolute_paths("screenshot shot one.png", dir),
+            "screenshot /work/shot one.png"
+        );
+        assert_eq!(with_absolute_paths("run m.txt 3", dir), "run /work/m.txt 3");
+        assert_eq!(
+            with_absolute_paths("screenshot /tmp/a.png", dir),
+            "screenshot /tmp/a.png"
+        );
+        assert_eq!(with_absolute_paths("shell ls x", dir), "shell ls x");
+        assert_eq!(with_absolute_paths("tap 1 2", dir), "tap 1 2");
+    }
+
+    #[test]
     fn commands_are_read_word_by_word() {
         assert_eq!(parse("tap 10 20"), Some(Command::Tap { x: 10, y: 20 }));
+        // A swipe long enough to hold every touch back for weeks is not a command.
+        assert_eq!(parse("swipe 0 0 1 1 4294967295"), None);
+        assert!(parse(&format!("swipe 0 0 1 1 {}", SWIPE_MAX.as_millis())).is_some());
         assert_eq!(
             parse("  swipe 1 2 3 4  "),
             Some(Command::Swipe {

@@ -45,11 +45,12 @@ use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 use crate::config::RNG_SEED_LEN;
 use crate::config::{
     BOOTCONFIG_ARG, Config, NetOptions, SERIAL_CONSOLE_ARG, SERIAL_INPUT_POLL, SERIAL_INPUT_RETRY,
-    SPARE_NIC_MACS, STOP_KICK_INTERVAL,
+    SPARE_NIC_MACS, STOP_KICK_INTERVAL, VM_FREE_POLL, VM_FREE_WAIT,
 };
 use crate::console::{Console, ConsoleInput, MarkerWatch};
 use crate::input::{self, Touch};
 use crate::session::{PowerSwitch, Session};
+use crate::shared::lock;
 use crate::{VmmError, android, copy, location, sensors};
 
 // The terminals the VMM answers on have to be ones the console device has.
@@ -196,10 +197,6 @@ struct Machine {
     /// Devices on I/O ports: first port, number of ports, device.
     #[cfg(target_arch = "x86_64")]
     ports: Vec<(u16, u16, Arc<dyn MmioDevice>)>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Machine {
@@ -383,13 +380,25 @@ impl Machine {
     }
 
     fn vcpu_thread(&self, index: u32, role: Role) {
+        /// Counts the thread out however it ends: a panic that unwinds (builds without
+        /// `panic = "abort"`) would otherwise leave `run` waiting for it for good.
+        struct Ended<'a>(&'a Machine);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                if thread::panicking() {
+                    self.0
+                        .request_stop(Err(VmmError::Config(copy::VCPU_PANICKED)));
+                }
+                lock(&self.0.progress).ended += 1;
+                self.0.progressed.notify_all();
+            }
+        }
+        let _ended = Ended(self);
         devices::interactive_thread();
         if let Err(err) = self.vcpu_loop(index, role) {
             log::error!("{}", copy::vcpu_stopped(index, &err));
             self.request_stop(Err(err));
         }
-        lock(&self.progress).ended += 1;
-        self.progressed.notify_all();
     }
 
     /// Runs every vCPU on its own thread and returns once the guest has stopped, or `power` has
@@ -694,9 +703,16 @@ pub fn run_in(
     // Declared before the VM so that it is still alive when the VM, which maps it, is destroyed.
     let mem = GuestMemoryMmap::<()>::from_ranges(&ranges)
         .map_err(|err| VmmError::Device(err.to_string()))?;
-    let vm = Arc::new(Host::create_vm(&VmConfig {
+    let vm_config = VmConfig {
         gpa_bits: layout::GPA_BITS,
-    })?);
+    };
+    let free_by = Instant::now() + VM_FREE_WAIT;
+    let vm = loop {
+        match Host::create_vm(&vm_config) {
+            Err(hv::HvError::Busy) if Instant::now() < free_by => thread::sleep(VM_FREE_POLL),
+            created => break Arc::new(created?),
+        }
+    };
     for &(start, len) in &ranges {
         let host_ram = mem
             .get_host_address(start)
@@ -1070,8 +1086,11 @@ fn stay_unthrottled() -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> 
     }
 }
 
+/// Nothing naps a process elsewhere; a token of nothing keeps the caller the same everywhere.
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-fn stay_unthrottled() {}
+fn stay_unthrottled() -> Option<()> {
+    None
+}
 
 #[cfg(test)]
 mod tests {

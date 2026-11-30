@@ -271,20 +271,8 @@ impl Screen {
         self.turns.store(turns, Ordering::SeqCst);
     }
 
-    /// Lets `look` see the newest frame, as the panel holds it (not turned upright). `None` if the guest has not shown anything yet.
-    pub fn with_latest<R>(&self, look: impl FnOnce(&Frame<'_>) -> R) -> Option<R> {
-        let latest = self.snapshot();
-        (latest.serial != 0).then(|| {
-            look(&Frame {
-                width: latest.width,
-                height: latest.height,
-                format: latest.format,
-                pixels: latest.pixels.bytes(),
-            })
-        })
-    }
-
-    /// As `with_latest`, and the buffer the frame lies in when it was read into shared memory.
+    /// Lets `look` see the newest frame, as the panel holds it (not turned upright), and the buffer
+    /// it lies in when it was read into shared memory. `None` if the guest has not shown anything yet.
     pub fn with_latest_buffer<R>(
         &self,
         look: impl FnOnce(&Frame<'_>, Option<&Arc<SharedBuffer>>) -> R,
@@ -451,7 +439,7 @@ mod tests {
             screen.present_slot(slot, FORMAT_BGRX);
         };
         show(7);
-        let seen = screen.with_latest(|frame| {
+        let seen = screen.with_latest_buffer(|frame, _| {
             (
                 frame.width,
                 frame.height,

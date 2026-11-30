@@ -264,8 +264,6 @@ const OWN_COPIES: [&str; 5] = [
 /// Beside the copy: which image it was made from (length and modification time), so a changed
 /// image is copied again instead of mixing its system with another version's boot images.
 const COPY_SOURCE_SUFFIX: &str = ".source";
-/// The copy's name while it is being made, so a stopped copy is never taken for a whole one.
-const COPY_PARTIAL_SUFFIX: &str = ".partial";
 
 /// `copy`, writable, made from the image at `original` if it is missing or was made from another
 /// version of it. Android's sparse format is unpacked; holes stay holes, so on APFS the copy takes
@@ -292,9 +290,8 @@ fn own_copy(original: &Path, copy: &Path) -> Result<Disk, VmmError> {
         log::info!("{}", copy::system_copy_made(copy));
         let (source, _) =
             devices::disk::open_image(original, false).map_err(file_error(original))?;
-        let mut partial = copy.as_os_str().to_owned();
-        partial.push(COPY_PARTIAL_SUFFIX);
-        let partial = PathBuf::from(partial);
+        // Made under another name, so a stopped copy is never taken for a whole one.
+        let partial = crate::instance::partial(copy);
         let mut out = File::create(&partial).map_err(file_error(&partial))?;
         source.write_to(&mut out).map_err(file_error(&partial))?;
         out.sync_all().map_err(file_error(&partial))?;

@@ -271,6 +271,7 @@ pub const KEYMAP_TWO_SOURCES: &str = "give --keymap or --keymap-dir, not both";
 pub const FOREGROUND_THREAD: &str = "foreground app";
 pub const KEYMAP_THEN_THREAD: &str = "key map menu taps";
 /// Why the process keeps macOS from napping it (shown by `pmset -g assertions`).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const VM_ACTIVITY_REASON: &std::ffi::CStr = c"Running an Android guest";
 pub const ORIENTATION_THREAD: &str = "orientation";
 pub const SETUP_THREAD: &str = "android setup";
@@ -346,7 +347,9 @@ pub fn window_input_dropped(why: &dyn Display) -> String {
 }
 pub const CONSOLE_INPUT_THREAD: &str = "console-in";
 pub const REBOOTING: &str = "proteus: guest asked to restart; booting again";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const PACING_ON: &str = "proteus: frames are held to the display's refreshes";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const PACING_NO_CLOCK: &str =
     "proteus: the display's refresh clock did not start; frames are drawn as they come";
 pub const RESET_LOOP: &str = "the guest keeps resetting right after it starts; giving up";

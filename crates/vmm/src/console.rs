@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::SERIAL_INPUT_CHUNK;
+use crate::config::{SERIAL_INPUT_CHUNK, SERIAL_INPUT_QUEUED};
 use crate::copy;
 
 /// Console input that outlives one boot of the machine, so that a guest reboot keeps the keyboard.
@@ -22,7 +22,7 @@ pub struct InputEnded;
 
 impl ConsoleInput {
     pub fn from_reader(mut source: impl Read + Send + 'static) -> io::Result<Self> {
-        let (bytes, queue) = mpsc::channel();
+        let (bytes, queue) = mpsc::sync_channel(SERIAL_INPUT_QUEUED);
         let pump = move || {
             let mut chunk = [0u8; SERIAL_INPUT_CHUNK];
             while let Ok(read @ 1..) = source.read(&mut chunk) {

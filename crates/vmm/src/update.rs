@@ -11,6 +11,9 @@ use crate::copy;
 
 /// Beside the program: the release tag it came from, so an up-to-date install is left alone.
 pub const RELEASE_FILE: &str = "proteus.release";
+/// Beside the program: the names of the files an update moved aside, one per line, so the next
+/// start removes those and no other file of the folder.
+const MOVED_LIST: &str = "proteus.moved";
 /// Added to the name of a file an update replaces, while it may still be open; removed at the next start.
 const OLD_EXTENSION: &str = "old";
 /// Scratch folder beside the program for the download.
@@ -24,9 +27,28 @@ const GITHUB_JSON: &str = "Accept: application/vnd.github+json";
 const CURL: &str = "curl.exe";
 #[cfg(not(windows))]
 const CURL: &str = "curl";
-/// Quiet but for errors, fail on HTTP errors, follow redirects (assets live on another host),
-/// retry brief failures, and name no one in the User-Agent.
-const CURL_ARGS: [&str; 7] = ["-sS", "-f", "-L", "--retry", "3", "-A", "proteus-updater"];
+/// Quiet but for errors, fail on HTTP errors, follow redirects (assets live on another host) but
+/// only over HTTPS, retry brief failures, give up on a connection that does not open or stalls
+/// (under 1 KB/s for 30 s), and name no one in the User-Agent.
+const CURL_ARGS: [&str; 17] = [
+    "-sS",
+    "-f",
+    "-L",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--retry",
+    "3",
+    "--connect-timeout",
+    "15",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "30",
+    "-A",
+    "proteus-updater",
+];
 /// What the downloaded package is called in the scratch folder, before its suffix.
 const DOWNLOAD_NAME: &str = "proteus";
 
@@ -212,6 +234,17 @@ fn download_and_install(tag: &str, archive: &Path, work: &Path, dir: &Path) -> R
 /// (gfxstream's renderer) cannot be overwritten on Windows, so each file being replaced is moved
 /// aside first and put back if its replacement cannot be copied.
 fn install(from: &Path, to: &Path) -> Result<(), String> {
+    let mut moved_names = String::new();
+    let done = install_noting(from, to, &mut moved_names);
+    // Written even after a failure: what was moved aside before it still has to go.
+    if !moved_names.is_empty() {
+        let _ = std::fs::write(to.join(MOVED_LIST), &moved_names);
+    }
+    done
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_noting(from: &Path, to: &Path, moved_names: &mut String) -> Result<(), String> {
     for entry in std::fs::read_dir(from).map_err(|err| err.to_string())? {
         let source = entry.map_err(|err| err.to_string())?.path();
         let Some(name) = source.file_name() else {
@@ -226,6 +259,10 @@ fn install(from: &Path, to: &Path) -> Result<(), String> {
         if moved {
             let _ = std::fs::remove_file(&old);
             std::fs::rename(&target, &old).map_err(|err| err.to_string())?;
+            if let Some(old_name) = old.file_name() {
+                moved_names.push_str(&old_name.to_string_lossy());
+                moved_names.push('\n');
+            }
         }
         if let Err(err) = std::fs::copy(&source, &target) {
             if moved {
@@ -251,6 +288,22 @@ fn installed(dir: &Path) -> Option<String> {
     Some(tag.trim().to_owned())
 }
 
+/// Removes the files `MOVED_LIST` in `dir` names, and the list. Only plain names in `dir` itself
+/// are taken, whatever the list says.
+fn remove_moved(dir: &Path) {
+    let list = dir.join(MOVED_LIST);
+    let Ok(names) = std::fs::read_to_string(&list) else {
+        return;
+    };
+    for name in names.lines() {
+        let plain = Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
+        if plain && name.ends_with(&format!(".{OLD_EXTENSION}")) {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+    let _ = std::fs::remove_file(list);
+}
+
 /// Removes the files a previous update moved aside, now that nothing has them open.
 pub fn remove_leftovers() {
     let Some(dir) = std::env::current_exe()
@@ -259,14 +312,7 @@ pub fn remove_leftovers() {
     else {
         return;
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for path in entries.flatten().map(|entry| entry.path()) {
-        if path.extension().is_some_and(|ext| ext == OLD_EXTENSION) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    remove_moved(&dir);
     // The bundle an update replaced.
     #[cfg(target_os = "macos")]
     if let Some(bundle) = std::env::current_exe().ok().as_deref().and_then(bundle_of) {
@@ -319,6 +365,13 @@ mod tests {
         std::fs::write(to.join("mine.txt"), "kept").unwrap();
 
         install(&from, &to).unwrap();
+        let mut listed: Vec<String> = std::fs::read_to_string(to.join(MOVED_LIST))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["kernel-x86_64.old", "proteus.exe.old"]);
 
         let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
         assert_eq!(read(program.clone()), "new program");
@@ -327,6 +380,18 @@ mod tests {
         assert_eq!(read(moved_aside(&to.join("kernel-x86_64"))), "old kernel");
         assert_eq!(read(to.join("mine.txt")), "kept");
         assert!(!to.join("skipped").exists());
+    }
+
+    #[test]
+    fn only_files_an_update_moved_aside_are_removed_later() {
+        let dir = scratch("moved");
+        std::fs::write(dir.join("proteus.exe.old"), "old program").unwrap();
+        std::fs::write(dir.join("notes.old"), "the user's").unwrap();
+        std::fs::write(dir.join(MOVED_LIST), "proteus.exe.old\n../escape.old\n").unwrap();
+        remove_moved(&dir);
+        assert!(!dir.join("proteus.exe.old").exists());
+        assert!(dir.join("notes.old").exists());
+        assert!(!dir.join(MOVED_LIST).exists());
     }
 
     #[cfg(target_os = "macos")]

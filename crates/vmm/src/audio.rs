@@ -5,6 +5,7 @@
 //! audio thread drains. The ring being full is what makes the guest wait, so the guest plays at the
 //! pace of the host's real sound hardware.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -23,7 +24,9 @@ const SAMPLE_SCALE: f32 = 32_768.0;
 enum Output {
     /// No sound has been played yet.
     Unopened,
-    Open(rtrb::Producer<i16>),
+    /// Fed through the ring; the flag is set once the output fails (its device went away), and the
+    /// next sound opens the output afresh.
+    Open(rtrb::Producer<i16>, Arc<AtomicBool>),
     /// The host has no usable sound output; the sound is dropped at the pace it would have played.
     Silent(Silence),
 }
@@ -38,8 +41,13 @@ impl Default for Speaker {
     }
 }
 
-/// Opens the host's default output for stereo sound at the guest's rate, fed from `samples`.
-fn open(mut samples: rtrb::Consumer<i16>) -> Result<cpal::Stream, String> {
+/// Opens the host's default output for stereo sound at the guest's rate, fed from `samples`. On a
+/// stream error, sets `failed` and wakes `owner`, the thread holding the stream.
+fn open(
+    mut samples: rtrb::Consumer<i16>,
+    failed: Arc<AtomicBool>,
+    owner: thread::Thread,
+) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(copy::AUDIO_NO_DEVICE)?;
@@ -56,9 +64,23 @@ fn open(mut samples: rtrb::Consumer<i16>) -> Result<cpal::Stream, String> {
                 .map_or(0.0, |sample| f32::from(sample) / SAMPLE_SCALE);
         }
     };
-    let failed = |err| log::warn!("{}", copy::audio_failed(&err));
+    let on_error = move |err: cpal::Error| {
+        log::warn!("{}", copy::audio_failed(&err));
+        // Only an output that is gone is opened again; an underrun or a route the stream followed
+        // by itself leaves it playing.
+        let gone = matches!(
+            err.kind(),
+            cpal::ErrorKind::DeviceNotAvailable
+                | cpal::ErrorKind::StreamInvalidated
+                | cpal::ErrorKind::HostUnavailable
+        );
+        if gone {
+            failed.store(true, Ordering::SeqCst);
+            owner.unpark();
+        }
+    };
     let stream = device
-        .build_output_stream(config, fill, failed, None)
+        .build_output_stream(config, fill, on_error, None)
         .map_err(|err| err.to_string())?;
     stream.play().map_err(|err| err.to_string())?;
     Ok(stream)
@@ -66,20 +88,24 @@ fn open(mut samples: rtrb::Consumer<i16>) -> Result<cpal::Stream, String> {
 
 /// Starts the thread that owns the host's output stream (the stream cannot change threads) and
 /// returns the feeding end of its ring.
-fn start() -> Result<rtrb::Producer<i16>, String> {
+fn start() -> Result<(rtrb::Producer<i16>, Arc<AtomicBool>), String> {
     let (feed, drain) = rtrb::RingBuffer::new(AUDIO_RING_FRAMES * usize::from(CHANNELS));
+    let failed = Arc::new(AtomicBool::new(false));
     let (opened, result) = mpsc::channel();
-    let own = move || match open(drain) {
-        Ok(stream) => {
-            let _ = opened.send(Ok(()));
-            // The stream plays for as long as it exists, which is for as long as the program runs.
-            loop {
-                thread::park();
-                let _ = &stream;
+    let own = {
+        let failed = Arc::clone(&failed);
+        move || match open(drain, Arc::clone(&failed), thread::current()) {
+            Ok(stream) => {
+                let _ = opened.send(Ok(()));
+                // The stream plays for as long as it exists: until it fails.
+                while !failed.load(Ordering::SeqCst) {
+                    thread::park();
+                }
+                drop(stream);
             }
-        }
-        Err(why) => {
-            let _ = opened.send(Err(why));
+            Err(why) => {
+                let _ = opened.send(Err(why));
+            }
         }
     };
     thread::Builder::new()
@@ -87,7 +113,7 @@ fn start() -> Result<rtrb::Producer<i16>, String> {
         .spawn(own)
         .map_err(|err| err.to_string())?;
     result.recv().map_err(|err| err.to_string())??;
-    Ok(feed)
+    Ok((feed, failed))
 }
 
 /// Puts `frames` into the ring, waiting for room. If the ring does not drain (the output has gone
@@ -110,11 +136,14 @@ fn feed(ring: &mut rtrb::Producer<i16>, frames: &[u8]) {
 impl AudioSink for Speaker {
     fn play(&mut self, frames: &[u8]) {
         let mut output = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(&*output, Output::Open(_, failed) if failed.load(Ordering::SeqCst)) {
+            *output = Output::Unopened;
+        }
         if matches!(*output, Output::Unopened) {
             *output = match start() {
-                Ok(ring) => {
+                Ok((ring, failed)) => {
                     log::info!("{}", copy::AUDIO_OPENED);
-                    Output::Open(ring)
+                    Output::Open(ring, failed)
                 }
                 Err(why) => {
                     log::warn!("{}", copy::audio_failed(&why));
@@ -123,7 +152,7 @@ impl AudioSink for Speaker {
             };
         }
         match &mut *output {
-            Output::Open(ring) => feed(ring, frames),
+            Output::Open(ring, _) => feed(ring, frames),
             Output::Silent(silence) => silence.play(frames),
             Output::Unopened => {}
         }

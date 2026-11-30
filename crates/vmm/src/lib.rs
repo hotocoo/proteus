@@ -529,6 +529,9 @@ pub fn cli_main() -> ExitCode {
         }
         Ok(config::Parsed::Ctl { socket, command }) => {
             let socket = instance::resolve(&socket);
+            let command = std::env::current_dir()
+                .map(|dir| ctl::with_absolute_paths(&command, &dir))
+                .unwrap_or(command);
             return match ctl::request(&socket, &command, &mut std::io::stdout()) {
                 Ok(reply) if reply == copy::CTL_OK => ExitCode::SUCCESS,
                 Ok(reply) => {

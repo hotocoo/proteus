@@ -164,7 +164,16 @@ impl Editor {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|err| crate::copy::file(dir, &err))?;
         }
-        std::fs::write(&self.path, text).map_err(|err| crate::copy::file(&self.path, &err))
+        // The first save keeps the file as it was; later saves would only back up the editor's own
+        // comment-less output over it.
+        let mut backup = self.path.as_os_str().to_owned();
+        backup.push(crate::config::KEYMAP_BACKUP_SUFFIX);
+        let backup = PathBuf::from(backup);
+        if self.path.is_file() && !backup.exists() {
+            std::fs::copy(&self.path, &backup).map_err(|err| crate::copy::file(&backup, &err))?;
+        }
+        crate::instance::write_atomic(&self.path, text)
+            .map_err(|err| crate::copy::file(&self.path, &err))
     }
 
     /// The editor's panel beside the picture.
@@ -344,6 +353,26 @@ mod tests {
         assert_eq!(again.tap[0].rest["pointer"].as_bool(), Some(true));
         assert!(again.tap[0].rest.contains_key("then"));
         crate::keymap::Mapper::parse(&map.to_text().unwrap(), DISPLAY).unwrap();
+    }
+
+    #[test]
+    fn saving_over_a_map_keeps_the_old_file_beside_it() {
+        let dir = std::env::temp_dir().join(format!("proteus-keyedit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("map.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = "# my notes\n[[tap]]\nkey = \"Space\"\nat = [10, 20]\n";
+        std::fs::write(&path, original).unwrap();
+        let editor = Editor::open(&path).unwrap();
+        editor.save(DISPLAY).unwrap();
+        let backup = dir.join(format!("map.toml{}", crate::config::KEYMAP_BACKUP_SUFFIX));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+        // A second save leaves the first backup, comments and all.
+        editor.save(DISPLAY).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+        let saved = MapFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.tap[0].at, [10, 20]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
