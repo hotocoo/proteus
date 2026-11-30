@@ -20,6 +20,8 @@ const DATA_DIR: &str = "data";
 /// Follows `data` in the name a wiped data folder is moved to, then the process's number.
 const TRASH_SUFFIX: &str = ".trash-";
 const SOCKET_FILE: &str = "ctl.sock";
+/// What an instance started from the launcher printed in its latest run.
+const LOG_FILE: &str = "log";
 /// Options an instance sets for itself; they cannot be given when it is created.
 const OWN_OPTIONS: [&str; 2] = ["--data-dir", "--ctl"];
 const YES: &str = "y";
@@ -128,6 +130,11 @@ fn folder(root: &Path, name: &str) -> io::Result<PathBuf> {
         ));
     }
     Ok(root.join(name))
+}
+
+/// Where an instance started from the launcher writes what it prints; replaced at each start.
+pub fn log(root: &Path, name: &str) -> io::Result<PathBuf> {
+    Ok(folder(root, name)?.join(LOG_FILE))
 }
 
 /// The control socket of an instance.
