@@ -19,13 +19,13 @@ radius = 150
 key = "Space"
 at = [1988, 922]
 
-[[tap]]                   # skill 1
+[[tap]]                   # skill 1 (lowest, left of attack)
 key = "KeyQ"
-at = [1780, 744]
-
-[[tap]]                   # skill 2
-key = "KeyE"
 at = [1663, 943]
+
+[[tap]]                   # skill 2 (the tutorial's "Skill 2", above skill 1)
+key = "KeyE"
+at = [1780, 744]
 
 [[tap]]                   # skill 3 (ultimate)
 key = "KeyR"
