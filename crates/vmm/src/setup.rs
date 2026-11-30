@@ -269,8 +269,6 @@ const PHONE_MEMORY: &str = "device_config put activity_manager use_compaction tr
 /// the host does its own ordering and caching.
 const DISK_QUEUES: &str = "su 0 sh -c 'for queue in /sys/block/vd*/queue; do \
      echo 0 > $queue/rotational; echo none > $queue/scheduler; done'";
-/// Bundled apps are files with this ending.
-const APK_EXTENSION: &str = "apk";
 
 /// The apps beside the program, by file name, that `installed` (one name per line) does not list.
 pub fn to_install(bundled: &[String], installed: &str) -> Vec<String> {
@@ -288,10 +286,8 @@ fn bundled_apps(dir: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            entry.path().extension().and_then(|ext| ext.to_str()) == Some(APK_EXTENSION)
-        })
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| crate::install::is_apk(name))
         .collect();
     names.sort();
     names

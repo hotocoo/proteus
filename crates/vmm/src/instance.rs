@@ -62,7 +62,12 @@ pub fn partial(path: &Path) -> PathBuf {
 /// first, then moved over it.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     let partial = partial(path);
-    std::fs::write(&partial, bytes)
+    // Synced before the move: after a power cut the move can survive while unsynced bytes do not.
+    std::fs::File::create(&partial)
+        .and_then(|mut file| {
+            io::Write::write_all(&mut file, bytes.as_ref())?;
+            file.sync_all()
+        })
         .and_then(|()| std::fs::rename(&partial, path))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&partial);
@@ -208,7 +213,7 @@ pub fn args(root: &Path, name: &str) -> io::Result<Vec<String>> {
                 _ => err,
             }
         })?;
-    Ok(text.lines().map(|line| moved_home(root, line)).collect())
+    Ok(text.lines().map(str::to_owned).collect())
 }
 
 /// Saves new options for an instance that exists; it starts with them next time.
@@ -258,30 +263,19 @@ pub fn wipe_data(root: &Path, name: &str) -> io::Result<()> {
     if running(&dir.join(SOCKET_FILE)) {
         return Err(io::Error::other(copy::INSTANCE_RUNNING));
     }
+    // What an earlier wipe cut short left behind goes first.
+    let left = format!("{DATA_DIR}{TRASH_SUFFIX}");
+    for entry in std::fs::read_dir(&dir)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&left) {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
     // Renamed first, which is one step: a wipe cut short leaves the data gone, not half of it.
-    let trash = dir.join(format!("{DATA_DIR}{TRASH_SUFFIX}{}", std::process::id()));
+    let trash = dir.join(format!("{left}{}", std::process::id()));
     match std::fs::rename(dir.join(DATA_DIR), &trash) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
         Ok(()) => std::fs::remove_dir_all(trash),
-    }
-}
-
-/// `line` with the home folder's old name (from before the rename to Proteus) changed to the
-/// one `root` is in: the folder was moved over, and saved options still name files in it.
-fn moved_home(root: &Path, line: &str) -> String {
-    let Some(home) = root.parent() else {
-        return line.to_owned();
-    };
-    let Some(old) = home.parent().map(|base| base.join(crate::config::OLD_NAME)) else {
-        return line.to_owned();
-    };
-    let (old, new) = (old.to_string_lossy(), home.to_string_lossy());
-    match line.strip_prefix(old.as_ref()) {
-        Some(rest) if rest.is_empty() || rest.starts_with(std::path::MAIN_SEPARATOR) => {
-            format!("{new}{rest}")
-        }
-        _ => line.to_owned(),
     }
 }
 
@@ -293,10 +287,7 @@ pub fn start_args(root: &Path, name: &str, extra: &[OsString]) -> io::Result<Vec
         io::ErrorKind::NotFound => io::Error::new(err.kind(), copy::INSTANCE_UNKNOWN),
         _ => err,
     })?;
-    let mut args: Vec<OsString> = text
-        .lines()
-        .map(|line| OsString::from(moved_home(root, line)))
-        .collect();
+    let mut args: Vec<OsString> = text.lines().map(OsString::from).collect();
     args.extend([
         OWN_OPTIONS[0].into(),
         dir.join(DATA_DIR).into(),
@@ -363,27 +354,29 @@ pub fn remove(
 mod tests {
     use super::*;
 
-    #[test]
-    fn options_naming_the_old_home_follow_it_to_the_new_one() {
-        let root = Path::new("/Users/me/Library/Application Support/proteus/instances");
-        assert_eq!(
-            moved_home(
-                root,
-                "/Users/me/Library/Application Support/emu/images/phone"
-            ),
-            "/Users/me/Library/Application Support/proteus/images/phone"
-        );
-        assert_eq!(
-            moved_home(root, "/Users/me/Library/Application Support/emulator/x"),
-            "/Users/me/Library/Application Support/emulator/x"
-        );
-        assert_eq!(moved_home(root, "--gpu"), "--gpu");
-    }
-
     fn scratch(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("proteus-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_wipe_takes_the_data_and_what_an_earlier_wipe_left() {
+        let root = scratch("wipe");
+        let dir = root.join("phone");
+        std::fs::create_dir_all(dir.join(DATA_DIR)).unwrap();
+        std::fs::write(dir.join(DATA_DIR).join("userdata.img"), "x").unwrap();
+        let left = dir.join(format!("{DATA_DIR}{TRASH_SUFFIX}1"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(dir.join(ARGS_FILE), "--gpu").unwrap();
+        wipe_data(&root, "phone").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(ARGS_FILE)]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

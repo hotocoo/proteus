@@ -62,7 +62,7 @@ impl<T> Ring<T> {
     }
 }
 
-/// Locks `mutex` even if a thread panicked holding it: its data is a list of slots, whole either way.
+/// Locks `mutex` even if a thread panicked holding it; for data that stays whole either way.
 pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -102,7 +102,6 @@ pub fn userdata_bytes(gb: u64) -> Option<u64> {
 }
 /// Where an Android instance keeps what the guest writes, inside the images directory, unless told otherwise.
 pub const DEFAULT_DATA_DIR: &str = "proteus-data";
-const OLD_DATA_DIR: &str = "emu-data";
 pub const DEFAULT_LOG_LEVEL: LevelFilter = LevelFilter::Warn;
 /// What Android's first-stage init prints when it starts; the end point of the cold-boot measurement.
 pub const DEFAULT_BOOT_MARKER: &str = "init first stage started";
@@ -129,12 +128,18 @@ pub const SPARE_NIC_MACS: [[u8; 6]; 2] = [
 ];
 /// While the machine is stopping, how often vCPUs that are still running are told again.
 pub const STOP_KICK_INTERVAL: Duration = Duration::from_millis(5);
+/// How long a new machine waits for the one before it to be gone: after a guest reboot, a thread
+/// that briefly held the old machine can still be letting go of it. Looked at every poll.
+pub const VM_FREE_WAIT: Duration = Duration::from_secs(2);
+pub const VM_FREE_POLL: Duration = Duration::from_millis(10);
 /// How long `tap` keeps the finger down, and a key press keeps the key down.
 pub const TAP_HOLD: Duration = Duration::from_millis(50);
 /// A swipe moves the finger once per this interval.
 pub const SWIPE_STEP: Duration = Duration::from_millis(10);
 /// How long a swipe takes when the command does not say.
 pub const DEFAULT_SWIPE: Duration = Duration::from_millis(300);
+/// Longest swipe a command may ask for: a swipe holds every other touch command back until it ends.
+pub const SWIPE_MAX: Duration = Duration::from_secs(60);
 /// Frames of sound waiting between the guest and the host's output. This much, plus the host's own
 /// buffer, is how late the guest's sound is heard.
 pub const AUDIO_RING_FRAMES: usize = 2400;
@@ -285,16 +290,7 @@ pub fn home_default() -> Option<PathBuf> {
             data.or_else(|| home.map(|home| home.join(XDG_DATA_DEFAULT)))
         }
     }?;
-    Some(renamed(base.join(APP_FOLDER), base.join(OLD_NAME)))
-}
-/// The name the program had before it was Proteus; its folders are moved over on first use.
-pub const OLD_NAME: &str = "emu";
-/// `new`, after moving `old` there if only `old` exists, so data kept under the old name stays.
-pub fn renamed(new: PathBuf, old: PathBuf) -> PathBuf {
-    if !new.exists() && old.is_dir() {
-        let _ = std::fs::rename(&old, &new);
-    }
-    new
+    Some(base.join(APP_FOLDER))
 }
 /// How often the app in front is checked, for key maps that follow it.
 pub const FOREGROUND_POLL: Duration = Duration::from_secs(1);
@@ -346,6 +342,9 @@ pub const MACRO_EDITOR_ROWS: usize = 12;
 /// Where macros and saved places are kept, under an instance's folder or the emulator's home.
 pub const MACROS_DIR: &str = "macros";
 pub const MACRO_EXTENSION: &str = ".txt";
+/// Beside a key map the editor saved over: the file as it was before the editor's first save,
+/// comments and all, since the editor writes the map anew and keeps none.
+pub const KEYMAP_BACKUP_SUFFIX: &str = ".bak";
 pub const PLACES_FILE: &str = "places.toml";
 pub const GUI_TASK_THREAD: &str = "gui task";
 /// What the panels' sliders and fields allow.
@@ -360,6 +359,9 @@ pub const RAM_MIB_RANGE: std::ops::RangeInclusive<u64> = 1024..=32_768;
 pub const RAM_MIB_STEP: f64 = 64.0;
 pub const VCPUS_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
 pub const DISPLAY_RANGE: std::ops::RangeInclusive<u32> = 320..=3840;
+/// Ports the settings form offers for adb. Not 0, which turns adb off and with it every step of
+/// setup after boot; nor below 1024, which macOS will not let a program bind without root.
+pub const ADB_PORT_RANGE: std::ops::RangeInclusive<u16> = 1024..=u16::MAX;
 
 /// A one-click setup in the settings form. Memory and CPUs are capped by what the Mac has.
 pub struct Preset {
@@ -439,6 +441,10 @@ pub const PACING_MAX_HOLD: u32 = 8;
 /// Guest frames the frame length in refreshes is judged from: few, so a change of frame rate
 /// (30 fps loading screens to 60 fps play) is followed within a few frames.
 pub const PACING_HOLD_FRAMES: usize = 8;
+/// How far from a whole number of refreshes the guest's frame length may be and still be kept to
+/// a fixed cadence. Further off (60 fps on a 90 or 144 Hz display) a fixed whole hold would show
+/// fewer frames than come and skip the rest, so frames are placed by when they came instead.
+pub const PACING_WHOLE_SLACK: f64 = 0.25;
 /// Whole display refreshes guest frames are held beyond the least (`pacing`): a frame the game
 /// finishes up to that much late still goes on screen at its own refresh, at that much more
 /// delay between the guest drawing and the screen showing it (16.7 ms at 60 Hz). Wuthering Waves
@@ -562,6 +568,9 @@ pub const QUICK_RESET_WINDOW: Duration = Duration::from_secs(30);
 pub const MAX_QUICK_RESETS: u32 = 3;
 /// Read size of the console input reader.
 pub const SERIAL_INPUT_CHUNK: usize = 256;
+/// Chunks of console input read ahead of the guest; past it the reader waits, so piping a big
+/// file in costs this much memory and no more.
+pub const SERIAL_INPUT_QUEUED: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskConfig {
@@ -970,9 +979,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             }
             let userdata_bytes = userdata_bytes(userdata_gib)
                 .ok_or_else(|| ConfigError(copy::bad_number("userdata-gib")))?;
-            let data = data_dir.unwrap_or_else(|| {
-                renamed(images.join(DEFAULT_DATA_DIR), images.join(OLD_DATA_DIR))
-            });
+            let data = data_dir.unwrap_or_else(|| images.join(DEFAULT_DATA_DIR));
             Some(AndroidOptions {
                 images,
                 data,
@@ -1005,23 +1012,6 @@ mod tests {
         assert_eq!(screen_shape("18:9"), Some(Some(2.0)));
         assert_eq!(screen_shape("19.5:9"), Some(Some(19.5 / 9.0)));
         assert_eq!(screen_shape("21:9"), None);
-    }
-
-    #[test]
-    fn renamed_moves_the_old_folder_once() {
-        let dir = std::env::temp_dir().join(format!("proteus-renamed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("old")).unwrap();
-        std::fs::write(dir.join("old").join("kept"), "x").unwrap();
-        let new = renamed(dir.join("new"), dir.join("old"));
-        assert!(new.join("kept").exists() && !dir.join("old").exists());
-        std::fs::create_dir_all(dir.join("old")).unwrap();
-        renamed(dir.join("new"), dir.join("old"));
-        assert!(
-            dir.join("old").exists(),
-            "an existing new folder is never replaced"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn parse_str(args: &[&str]) -> Result<Parsed, ConfigError> {

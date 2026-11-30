@@ -272,7 +272,7 @@ impl Form {
                 .changed();
             style::row(ui, text::ADB_PORT, |ui| {
                 edited |= ui
-                    .add(egui::DragValue::new(&mut settings.adb_port))
+                    .add(egui::DragValue::new(&mut settings.adb_port).range(config::ADB_PORT_RANGE))
                     .accessible_name(text::ADB_PORT)
                     .changed();
             });

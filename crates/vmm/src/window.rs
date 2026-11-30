@@ -224,7 +224,9 @@ fn format_sizes(sizes: &[Option<LogicalSize<f64>>; 2]) -> String {
 
 fn remembered_size(size: LogicalSize<f64>, panel: f64) -> Option<LogicalSize<f64>> {
     let size = LogicalSize::new(size.width - panel, size.height);
-    (size.width > MIN_REMEMBERED_SIDE && size.height > MIN_REMEMBERED_SIDE).then_some(size)
+    // `inf` and `NaN` parse as numbers from a hand-edited file; neither is a size.
+    let usable = |side: f64| side.is_finite() && side > MIN_REMEMBERED_SIDE;
+    (usable(size.width) && usable(size.height)).then_some(size)
 }
 
 /// The window's size after the picture turns to `picture` pixels: the same scale as before, made
@@ -255,8 +257,56 @@ struct Shown {
     painter: Painter,
 }
 
+/// Plays key-map taps that come a few waits after a press (`Touch::Later`) on one thread of its
+/// own. A new press's taps take the place of what is left of the last one's.
+fn spawn_later_taps(
+    controller: Arc<Controller>,
+) -> Option<std::sync::mpsc::Sender<Vec<(u32, u32, u32)>>> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    let (send, receive) = mpsc::channel::<Vec<(u32, u32, u32)>>();
+    let play = move || {
+        let mut taps = std::collections::VecDeque::new();
+        let mut start = Instant::now();
+        loop {
+            let newer = match taps.front() {
+                None => receive.recv().ok(),
+                Some(&(step, _, _)) => {
+                    let due = (KEYMAP_THEN_WAIT * step).saturating_sub(start.elapsed());
+                    match receive.recv_timeout(due) {
+                        Ok(newer) => Some(newer),
+                        Err(RecvTimeoutError::Disconnected) => None,
+                        Err(RecvTimeoutError::Timeout) => {
+                            if let Some((_, x, y)) = taps.pop_front()
+                                && let Err(why) = controller.execute(&Command::Tap { x, y })
+                            {
+                                log::debug!("{}", copy::window_input_dropped(&why));
+                            }
+                            continue;
+                        }
+                    }
+                }
+            };
+            let Some(newer) = newer else {
+                return;
+            };
+            taps = newer.into();
+            start = Instant::now();
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name(copy::KEYMAP_THEN_THREAD.into())
+        .spawn(play);
+    if let Err(why) = spawned {
+        log::debug!("{}", copy::window_input_dropped(&why));
+        return None;
+    }
+    Some(send)
+}
+
 struct App {
     controller: Arc<Controller>,
+    /// Where key-map taps that come a few waits after a press go; `None` if their thread failed.
+    later_taps: Option<std::sync::mpsc::Sender<Vec<(u32, u32, u32)>>>,
     /// Size of the guest's display panel, in its own (natural) orientation.
     guest: (u32, u32),
     shown: Option<Shown>,
@@ -391,25 +441,9 @@ impl App {
                 ),
             });
         }
-        if later.is_empty() {
-            return;
-        }
         // A menu takes a moment to open; waiting for it here would freeze the window.
-        let controller = Arc::clone(&self.controller);
-        let spawned = std::thread::Builder::new()
-            .name(copy::KEYMAP_THEN_THREAD.into())
-            .spawn(move || {
-                let start = Instant::now();
-                for (step, x, y) in later {
-                    let due = KEYMAP_THEN_WAIT * step;
-                    std::thread::sleep(due.saturating_sub(start.elapsed()));
-                    if let Err(why) = controller.execute(&Command::Tap { x, y }) {
-                        log::debug!("{}", copy::window_input_dropped(&why));
-                    }
-                }
-            });
-        if let Err(why) = spawned {
-            log::debug!("{}", copy::window_input_dropped(&why));
+        if let Some(taps) = self.later_taps.as_ref().filter(|_| !later.is_empty()) {
+            let _ = taps.send(later);
         }
     }
 
@@ -1604,6 +1638,7 @@ impl WindowLoop {
             .map_or([None; 2], |text| parse_sizes(&text));
         let gui = Gui::new(Arc::clone(&controller), notify, instance, keymap.as_deref());
         let mut app = App {
+            later_taps: spawn_later_taps(Arc::clone(&controller)),
             controller,
             guest,
             shown: None,
@@ -1699,6 +1734,7 @@ mod tests {
         assert_eq!(parse_sizes(""), [None, None]);
         // Too small to be a size someone chose.
         assert_eq!(parse_sizes("1 1\n"), [None, None]);
+        assert_eq!(parse_sizes("inf 600\nNaN NaN\n"), [None, None]);
     }
 
     use super::*;

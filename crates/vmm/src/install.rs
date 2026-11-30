@@ -165,7 +165,7 @@ enum Parts {
     },
 }
 
-fn is_apk(name: &str) -> bool {
+pub fn is_apk(name: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(APK_EXTENSION))
