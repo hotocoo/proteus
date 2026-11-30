@@ -49,6 +49,9 @@ const MAX_UDP_PEERS: usize = 1024;
 const MAX_QUEUED_FRAMES: usize = 1024;
 /// Host name lookups waiting for a free resolver thread; more are answered with a server failure.
 const MAX_PENDING_LOOKUPS: usize = 256;
+/// Guest queries for a name already being looked up, held for that answer instead of each taking
+/// a resolver thread: a guest retrying a slow name would otherwise tie up every thread with it.
+const MAX_WAITING_PER_NAME: usize = 16;
 /// Concurrent host name lookups.
 const RESOLVER_THREADS: usize = 4;
 
@@ -73,6 +76,10 @@ pub struct NetConfig {
     /// Make the gateway address reach the host's own loopback interface. Off by default: it would let
     /// any app in the guest talk to services that listen only on the host's localhost.
     pub host_loopback: bool,
+    /// The host's own IPv4 addresses (LAN, VPN), unreachable like loopback unless `host_loopback`
+    /// is on: a service bound to every interface would otherwise answer the guest there. Filled in
+    /// when the network starts.
+    pub host_addrs: Vec<Ipv4Addr>,
     pub sniff_timeout: Duration,
     pub sniff_partial_timeout: Duration,
     pub handshake_timeout: Duration,
@@ -88,6 +95,7 @@ pub struct NetConfig {
     pub max_queued_frames: usize,
     pub resolver_threads: usize,
     pub max_pending_lookups: usize,
+    pub max_waiting_per_name: usize,
 }
 
 impl Default for NetConfig {
@@ -104,6 +112,7 @@ impl Default for NetConfig {
             }),
             adb_bound: Arc::default(),
             host_loopback: false,
+            host_addrs: Vec::new(),
             sniff_timeout: SNIFF_TIMEOUT,
             sniff_partial_timeout: SNIFF_PARTIAL_TIMEOUT,
             handshake_timeout: HANDSHAKE_TIMEOUT,
@@ -119,6 +128,7 @@ impl Default for NetConfig {
             max_queued_frames: MAX_QUEUED_FRAMES,
             resolver_threads: RESOLVER_THREADS,
             max_pending_lookups: MAX_PENDING_LOOKUPS,
+            max_waiting_per_name: MAX_WAITING_PER_NAME,
         }
     }
 }

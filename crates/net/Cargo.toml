@@ -16,3 +16,7 @@ smoltcp = { version = "0.14", default-features = false, features = [
     "socket-tcp",
     "auto-icmp-echo-reply",
 ] }
+
+# The host's own interface addresses, which the guest may not reach (see `nat::host_ipv4s`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

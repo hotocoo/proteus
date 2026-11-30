@@ -1552,6 +1552,7 @@ name = "net"
 version = "0.5.0"
 dependencies = [
  "devices",
+ "libc",
  "log",
  "mio",
  "smoltcp",
