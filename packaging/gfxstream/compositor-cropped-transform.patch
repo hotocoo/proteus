@@ -1,0 +1,62 @@
+diff --git a/host/vulkan/compositor_vk.cpp b/host/vulkan/compositor_vk.cpp
+index 5eacac9..76f7844 100644
+--- a/host/vulkan/compositor_vk.cpp
++++ b/host/vulkan/compositor_vk.cpp
+@@ -1261,11 +1261,17 @@ void CompositorVk::buildCompositionVk(const CompositionRequestVk& compositionReq
+ 
+         const float pi = glm::pi<float>();
+ 
++        // A turned or flipped side runs from -scale to 0 before the translation, so it moves
++        // back by the crop's own size; a whole-buffer crop's is 1. Moving by 1 put a cropped
++        // layer (a dialog whose shadow runs past the screen edge) off by the part cropped away.
++        const float cropSizeX = texCoordScaleX;
++        const float cropSizeY = texCoordScaleY;
++
+         switch (layer.props.transform) {
+             // Set texCoordTranslate values to keep texcoord outputs in [0-1] range
+             // for compatibility with the YUV samplers with CLAMP_TO_EDGE addressing modes.
+             // Rotations will be applied around the origin, clockwise. E.g. rotating 90 degrees
+-            // will map (1,1) to (0,-1), hence texCoordTranslateY+=1 is added.
++            // will map (1,1) to (0,-1), hence texCoordTranslateY+=cropSizeY is added.
+             //       ^ y
+             //       |
+             //       +------+ (1,1)
+@@ -1277,30 +1283,30 @@ void CompositorVk::buildCompositionVk(const CompositionRequestVk& compositionReq
+                 break;
+             case HWC_TRANSFORM_ROT_90:
+                 texcoordRotation = pi * 0.5f;
+-                texCoordTranslateY += 1.0f;
++                texCoordTranslateY += cropSizeY;
+                 break;
+             case HWC_TRANSFORM_ROT_180:
+                 texcoordRotation = pi;
+-                texCoordTranslateX += 1.0f;
+-                texCoordTranslateY += 1.0f;
++                texCoordTranslateX += cropSizeX;
++                texCoordTranslateY += cropSizeY;
+                 break;
+             case HWC_TRANSFORM_ROT_270:
+                 texcoordRotation = pi * 1.5f;
+-                texCoordTranslateX += 1.0f;
++                texCoordTranslateX += cropSizeX;
+                 break;
+             case HWC_TRANSFORM_FLIP_H:
+                 texCoordScaleX *= -1.0f;
+-                texCoordTranslateX += 1.0f;
++                texCoordTranslateX += cropSizeX;
+                 break;
+             case HWC_TRANSFORM_FLIP_V:
+                 texCoordScaleY *= -1.0f;
+-                texCoordTranslateY += 1.0f;
++                texCoordTranslateY += cropSizeY;
+                 break;
+             case HWC_TRANSFORM_FLIP_H_ROT_90:
+                 texcoordRotation = pi * 0.5f;
+                 texCoordScaleX *= -1.0f;
+-                texCoordTranslateX += 1.0f;
+-                texCoordTranslateY += 1.0f;
++                texCoordTranslateX += cropSizeX;
++                texCoordTranslateY += cropSizeY;
+                 break;
+             case HWC_TRANSFORM_FLIP_V_ROT_90:
+                 texcoordRotation = pi * 0.5f;
