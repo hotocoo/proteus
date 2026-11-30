@@ -12,6 +12,12 @@ fetch() {
     name=$1 url=$2 sum=$3
     if [ ! -f "$out/$name" ]; then
         curl -sSfL --retry 3 -o "$out/$name.part" "$url"
+        # Checked before it takes the real name, so wrong bytes are never kept as the app.
+        echo "$sum  $out/$name.part" | shasum -a 256 -c - >/dev/null || {
+            rm -f "$out/$name.part"
+            echo "$name: checksum mismatch" >&2
+            exit 1
+        }
         mv "$out/$name.part" "$out/$name"
     fi
     echo "$sum  $out/$name" | shasum -a 256 -c -

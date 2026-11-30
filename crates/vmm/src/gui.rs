@@ -101,11 +101,21 @@ struct PlacesFile {
 
 /// Reads saved places; a missing or unreadable file is no places.
 pub fn read_places(path: &Path) -> Vec<Place> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<PlacesFile>(&text).ok())
-        .map(|file| file.place)
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    match toml::from_str::<PlacesFile>(&text) {
+        Ok(file) => file.place,
+        Err(err) => {
+            // A hand edit gone wrong: moved aside whole, or the next save would write over it.
+            let mut bad = path.as_os_str().to_owned();
+            bad.push(config::PLACES_BAD_SUFFIX);
+            let bad = PathBuf::from(bad);
+            log::warn!("{}", crate::copy::places_unreadable(path, &bad, &err));
+            let _ = std::fs::rename(path, &bad);
+            Vec::new()
+        }
+    }
 }
 
 pub fn write_places(path: &Path, places: &[Place]) -> std::io::Result<()> {
@@ -1182,6 +1192,12 @@ mod tests {
         write_places(&path, &places).unwrap();
         assert_eq!(read_places(&path), places);
         assert!(read_places(&dir.join("missing.toml")).is_empty());
+        // A file that no longer reads is moved aside whole, not left for a save to replace.
+        std::fs::write(&path, "[[place]\nname = ").unwrap();
+        assert!(read_places(&path).is_empty());
+        assert!(!path.exists());
+        let bad = dir.join(format!("places.toml{}", config::PLACES_BAD_SUFFIX));
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), "[[place]\nname = ");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
