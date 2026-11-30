@@ -38,3 +38,9 @@ pub const WORKER_THREAD: &str = "net";
 pub const RESOLVER_THREAD: &str = "net-dns";
 pub const WORKER_PANICKED: &str = "network worker thread panicked";
 pub const ROUTE_TABLE_FULL: &str = "route table is full";
+
+pub fn udp_too_big(from: &std::net::SocketAddrV4, len: usize) -> String {
+    format!(
+        "net: a {len}-byte UDP datagram from {from} was dropped, too big for one frame to the guest (further ones are not logged)"
+    )
+}
