@@ -322,13 +322,7 @@ impl VirtioDevice for Input {
         config[CONFIG_SUBSEL_AT as usize] = self.subsel;
         config[CONFIG_SIZE_AT] = payload.len() as u8;
         config[CONFIG_PAYLOAD_AT..CONFIG_PAYLOAD_AT + payload.len()].copy_from_slice(&payload);
-        for (at, byte) in (offset..).zip(data.iter_mut()) {
-            *byte = usize::try_from(at)
-                .ok()
-                .and_then(|at| config.get(at))
-                .copied()
-                .unwrap_or(0);
-        }
+        super::copy_config(&config, offset, data);
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {

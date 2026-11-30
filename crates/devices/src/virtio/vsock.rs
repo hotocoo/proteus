@@ -43,6 +43,11 @@ const MAX_PAYLOAD: usize = 64 << 10;
 /// Most bytes one connection may have waiting for the guest; past it the guest is not reading
 /// and the connection is reset.
 const MAX_PENDING: usize = 4 << 20;
+/// Most packets waiting for the guest's receive buffers; a guest that stops taking them gets no
+/// more replies until it does.
+const MAX_QUEUED_PACKETS: usize = 1024;
+/// Most connections open at once; past it a new connection is refused.
+const MAX_CONNECTIONS: usize = 256;
 
 /// One accepted connection: bytes from the guest in, bytes for the guest out.
 pub trait Connection: Send {
@@ -157,6 +162,9 @@ impl Sockets {
 
     fn reply(&mut self, key: Key, op: u16) {
         let header = self.header(key, op, 0, self.conns.get(&key));
+        if self.out.len() >= MAX_QUEUED_PACKETS {
+            return;
+        }
         if let Some(conn) = self.conns.get_mut(&key) {
             conn.told = conn.received;
         }
@@ -175,7 +183,8 @@ impl Sockets {
         }
         let key = (header.src_port, header.dst_port);
         if header.op == OP_REQUEST {
-            let Some(service) = self.services.get(&header.dst_port) else {
+            let full = self.conns.len() >= MAX_CONNECTIONS && !self.conns.contains_key(&key);
+            let Some(service) = self.services.get(&header.dst_port).filter(|_| !full) else {
                 self.reply(key, OP_RST);
                 return;
             };
@@ -226,6 +235,9 @@ impl Sockets {
         let keys: Vec<Key> = self.conns.keys().copied().collect();
         for key in keys {
             while let Some(conn) = self.conns.get_mut(&key) {
+                if self.out.len() >= MAX_QUEUED_PACKETS {
+                    return;
+                }
                 let take = conn.pending.len().min(conn.credit()).min(MAX_PAYLOAD);
                 if take == 0 {
                     break;
@@ -255,6 +267,10 @@ fn take_sent(
         let read = chain.clone().reader(mem).ok().and_then(|mut reader| {
             reader.read_exact(&mut raw).ok()?;
             let header = Header::parse(&raw);
+            // The length is the guest's word: a packet bigger than any it may send is dropped.
+            if header.len as usize > MAX_PAYLOAD {
+                return None;
+            }
             payload.resize(header.len as usize, 0);
             reader.read_exact(&mut payload).ok()?;
             Some(header)
@@ -284,7 +300,14 @@ fn give(
             break;
         };
         let written = chain.writer(mem).ok().and_then(|mut writer| {
-            let room = writer.available_bytes().saturating_sub(HEADER_LEN);
+            if writer.available_bytes() < HEADER_LEN {
+                // Too small for even the header: the packet waits for a bigger buffer.
+                sockets
+                    .out
+                    .push_front((header, std::mem::take(&mut payload)));
+                return None;
+            }
+            let room = writer.available_bytes() - HEADER_LEN;
             if payload.len() > room {
                 // The rest waits for the next buffer.
                 let rest = payload.split_off(room);
@@ -365,13 +388,7 @@ impl VirtioDevice for Vsock {
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let config = self.guest_cid.to_le_bytes();
-        for (at, byte) in (offset..).zip(data.iter_mut()) {
-            *byte = usize::try_from(at)
-                .ok()
-                .and_then(|at| config.get(at))
-                .copied()
-                .unwrap_or(0);
-        }
+        super::copy_config(&config, offset, data);
     }
 
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
@@ -504,5 +521,79 @@ mod tests {
         sockets.handle(update, &[]);
         sockets.pack();
         assert_eq!(sockets.out.pop_front().unwrap().1, b"llo");
+    }
+
+    /// One queue in guest memory with a single posted buffer.
+    fn queue_with<'a>(
+        mem: &'a GuestMemoryMmap,
+        bytes: Option<&[u8]>,
+        len: u32,
+    ) -> (
+        virtio_queue::mock::MockSplitQueue<'a, GuestMemoryMmap>,
+        Queue,
+    ) {
+        use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
+        use virtio_queue::desc::{RawDescriptor, split::Descriptor};
+        use vm_memory::{Bytes, GuestAddress};
+        const BUFFER_AT: u64 = 0x10_0000;
+        let mock = virtio_queue::mock::MockSplitQueue::create(mem, GuestAddress(0), 16);
+        let flags = match bytes {
+            Some(bytes) => {
+                mem.write_slice(bytes, GuestAddress(BUFFER_AT)).unwrap();
+                0
+            }
+            None => VRING_DESC_F_WRITE as u16,
+        };
+        let descriptor = RawDescriptor::from(Descriptor::new(BUFFER_AT, len, flags, 0));
+        mock.add_desc_chains(&[descriptor], 0).unwrap();
+        let queue = mock.create_queue().unwrap();
+        (mock, queue)
+    }
+
+    fn memory() -> GuestMemoryMmap {
+        GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 2 << 20)]).unwrap()
+    }
+
+    #[test]
+    fn a_packet_claiming_more_than_any_guest_may_send_is_dropped() {
+        let mem = memory();
+        let mut sockets = sockets();
+        sockets.handle(from_guest(OP_REQUEST, PORT, 0, 1024), &[]);
+        sockets.out.clear();
+        // Every byte it claims is really there: only the limit can refuse it.
+        let mut packet = from_guest(OP_RW, PORT, MAX_PAYLOAD + 1, 1024)
+            .bytes()
+            .to_vec();
+        packet.resize(HEADER_LEN + MAX_PAYLOAD + 1, b'x');
+        let (_mock, mut queue) = queue_with(&mem, Some(&packet), packet.len() as u32);
+        assert!(take_sent(&mut sockets, &mut queue, &mem).unwrap());
+        assert_eq!(sockets.conns[&(GUEST_PORT, PORT)].received, 0);
+    }
+
+    #[test]
+    fn a_buffer_too_small_for_a_header_keeps_the_packet_waiting() {
+        let mem = memory();
+        let mut sockets = sockets();
+        sockets.handle(from_guest(OP_REQUEST, PORT, 0, 1024), &[]);
+        let (_mock, mut queue) = queue_with(&mem, None, HEADER_LEN as u32 - 1);
+        assert!(give(&mut sockets, &mut queue, &mem).unwrap());
+        assert_eq!(sockets.out.front().unwrap().0.op, OP_RESPONSE);
+    }
+
+    #[test]
+    fn connections_and_waiting_packets_are_capped() {
+        let mut sockets = sockets();
+        for port in 0..=MAX_CONNECTIONS as u32 {
+            let mut request = from_guest(OP_REQUEST, PORT, 0, 1024);
+            request.src_port = port;
+            sockets.handle(request, &[]);
+        }
+        assert_eq!(sockets.conns.len(), MAX_CONNECTIONS);
+        assert_eq!(sockets.out.back().unwrap().0.op, OP_RST);
+        // A guest that never takes its replies stops getting new ones.
+        for _ in 0..2 * MAX_QUEUED_PACKETS {
+            sockets.handle(from_guest(OP_CREDIT_REQUEST, PORT, 0, 1024), &[]);
+        }
+        assert_eq!(sockets.out.len(), MAX_QUEUED_PACKETS);
     }
 }

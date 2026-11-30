@@ -208,13 +208,7 @@ impl<B: NetBackend> VirtioDevice for Net<B> {
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         // `struct virtio_net_config` starts with the MAC address and the link status, which stays
         // zero ("link down") on a card with no cable. The fields after them are unused.
-        for (at, byte) in (offset..).zip(data.iter_mut()) {
-            *byte = usize::try_from(at)
-                .ok()
-                .and_then(|at| self.mac.get(at))
-                .copied()
-                .unwrap_or(0);
-        }
+        super::copy_config(&self.mac, offset, data);
     }
 
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
