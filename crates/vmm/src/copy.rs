@@ -660,7 +660,32 @@ pub mod gui {
     }
 
     pub fn google_added(name: &str) -> String {
-        format!("Google sign-in added to {name}: open the Play Store to sign in.")
+        format!(
+            "Google sign-in added to {name}: press {PLAY_PROTECT} and register the device \
+            before you sign in to the Play Store."
+        )
+    }
+
+    pub const PLAY_PROTECT: &str = "Play Protect";
+    pub const PLAY_PROTECT_HINT: &str = "Show the device ID Google needs before the Play Store \
+        and Google apps run here (\"This device isn't Play Protect certified\").";
+    pub const PLAY_PROTECT_STEPS: &str = "1. Open the page below, sign in with the Google \
+        account you use in Android, paste the device ID and press Register. \
+        2. Wait for Google to accept it (minutes, sometimes a few hours). \
+        3. Press Refresh Play Store, or restart the instance, then sign in. \
+        A factory reset or a new instance gets a new ID that needs registering again.";
+    pub const DEVICE_ID: &str = "Device ID";
+    pub const REGISTER_PAGE: &str = "Register page";
+    pub const REFRESH_PLAY_STORE: &str = "Refresh Play Store";
+    pub const PLAY_PROTECT_NO_ID: &str = "Google Play services has no device ID yet: add \
+        Google sign-in, open the Play Store once, wait a minute and press Play Protect again.";
+
+    pub fn play_protect_id(name: &str) -> String {
+        format!("{name}'s device ID is shown under {PLAY_PROTECT}.")
+    }
+
+    pub fn play_store_refreshed(name: &str) -> String {
+        format!("Play Store data cleared on {name}: open it and sign in.")
     }
 
     pub fn google_failed(name: &str, why: &str) -> String {

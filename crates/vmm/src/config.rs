@@ -227,6 +227,17 @@ pub fn bundled(name: &str) -> Option<(PathBuf, PathBuf)> {
 pub const GOOGLE_INSTALLER: &str = "install-google.sh";
 /// The variable that tells that script which `proteus` to drive.
 pub const GOOGLE_INSTALLER_PROGRAM_VARIABLE: &str = "PROTEUS";
+/// Prints the device ID (decimal) Google Play services got at its first check-in; Google's
+/// page for uncertified devices takes it to let the Play Store and Google apps run.
+pub const PLAY_PROTECT_ID_QUERY: &str = "su 0 sqlite3 \
+    /data/data/com.google.android.gms/databases/gservices.db \
+    \"select value from main where name='android_id'\"";
+/// Where the device ID is registered (signed in to the Google account used in Android).
+pub const PLAY_PROTECT_REGISTER_URL: &str = "https://www.google.com/android/uncertified";
+/// Makes the Play Store forget it was told the device is uncertified. Only the Play Store:
+/// clearing Play services' data would give the device a new ID and void the registration.
+pub const PLAY_STORE_REFRESH: &str = "su 0 sh -c 'am force-stop com.android.vending && \
+    pm clear com.android.vending'";
 
 /// Where the GPU driver keeps the shaders it has built (Mesa's on-disk cache), and the folder under
 /// the emulator's home it defaults to: a game then builds each pipeline once, not in every session.

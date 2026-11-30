@@ -51,6 +51,20 @@ struct Launcher {
     updating: Option<std::thread::JoinHandle<Result<update::Outcome, String>>>,
     /// The instance the Add Google button is installing into, while it runs.
     adding_google: Option<(String, std::thread::JoinHandle<Result<(), String>>)>,
+    /// The instance a Play Protect button asked, what it asked, and the answer, while it runs.
+    play_protect_job: Option<(String, Ask, GuestJob)>,
+    /// The instance whose device ID the Play Protect section shows, and that ID.
+    play_protect: Option<(String, String)>,
+}
+
+/// A question to the guest running on its own thread, and its answer.
+type GuestJob = std::thread::JoinHandle<Result<String, String>>;
+
+/// What a Play Protect button asks the guest.
+#[derive(Clone, Copy)]
+enum Ask {
+    DeviceId,
+    RefreshPlayStore,
 }
 
 /// The instance names in use, for a new instance's default name.
@@ -102,6 +116,37 @@ fn add_google(name: &str) -> Result<(), String> {
         .find(|line| !line.trim().is_empty())
         .unwrap_or_default()
         .to_owned())
+}
+
+/// Runs `command` in the guest shell of the running instance `name`; gives back what it printed.
+fn guest_shell(name: &str, command: &str) -> Result<String, String> {
+    let socket = instance::root()
+        .and_then(|root| instance::socket(&root, name))
+        .map_err(|err| err.to_string())?;
+    let mut printed = Vec::new();
+    let request = crate::ctl::Command::Shell(command.to_owned()).to_string();
+    let reply = crate::ctl::request(&socket, &request, &mut printed)
+        .map_err(|err| copy::file(&socket, &err))?;
+    if reply != copy::CTL_OK {
+        return Err(reply);
+    }
+    Ok(String::from_utf8_lossy(&printed).trim().to_owned())
+}
+
+/// The device ID Google Play services registered, if what the guest printed is one.
+fn device_id(printed: &str) -> Result<String, String> {
+    if printed.is_empty() || !printed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(text::PLAY_PROTECT_NO_ID.to_owned());
+    }
+    Ok(printed.to_owned())
+}
+
+/// Asks the running instance `name` what `ask` wants to know or do.
+fn play_protect(name: &str, ask: Ask) -> Result<String, String> {
+    match ask {
+        Ask::DeviceId => device_id(&guest_shell(name, config::PLAY_PROTECT_ID_QUERY)?),
+        Ask::RefreshPlayStore => guest_shell(name, config::PLAY_STORE_REFRESH),
+    }
 }
 
 /// Starts the instance `name` as its own program, so it keeps running if the launcher closes.
@@ -196,6 +241,25 @@ impl Launcher {
         } else if self.adding_google.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
+        if self
+            .play_protect_job
+            .as_ref()
+            .is_some_and(|(_, _, job)| job.is_finished())
+            && let Some((name, ask, job)) = self.play_protect_job.take()
+        {
+            self.status = match (ask, job.join()) {
+                (Ask::DeviceId, Ok(Ok(id))) => {
+                    let status = text::play_protect_id(&name);
+                    self.play_protect = Some((name, id));
+                    status
+                }
+                (Ask::RefreshPlayStore, Ok(Ok(_))) => text::play_store_refreshed(&name),
+                (_, Ok(Err(why))) => why,
+                (_, Err(_)) => copy::UPDATE_STOPPED.to_owned(),
+            };
+        } else if self.play_protect_job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
         if !self.status.is_empty() {
             egui::Panel::bottom(copy::STATUS_ID).show(ui, |ui| {
                 ui.label(&self.status);
@@ -228,6 +292,7 @@ impl Launcher {
                     return;
                 }
                 self.instances(ui);
+                self.play_protect_section(ui);
                 self.create(ui);
                 style::section(ui, text::GET_ANDROID, |ui| {
                     style::hint(ui, text::GET_ANDROID_HINT);
@@ -242,12 +307,54 @@ impl Launcher {
         });
     }
 
+    /// Starts asking the instance `name` what `ask` wants, without blocking the window.
+    fn ask_play_protect(&mut self, name: &str, ask: Ask) {
+        let job = std::thread::spawn({
+            let name = name.to_owned();
+            move || play_protect(&name, ask)
+        });
+        self.play_protect_job = Some((name.to_owned(), ask, job));
+    }
+
+    /// The device ID and the steps that get a running instance's Play Store certified.
+    fn play_protect_section(&mut self, ui: &mut Ui) {
+        let Some((name, id)) = self.play_protect.clone() else {
+            return;
+        };
+        if !self.entries.iter().any(|e| e.name == name && e.running) {
+            return;
+        }
+        style::section(ui, text::PLAY_PROTECT, |ui| {
+            style::hint(ui, text::PLAY_PROTECT_STEPS);
+            for (label, value) in [
+                (text::DEVICE_ID, id.as_str()),
+                (text::REGISTER_PAGE, config::PLAY_PROTECT_REGISTER_URL),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.label(RichText::new(value).monospace());
+                    if ui.button(text::COPY).clicked() {
+                        ui.ctx().copy_text(value.to_owned());
+                    }
+                });
+            }
+            let idle = self.play_protect_job.is_none();
+            if ui
+                .add_enabled(idle, egui::Button::new(text::REFRESH_PLAY_STORE))
+                .clicked()
+            {
+                self.ask_play_protect(&name, Ask::RefreshPlayStore);
+            }
+        });
+    }
+
     fn instances(&mut self, ui: &mut Ui) {
         style::section(ui, text::INSTANCES, |ui| {
             if self.entries.is_empty() {
                 style::hint(ui, text::NO_INSTANCES);
             }
             let mut open = None;
+            let mut ask_id = None;
             for entry in &self.entries {
                 ui.horizontal(|ui| {
                     let word = if entry.running {
@@ -294,6 +401,16 @@ impl Launcher {
                                 });
                                 self.adding_google = Some((name, job));
                             }
+                            let clicked = ui
+                                .add_enabled(
+                                    self.play_protect_job.is_none(),
+                                    egui::Button::new(text::PLAY_PROTECT),
+                                )
+                                .on_hover_text(text::PLAY_PROTECT_HINT)
+                                .clicked();
+                            if clicked {
+                                ask_id = Some(entry.name.clone());
+                            }
                         } else if style::primary(ui, text::START) {
                             self.status = match start(&entry.name) {
                                 Ok(()) => text::starting(&entry.name),
@@ -313,6 +430,9 @@ impl Launcher {
                     Ok(form) => self.form = Some(form),
                     Err(why) => self.status = why,
                 }
+            }
+            if let Some(name) = ask_id {
+                self.ask_play_protect(&name, Ask::DeviceId);
             }
         });
     }
@@ -516,6 +636,8 @@ pub fn run() -> Result<(), String> {
         failed: None,
         updating: None,
         adding_google: None,
+        play_protect_job: None,
+        play_protect: None,
     };
     let ran = event_loop.run_app(&mut launcher);
     launcher.window = None;
@@ -546,6 +668,8 @@ mod tests {
             failed: None,
             updating: None,
             adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -553,6 +677,42 @@ mod tests {
         harness.get_by_label(text::CREATE_AND_START).click();
         harness.run();
         assert_eq!(harness.state().status, text::NEEDS_IMAGE);
+    }
+
+    #[test]
+    fn only_digits_count_as_a_device_id() {
+        assert_eq!(device_id("1234567890").as_deref(), Ok("1234567890"));
+        assert!(device_id("").is_err());
+        assert!(device_id("Error: unable to open database").is_err());
+    }
+
+    #[test]
+    fn a_running_instance_shows_its_device_id_and_where_to_register_it() {
+        let launcher = Launcher {
+            window: None,
+            entries: vec![Entry {
+                name: "phone".to_owned(),
+                running: true,
+                image: String::new(),
+                writable_system: true,
+            }],
+            listed_at: Some(Instant::now()),
+            new: NewInstance::default(),
+            form: None,
+            confirm_delete: None,
+            status: String::new(),
+            failed: None,
+            updating: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: Some(("phone".to_owned(), "1234567890".to_owned())),
+        };
+        let harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(720.0, 900.0))
+            .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        harness.get_by_label("1234567890");
+        harness.get_by_label(config::PLAY_PROTECT_REGISTER_URL);
+        harness.get_by_label(text::REFRESH_PLAY_STORE);
     }
 
     #[test]
