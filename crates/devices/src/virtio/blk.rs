@@ -291,13 +291,7 @@ impl VirtioDevice for Block {
         let mut config = [0u8; CONFIG_LEN];
         config[..size_of::<u64>()].copy_from_slice(&self.capacity_sectors.to_le_bytes());
         config[CONFIG_SEG_MAX_AT..].copy_from_slice(&SEG_MAX.to_le_bytes());
-        for (at, byte) in (offset..).zip(data.iter_mut()) {
-            *byte = usize::try_from(at)
-                .ok()
-                .and_then(|at| config.get(at))
-                .copied()
-                .unwrap_or(0);
-        }
+        super::copy_config(&config, offset, data);
     }
 
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}

@@ -69,6 +69,18 @@ pub struct Activate {
     pub features: u64,
 }
 
+/// Answers a read of `data.len()` bytes at `offset` in a device's configuration space laid out as
+/// `config`; bytes past its end read as zero.
+pub fn copy_config(config: &[u8], offset: u64, data: &mut [u8]) {
+    for (at, byte) in (offset..).zip(data.iter_mut()) {
+        *byte = usize::try_from(at)
+            .ok()
+            .and_then(|at| config.get(at))
+            .copied()
+            .unwrap_or(0);
+    }
+}
+
 pub trait VirtioDevice: Send {
     fn device_type(&self) -> u32;
     fn queue_max_sizes(&self) -> &[u16];

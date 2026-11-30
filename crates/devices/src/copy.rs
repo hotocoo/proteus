@@ -77,6 +77,14 @@ pub fn gpu_renderer_refused(what: &str, why: &dyn std::fmt::Display) -> String {
     format!("virtio-gpu: the renderer refused a {what} command: {why}")
 }
 
+pub fn gpu_too_big(what: &str, resource: u32, size: u64) -> String {
+    format!("virtio-gpu: refused {what} {resource} of {size} (past the device's limit)")
+}
+
+pub fn gpu_too_many(resource: u32, live: usize) -> String {
+    format!("virtio-gpu: refused resource {resource}: {live} are alive already")
+}
+
 pub fn gpu_blob_misaligned(resource: u32, offset: u64, len: u64) -> String {
     format!(
         "virtio-gpu: blob {resource} at {offset:#x}, {len:#x} bytes, is not whole host pages inside the window"

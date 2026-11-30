@@ -37,6 +37,7 @@ use virtio_bindings::virtio_gpu::{
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER as RESP_ERR_INVALID_PARAMETER,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID as RESP_ERR_INVALID_RESOURCE_ID,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID as RESP_ERR_INVALID_SCANOUT_ID,
+    virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY as RESP_ERR_OUT_OF_MEMORY,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_UNSPEC as RESP_ERR_UNSPEC,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_CAPSET as RESP_OK_CAPSET,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_CAPSET_INFO as RESP_OK_CAPSET_INFO,
@@ -45,6 +46,7 @@ use virtio_bindings::virtio_gpu::{
 };
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
+use super::gpu::{Body, MAX_BACKING_ENTRIES, MAX_DIMENSION, SCANOUTS};
 use crate::copy;
 
 /// Gallium's 2D texture target and render-target bind flag: what a 2D resource is to a 3D renderer.
@@ -53,15 +55,19 @@ const PIPE_BUFFER: u32 = 0;
 const PIPE_TEXTURE_2D: u32 = 2;
 const PIPE_BIND_RENDER_TARGET: u32 = 1 << 1;
 /// Limits on what a guest can make the device do in one command.
-const MAX_BACKING_ENTRIES: u32 = 16_384;
 const MAX_SUBMIT: u32 = 16 << 20;
 const MAX_IN_FENCES: u32 = 64;
 const DEBUG_NAME_LEN: usize = 64;
-const SCANOUTS: u32 = 1;
-/// Largest scanout side the device accepts, as in the 2D path.
-const MAX_DIMENSION: u32 = 8192;
 /// Bytes per pixel of every format a scanout can have.
 const BYTES_PER_PIXEL: u32 = 4;
+/// Most texels in one texture (width x height x depth x layers): each side alone is held to
+/// `MAX_DIMENSION`, but their product would let one request ask the renderer for terabytes.
+const MAX_TEXELS: u64 = 1 << 30;
+/// Most bytes in one buffer resource, and in one blob.
+const MAX_BUFFER_BYTES: u32 = 1 << 30;
+const MAX_BLOB_BYTES: u64 = 4 << 30;
+/// Most resources alive at once; far above what Android keeps, so only a runaway guest meets it.
+const MAX_LIVE_RESOURCES: usize = 1 << 16;
 /// How often the time spent reading frames back from the renderer is logged.
 const READBACK_REPORT_PERIOD: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -246,34 +252,6 @@ impl Answer {
     }
 }
 
-struct Reader<'a, R: Read>(&'a mut R);
-
-impl<R: Read> Reader<'_, R> {
-    fn u32(&mut self) -> Result<u32, u32> {
-        let mut raw = [0u8; 4];
-        self.0
-            .read_exact(&mut raw)
-            .map_err(|_| RESP_ERR_INVALID_PARAMETER)?;
-        Ok(u32::from_le_bytes(raw))
-    }
-
-    fn u64(&mut self) -> Result<u64, u32> {
-        let mut raw = [0u8; 8];
-        self.0
-            .read_exact(&mut raw)
-            .map_err(|_| RESP_ERR_INVALID_PARAMETER)?;
-        Ok(u64::from_le_bytes(raw))
-    }
-
-    fn bytes(&mut self, len: usize) -> Result<Vec<u8>, u32> {
-        let mut out = vec![0; len];
-        self.0
-            .read_exact(&mut out)
-            .map_err(|_| RESP_ERR_INVALID_PARAMETER)?;
-        Ok(out)
-    }
-}
-
 /// A shown resource: which one, and the rectangle of it the scanout shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Scanout {
@@ -297,11 +275,15 @@ pub struct Gpu3d {
     mapped: HashMap<u32, (u64, u64)>,
     /// Formats of 2D-created resources, for presenting them.
     formats: HashMap<u32, (u32, u32, u32)>,
+    /// Every resource the guest made and has not let go of, to hold their number.
+    live: std::collections::HashSet<u32>,
     scanout: Option<Scanout>,
     /// Frames read back since `since`, and the time the reads took.
     readback: (u32, std::time::Duration, std::time::Instant),
     /// A presented frame's pixel buffer, kept to read the next one into.
     spare: Vec<u8>,
+    /// The last submission's commands, kept to read the next one into.
+    commands: Vec<u8>,
     /// The scanout flushed and not yet read back. It is read after the flush is answered, so
     /// the guest gets on with its next frame meanwhile; nothing the guest sends after the flush
     /// runs before the read, so the frame cannot change under it.
@@ -344,7 +326,7 @@ fn host_ranges(mem: &GuestMemoryMmap, entries: &[(u64, u32)]) -> Result<Vec<Host
         .collect()
 }
 
-fn read_entries(body: &mut Reader<'_, impl Read>, count: u32) -> Result<Vec<(u64, u32)>, u32> {
+fn read_entries(body: &mut Body<'_, impl Read>, count: u32) -> Result<Vec<(u64, u32)>, u32> {
     if count > MAX_BACKING_ENTRIES {
         return Err(RESP_ERR_INVALID_PARAMETER);
     }
@@ -370,18 +352,13 @@ impl Gpu3d {
             page,
             mapped: HashMap::new(),
             formats: HashMap::new(),
+            live: std::collections::HashSet::new(),
             scanout: None,
             readback: (0, std::time::Duration::ZERO, std::time::Instant::now()),
             spare: Vec::new(),
+            commands: Vec::new(),
             due: None,
         }
-    }
-
-    /// How many capability sets the renderer has.
-    pub fn capset_count(&self) -> u32 {
-        (0..)
-            .take_while(|i| self.renderer.capset_info(*i).is_some())
-            .count() as u32
     }
 
     /// Asks the renderer to report `fence` when the work before it is done.
@@ -397,7 +374,7 @@ impl Gpu3d {
         header: &Header,
         body: &mut impl Read,
     ) -> Result<Answer, u32> {
-        let mut body = Reader(body);
+        let mut body = Body(body);
         let ctx = header.ctx;
         match header.kind {
             CMD_GET_CAPSET_INFO => {
@@ -477,6 +454,7 @@ impl Gpu3d {
                     self.mapped.remove(&resource);
                 }
                 self.formats.remove(&resource);
+                self.live.remove(&resource);
                 if self.scanout.is_some_and(|shown| shown.resource == resource) {
                     self.scanout = None;
                 }
@@ -549,11 +527,18 @@ impl Gpu3d {
                 if size > MAX_SUBMIT || waits > MAX_IN_FENCES {
                     return Err(RESP_ERR_INVALID_PARAMETER);
                 }
-                let mut commands = body.bytes(size as usize)?;
+                // Read into one buffer kept between submissions: no allocation or zeroing per command.
+                self.commands.clear();
+                let read = (&mut *body.0)
+                    .take(u64::from(size))
+                    .read_to_end(&mut self.commands);
+                if read.ok() != Some(size as usize) {
+                    return Err(RESP_ERR_INVALID_PARAMETER);
+                }
                 let fences = (0..waits)
                     .map(|_| body.u64())
                     .collect::<Result<Vec<_>, _>>()?;
-                let submitted = self.renderer.submit(ctx, &mut commands, &fences);
+                let submitted = self.renderer.submit(ctx, &mut self.commands, &fences);
                 submitted.map_err(renderer_failed("submit"))?;
                 Ok(Answer::NoData)
             }
@@ -561,6 +546,11 @@ impl Gpu3d {
                 let (resource, mem_kind, flags, count) =
                     (body.u32()?, body.u32()?, body.u32()?, body.u32()?);
                 let (id, size) = (body.u64()?, body.u64()?);
+                if size > MAX_BLOB_BYTES {
+                    log::warn!("{}", copy::gpu_too_big("blob bytes", resource, size));
+                    return Err(RESP_ERR_INVALID_PARAMETER);
+                }
+                self.admit(resource)?;
                 let entries = read_entries(&mut body, count)?;
                 let backing = if entries.is_empty() {
                     None
@@ -577,6 +567,7 @@ impl Gpu3d {
                 };
                 let created = self.renderer.create_blob(blob, backing);
                 created.map_err(renderer_failed("blob"))?;
+                self.live.insert(resource);
                 Ok(Answer::NoData)
             }
             CMD_MAP_BLOB => {
@@ -637,11 +628,42 @@ impl Gpu3d {
         {
             return Err(RESP_ERR_INVALID_PARAMETER);
         }
+        let texels = [create.width, create.height, create.depth, create.array_size]
+            .into_iter()
+            .map(u64::from)
+            .product::<u64>();
+        let (what, size, oversized) = if create.target == PIPE_BUFFER {
+            (
+                "buffer bytes",
+                u64::from(create.width),
+                create.width > MAX_BUFFER_BYTES,
+            )
+        } else {
+            ("texels", texels, texels > MAX_TEXELS)
+        };
+        if oversized {
+            log::warn!("{}", copy::gpu_too_big(what, resource, size));
+            return Err(RESP_ERR_INVALID_PARAMETER);
+        }
+        self.admit(resource)?;
         let created = self.renderer.resource_create_3d(resource, create);
         created.map_err(renderer_failed("resource"))?;
+        self.live.insert(resource);
         self.formats
             .insert(resource, (create.format, create.width, create.height));
         Ok(Answer::NoData)
+    }
+
+    /// Refuses a new resource id once `MAX_LIVE_RESOURCES` are alive.
+    fn admit(&self, resource: u32) -> Result<(), u32> {
+        if resource == 0 {
+            return Err(RESP_ERR_INVALID_RESOURCE_ID);
+        }
+        if self.live.len() >= MAX_LIVE_RESOURCES && !self.live.contains(&resource) {
+            log::warn!("{}", copy::gpu_too_many(resource, self.live.len()));
+            return Err(RESP_ERR_OUT_OF_MEMORY);
+        }
+        Ok(())
     }
 
     fn map_blob(&mut self, resource: u32, offset: u64) -> Result<Answer, u32> {
@@ -841,10 +863,6 @@ impl<T> PendingFences<T> {
         self.waiting = still;
         ready.into_iter().map(|(_, answer)| answer).collect()
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty()
-    }
 }
 
 #[cfg(test)]
@@ -1018,7 +1036,6 @@ mod tests {
     #[test]
     fn capsets_contexts_and_submissions_reach_the_renderer() {
         let (mut gpu, log, _) = setup(PAGE as usize);
-        assert_eq!(gpu.capset_count(), 1);
         assert_eq!(
             run(&mut gpu, CMD_GET_CAPSET_INFO, 0, &words(&[0, 0])),
             Ok(Answer::CapsetInfo {
@@ -1060,6 +1077,36 @@ mod tests {
             *log.0.lock().unwrap(),
             ["create 7 3 game", "submit 7 5 [42]"]
         );
+    }
+
+    #[test]
+    fn resources_too_big_for_any_real_use_are_refused() {
+        let (mut gpu, log, _) = setup(PAGE as usize);
+        let create = |resource, target, width, height, depth, layers| {
+            words(&[
+                resource, target, 1, 0, width, height, depth, layers, 0, 0, 0,
+            ])
+        };
+        let huge = create(1, PIPE_TEXTURE_2D, 8192, 8192, 8192, 1);
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &huge),
+            Err(RESP_ERR_INVALID_PARAMETER)
+        );
+        let buffer = create(2, PIPE_BUFFER, u32::MAX, 1, 1, 1);
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &buffer),
+            Err(RESP_ERR_INVALID_PARAMETER)
+        );
+        let mut blob = words(&[3, 2, 1, 0]);
+        blob.extend(0u64.to_le_bytes());
+        blob.extend((MAX_BLOB_BYTES + 1).to_le_bytes());
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_BLOB, 7, &blob),
+            Err(RESP_ERR_INVALID_PARAMETER)
+        );
+        assert!(log.0.lock().unwrap().is_empty());
+        let fits = create(4, PIPE_TEXTURE_2D, 1024, 1024, 1, 1);
+        assert_eq!(run(&mut gpu, CMD_CREATE_3D, 0, &fits), Ok(Answer::NoData));
     }
 
     #[test]
@@ -1231,7 +1278,7 @@ mod tests {
             ["d"]
         );
         assert_eq!(pending.release(fence(1, ring(7, 1))), ["c"]);
-        assert!(pending.is_empty());
+        assert!(pending.waiting.is_empty());
 
         let fenced = Header {
             flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,

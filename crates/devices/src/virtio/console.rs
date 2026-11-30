@@ -379,13 +379,7 @@ impl VirtioDevice for Console {
         let mut config = [0u8; CONFIG_LEN];
         let ports = (self.queue_sizes.len() / 2 - 1) as u32;
         config[CONFIG_PORTS_AT..CONFIG_PORTS_AT + 4].copy_from_slice(&ports.to_le_bytes());
-        for (at, byte) in (offset..).zip(data.iter_mut()) {
-            *byte = usize::try_from(at)
-                .ok()
-                .and_then(|at| config.get(at))
-                .copied()
-                .unwrap_or(0);
-        }
+        super::copy_config(&config, offset, data);
     }
 
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}

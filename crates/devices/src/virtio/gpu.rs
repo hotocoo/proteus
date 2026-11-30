@@ -66,15 +66,15 @@ const DISPLAY_ENABLED_AT: usize = 16;
 const CONFIG_NUM_SCANOUTS_AT: usize = 8;
 const CONFIG_NUM_CAPSETS_AT: usize = 12;
 const CONFIG_LEN: usize = 16;
-const SCANOUTS: u32 = 1;
+pub(super) const SCANOUTS: u32 = 1;
 /// Every pixel format virtio-gpu defines for 2D resources is four bytes wide.
 pub const BYTES_PER_PIXEL: usize = 4;
 /// Limits on what a guest can make the device allocate.
-const MAX_DIMENSION: u32 = 8192;
+pub(super) const MAX_DIMENSION: u32 = 8192;
 const MAX_RESOURCES: usize = 256;
 /// Most pixel memory all 2D resources together may hold (1 GiB); the per-resource limit alone allows 64 GiB.
 const MAX_RESOURCE_BYTES: usize = 1 << 30;
-const MAX_BACKING_ENTRIES: u32 = 16_384;
+pub(super) const MAX_BACKING_ENTRIES: u32 = 16_384;
 /// `struct virtio_gpu_resp_edid` after the header: size, padding, then room for the EDID.
 const EDID_ROOM: usize = 1024;
 /// Pixels per inch the display claims in its EDID: the density Android is told to use
@@ -153,10 +153,10 @@ struct Rect {
 }
 
 /// Reads little-endian fields off a command body. A short body reads as an error.
-struct Body<'a, R: Read>(&'a mut R);
+pub(super) struct Body<'a, R: Read>(pub(super) &'a mut R);
 
 impl<R: Read> Body<'_, R> {
-    fn u32(&mut self) -> Result<u32, u32> {
+    pub(super) fn u32(&mut self) -> Result<u32, u32> {
         let mut raw = [0u8; size_of::<u32>()];
         self.0
             .read_exact(&mut raw)
@@ -164,12 +164,20 @@ impl<R: Read> Body<'_, R> {
         Ok(u32::from_le_bytes(raw))
     }
 
-    fn u64(&mut self) -> Result<u64, u32> {
+    pub(super) fn u64(&mut self) -> Result<u64, u32> {
         let mut raw = [0u8; size_of::<u64>()];
         self.0
             .read_exact(&mut raw)
             .map_err(|_| RESP_ERR_INVALID_PARAMETER)?;
         Ok(u64::from_le_bytes(raw))
+    }
+
+    pub(super) fn bytes(&mut self, len: usize) -> Result<Vec<u8>, u32> {
+        let mut out = vec![0; len];
+        self.0
+            .read_exact(&mut out)
+            .map_err(|_| RESP_ERR_INVALID_PARAMETER)?;
+        Ok(out)
     }
 
     fn rect(&mut self) -> Result<Rect, u32> {
@@ -842,13 +850,7 @@ impl VirtioDevice for Gpu {
         let capsets = self.acceleration.as_ref().map_or(0, |a| a.capsets);
         config[CONFIG_NUM_CAPSETS_AT..CONFIG_NUM_CAPSETS_AT + 4]
             .copy_from_slice(&capsets.to_le_bytes());
-        for (at, byte) in (offset..).zip(data.iter_mut()) {
-            *byte = usize::try_from(at)
-                .ok()
-                .and_then(|at| config.get(at))
-                .copied()
-                .unwrap_or(0);
-        }
+        super::copy_config(&config, offset, data);
     }
 
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
