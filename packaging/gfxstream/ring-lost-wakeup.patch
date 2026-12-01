@@ -116,7 +116,7 @@ index 39eb8d2..a8e369a 100644
  #include <cstring>
  #include <functional>
  #include <optional>
-@@ -161,8 +162,40 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+@@ -161,8 +162,52 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
                      seqno, gfxstream::base::getCurrentThreadId());
              }
              if (seqnoPtr && !m_forSnapshotLoad) {
@@ -136,7 +136,20 @@ index 39eb8d2..a8e369a 100644
 +                    constexpr uint64_t kSeqnoGiveUpUs = 100000;
 +                    uint64_t spins = 0;
 +                    uint64_t waitStartUs = 0;
-                     while ((seqno - seqnoPtr->load(std::memory_order_seq_cst) != 1)) {
+-                    while ((seqno - seqnoPtr->load(std::memory_order_seq_cst) != 1)) {
++                    for (;;) {
++                        const int32_t left = static_cast<int32_t>(
++                            seqno - seqnoPtr->load(std::memory_order_seq_cst));
++                        if (left == 1) {
++                            break;
++                        }
++                        // A later command gave up on the turns before it, this one's among them:
++                        // it runs now, as one that comes late does. Waiting for a count that has
++                        // gone past it would spin for good and hang the guest thread.
++                        if (left <= 0) {
++                            seqnoPtr->fetch_sub(1, std::memory_order_seq_cst);
++                            break;
++                        }
 +                        if ((++spins & 1023) == 0) {
 +                            const uint64_t nowUs = gfxstream::base::getHighResTimeUs();
 +                            if (!waitStartUs) {
@@ -158,7 +171,7 @@ index 39eb8d2..a8e369a 100644
                          if (shouldExit.load(std::memory_order_relaxed) ||
                              (processResources && processResources->isGuestProcessDead())) {
                              GFXSTREAM_WARNING(
-@@ -175,10 +208,12 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+@@ -175,10 +220,12 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
                          _mm_pause();
  #elif (defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__)))
                          __asm__ __volatile__("pause;");
