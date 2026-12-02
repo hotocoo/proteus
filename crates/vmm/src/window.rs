@@ -252,9 +252,10 @@ fn turned_size(
 }
 
 /// The window's first size, in logical pixels: the guest's picture, made smaller if needed so it
-/// fits a share of the monitor (`None` when the monitor is not known). The toolbar floats over it.
-fn initial_size(picture: (u32, u32), monitor: Option<(f64, f64)>) -> (f64, f64) {
-    turned_size(picture, 1.0, 0.0, monitor)
+/// fits a share of the monitor (`None` when the monitor is not known), with `side` points of
+/// controls beside it.
+fn initial_size(picture: (u32, u32), side: f64, monitor: Option<(f64, f64)>) -> (f64, f64) {
+    turned_size(picture, 1.0, side, monitor)
 }
 
 struct Shown {
@@ -386,15 +387,10 @@ struct App {
     frame_number: u64,
     /// The display clock's time, the host's and the wall clock's at one moment.
     clock_base: Option<(f64, Instant, std::time::SystemTime)>,
-    /// Whether a panel was beside the picture when the window last drew.
-    panel_shown: bool,
-    /// Whether the toolbar is out, over the picture's right edge.
+    /// How wide the controls beside the picture were when the window last fit them, in points.
+    side_shown: f64,
+    /// Whether the toolbar is out beside the picture; otherwise only its handle is.
     toolbar_shown: bool,
-    /// When the pointer left the shown toolbar, to fold it away a little later.
-    toolbar_left: Option<Instant>,
-    /// Where the toolbar (or the button that shows it) was last drawn over the picture, in points:
-    /// presses there are the toolbar's, not the guest's.
-    toolbar_rect: Option<egui::Rect>,
     #[cfg(target_os = "macos")]
     /// Whether the monitor's refresh rate was changed for fullscreen, to be put back after.
     refresh_matched: bool,
@@ -518,9 +514,8 @@ impl App {
     fn pointer_pixel(&self) -> Option<(u32, u32)> {
         let (rect, size) = self.picture?;
         let point = self.pointer_points()?;
-        let on_toolbar = self.toolbar_rect.is_some_and(|bar| bar.contains(point));
         self.shown_part
-            .is_some_and(|part| !on_toolbar && part.contains(point))
+            .is_some_and(|part| part.contains(point))
             .then(|| guest_pixel(rect, size, point))?
     }
 
@@ -676,8 +671,6 @@ impl App {
         };
         let mut effects = Vec::new();
         let toolbar_shown = &mut self.toolbar_shown;
-        let toolbar_left = &mut self.toolbar_left;
-        let toolbar_rect = &mut self.toolbar_rect;
         let gui = &mut self.gui;
         let texture = &self.picture_texture;
         let editor = &mut self.editor;
@@ -686,69 +679,9 @@ impl App {
         let mut seen_space = None;
         let logical = self.logical;
         shown.painter.paint(&shown.window, |ui| {
-            if *toolbar_shown {
-                // Over the picture rather than beside it, so showing and hiding it never moves or
-                // reshapes the picture; left of an open panel.
-                let beside = if gui.open.is_some() || editor.is_some() {
-                    PANEL_WIDTH
-                } else {
-                    0.0
-                };
-                let height = ui.max_rect().height();
-                let bar = egui::Area::new(ui.scope_id().with(copy::TOOLBAR_ID))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::RIGHT_TOP, [-beside, 0.0])
-                    .show(ui.ctx(), |ui| {
-                        egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
-                            ui.set_width(TOOLBAR_WIDTH);
-                            ui.set_max_height(height);
-                            let hide = ui
-                                .add_sized(
-                                    [ui.available_width(), crate::config::TOOLBAR_BUTTON_HEIGHT],
-                                    egui::Button::new(copy::gui::HIDE_TOOLBAR),
-                                )
-                                .on_hover_text(copy::gui::HIDE_TOOLBAR_HINT);
-                            if hide.clicked() {
-                                *toolbar_shown = false;
-                            }
-                            // Scrolls when the window is shorter than the buttons.
-                            egui::ScrollArea::vertical()
-                                .show(ui, |ui| gui.toolbar(ui, &mut effects))
-                        })
-                    })
-                    .response;
-                *toolbar_rect = Some(bar.rect);
-                // Folds away by itself once the pointer has left it, unless a panel is open.
-                if bar.contains_pointer() || gui.open.is_some() || editor.is_some() {
-                    *toolbar_left = None;
-                } else {
-                    let left = *toolbar_left.get_or_insert_with(Instant::now);
-                    match crate::config::TOOLBAR_AUTO_HIDE.checked_sub(left.elapsed()) {
-                        Some(wait) if !wait.is_zero() => ui.ctx().request_repaint_after(wait),
-                        _ => {
-                            *toolbar_shown = false;
-                            *toolbar_left = None;
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                }
-            } else {
-                // Only a small button over the picture's corner, to bring the toolbar back.
-                let corner = egui::Area::new(ui.scope_id().with(copy::TOOLBAR_ID))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::RIGHT_TOP, crate::config::SHOW_TOOLBAR_OFFSET)
-                    .show(ui.ctx(), |ui| {
-                        let show = ui
-                            .button(copy::gui::SHOW_TOOLBAR)
-                            .on_hover_text(copy::gui::SHOW_TOOLBAR_HINT);
-                        if show.clicked() {
-                            *toolbar_shown = true;
-                            ui.ctx().request_repaint();
-                        }
-                    })
-                    .response;
-                *toolbar_rect = Some(corner.rect);
-            }
+            // Controls sit beside the picture, never over it; the window grows by their width
+            // (`fit_side`), so the picture keeps its size. An open panel is at the far edge, so
+            // opening one moves neither the picture nor the toolbar.
             if let Some(editor) = editor.as_mut() {
                 egui::Panel::right(copy::PANEL_ID)
                     .resizable(false)
@@ -762,6 +695,34 @@ impl App {
                         gui.panel(ui, &mut effects);
                     });
             }
+            let width = if *toolbar_shown {
+                TOOLBAR_WIDTH
+            } else {
+                crate::config::TOOLBAR_HANDLE_WIDTH
+            };
+            egui::Panel::right(copy::TOOLBAR_ID)
+                .resizable(false)
+                .exact_size(width)
+                .show(ui, |ui| {
+                    let (label, hint) = if *toolbar_shown {
+                        (copy::gui::HIDE_TOOLBAR, copy::gui::HIDE_TOOLBAR_HINT)
+                    } else {
+                        (copy::gui::SHOW_TOOLBAR, copy::gui::SHOW_TOOLBAR_HINT)
+                    };
+                    let toggle = ui
+                        .add_sized(
+                            [ui.available_width(), crate::config::TOOLBAR_BUTTON_HEIGHT],
+                            egui::Button::new(label),
+                        )
+                        .on_hover_text(hint);
+                    if toggle.clicked() {
+                        *toolbar_shown = !*toolbar_shown;
+                    }
+                    if *toolbar_shown {
+                        // Scrolls when the window is shorter than the buttons.
+                        egui::ScrollArea::vertical().show(ui, |ui| gui.toolbar(ui, &mut effects));
+                    }
+                });
             // A pop-up over the bottom of the picture that goes away by itself, so that it never
             // takes room from the game or hides it for long.
             if let Some((status, left)) = gui.status() {
@@ -815,23 +776,39 @@ impl App {
         for effect in effects {
             self.effect(effect);
         }
-        self.fit_panel();
+        self.fit_side();
     }
 
-    /// Widens the window when a panel opens, and narrows it when it closes, so the picture keeps
-    /// its size.
-    fn fit_panel(&mut self) {
-        let open = self.editor.is_some() || self.gui.open.is_some();
-        let Some(shown) = self.shown.as_ref().filter(|_| open != self.panel_shown) else {
+    /// How wide the controls beside the picture are now: the toolbar or its handle, and an open
+    /// panel.
+    fn side_width(&self) -> f64 {
+        let bar = if self.toolbar_shown {
+            TOOLBAR_WIDTH
+        } else {
+            crate::config::TOOLBAR_HANDLE_WIDTH
+        };
+        let panel = if self.editor.is_some() || self.gui.open.is_some() {
+            PANEL_WIDTH
+        } else {
+            0.0
+        };
+        f64::from(bar + panel)
+    }
+
+    /// Widens the window when controls beside the picture grow, and narrows it when they shrink,
+    /// so the picture keeps its size (and Android its shape).
+    fn fit_side(&mut self) {
+        let side = self.side_width();
+        let Some(shown) = self.shown.as_ref().filter(|_| side != self.side_shown) else {
             return;
         };
-        self.panel_shown = open;
+        let change = side - self.side_shown;
+        self.side_shown = side;
         let size = shown
             .window
             .inner_size()
             .to_logical::<f64>(shown.window.scale_factor());
-        let change = if open { PANEL_WIDTH } else { -PANEL_WIDTH };
-        let width = (size.width + f64::from(change)).max(f64::from(TOOLBAR_WIDTH));
+        let width = (size.width + change).max(side);
         let _ = shown
             .window
             .request_inner_size(LogicalSize::new(width, size.height));
@@ -875,10 +852,10 @@ impl App {
 
     /// Starts using the key map at `path`, or none, lifting the old map's fingers first.
     fn use_keymap(&mut self, path: Option<PathBuf>) {
-        let mapper = match path {
-            Some(path) => match keymap::load(&path, orientation::any_way_up(self.guest)) {
+        let mapper = match &path {
+            Some(path) => match keymap::load(path, orientation::any_way_up(self.guest)) {
                 Ok(mapper) => {
-                    self.gui.set_status(copy::gui::keymap_in_use(&path));
+                    self.gui.set_status(copy::gui::keymap_in_use(path));
                     Some(mapper)
                 }
                 Err(why) => {
@@ -892,6 +869,8 @@ impl App {
             let touches = old.release();
             self.apply(&touches);
         }
+        self.gui
+            .set_keymap_in_use(path.as_deref().filter(|_| mapper.is_some()));
         self.mapper = mapper;
         self.set_typing(self.typing);
     }
@@ -1101,19 +1080,14 @@ impl App {
             }
             Shortcut::Toolbar => {
                 self.toolbar_shown = !self.toolbar_shown;
-                self.toolbar_left = None;
                 self.draw();
             }
         }
     }
 
-    /// The width of the side panel now beside the picture, in logical pixels.
+    /// The width of the controls now beside the picture, in logical pixels.
     fn panel_width(&self) -> f64 {
-        if self.panel_shown {
-            f64::from(PANEL_WIDTH)
-        } else {
-            0.0
-        }
+        self.side_shown
     }
 
     /// Android turned its screen: lift the finger, and give the window the picture's new shape at
@@ -1338,9 +1312,11 @@ impl ApplicationHandler<Notice> for App {
             (size.width, size.height)
         });
         // The size the user last gave the window, else one that suits the screen.
+        let side = self.side_width();
+        self.side_shown = side;
         let (width, height) = match self.sizes[0] {
-            Some(size) => (size.width + self.panel_width(), size.height),
-            None => initial_size(self.upright(), monitor),
+            Some(size) => (size.width + side, size.height),
+            None => initial_size(self.upright(), side, monitor),
         };
         let attributes = Window::default_attributes()
             .with_title(crate::window_title())
@@ -1660,7 +1636,8 @@ impl WindowLoop {
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map_or([None; 2], |text| parse_sizes(&text));
-        let gui = Gui::new(Arc::clone(&controller), notify, instance, keymap.as_deref());
+        let mut gui = Gui::new(Arc::clone(&controller), notify, instance, keymap.as_deref());
+        gui.set_keymap_dir(profiles.clone());
         let mut app = App {
             later_taps: spawn_later_taps(Arc::clone(&controller)),
             controller,
@@ -1693,10 +1670,8 @@ impl WindowLoop {
             held: HashSet::new(),
             device_turns: 0,
             exit: crate::Exit::Closed,
-            panel_shown: false,
+            side_shown: 0.0,
             toolbar_shown: crate::config::TOOLBAR_SHOWN_AT_START,
-            toolbar_left: None,
-            toolbar_rect: None,
             #[cfg(target_os = "macos")]
             refresh_matched: false,
             focused: true,
@@ -1846,12 +1821,17 @@ mod tests {
     #[test]
     fn first_window_fits_the_monitor_and_never_grows_the_picture() {
         let share = crate::config::WINDOW_SCREEN_SHARE;
-        let (width, height) = initial_size((720, 1280), Some((1440.0, 900.0)));
+        let (width, height) = initial_size((720, 1280), 0.0, Some((1440.0, 900.0)));
         assert!((height - 900.0 * share).abs() < 1e-6);
         assert!((width / height - 720.0 / 1280.0).abs() < 1e-6);
         assert_eq!(
-            initial_size((720, 1280), Some((4000.0, 4000.0))),
+            initial_size((720, 1280), 0.0, Some((4000.0, 4000.0))),
             (720.0, 1280.0)
+        );
+        // Controls beside the picture widen the window, never shrink the picture.
+        assert_eq!(
+            initial_size((720, 1280), 112.0, Some((4000.0, 4000.0))),
+            (832.0, 1280.0)
         );
     }
 

@@ -846,8 +846,8 @@ pub mod gui {
         )
     }
     pub const INSTALL_HINT: &str =
-        "Drop APK, split-APK folder, .apks or .xapk files on the window, or give a path here.";
-    pub const INSTALL_PATH_HINT: &str = "/path/to/game.xapk";
+        "Drop APK, split-APK folder, .apks or .xapk files on the window, or choose one here.";
+    pub const INSTALL_PATH_HINT: &str = "Choose an .apk, .apks or .xapk";
     pub const INSTALL_PATH_NAME: &str = "App file to install";
     pub const MAP_LINK_NAME: &str = "Map link";
     pub const PLACE_NAME: &str = "Name for this place";
@@ -905,7 +905,7 @@ pub mod gui {
     pub const FORGET: &str = "Forget";
     pub const SAVE_PLACE: &str = "Save as place";
     pub const ROUTE: &str = "Follow a GPX route";
-    pub const GPX_HINT: &str = "/path/to/walk.gpx";
+    pub const GPX_HINT: &str = "Choose a .gpx route";
     pub const KMH: &str = "km/h";
     pub const FOLLOW_ROUTE: &str = "Follow";
     pub const ROUTE_DONE: &str = "Route followed to its end.";
@@ -938,7 +938,18 @@ pub mod gui {
     pub const STOP_RECORDING: &str = "Stop recording";
 
     pub const KEYS_HINT: &str = "A key map turns keys and the mouse into touches for games.";
-    pub const KEYMAP_PATH_HINT: &str = "/path/to/game.toml";
+    pub const KEYMAP_PATH_HINT: &str = "Or choose a map file";
+    pub const KEYMAPS_SAVED: &str = "Maps (each named after its app, used when it is in front):";
+    pub const KEYMAP_PICK_HINT: &str = "Use this map now";
+    pub const NO_KEYMAP_IN_USE: &str = "No key map in use.";
+    pub fn keymap_shown_in_use(name: &str) -> String {
+        format!("In use: {name}")
+    }
+    pub const ON_SCREEN_KEYBOARD: &str = "Keyboard";
+    pub const ON_SCREEN_KEYBOARD_HINT: &str = "Show or stop showing Android's on-screen keyboard \
+        when a text field is open (typing on this computer's keyboard works either way)";
+    pub const ON_SCREEN_KEYBOARD_ON: &str = "On-screen keyboard shown for text fields";
+    pub const ON_SCREEN_KEYBOARD_OFF: &str = "On-screen keyboard hidden; type on this keyboard";
     pub const USE_KEYMAP: &str = "Use this map";
     pub const NO_KEYMAP: &str = "No map";
     pub const EDIT_KEYMAP: &str = "Edit on screen";
@@ -992,7 +1003,8 @@ pub mod gui {
     pub const PRESETS_HINT: &str =
         "Sets memory, CPUs, frame rate and GPU in one click; change any of them after.";
     pub const HIDE_TOOLBAR: &str = "Hide ›";
-    pub const HIDE_TOOLBAR_HINT: &str = "Hide the toolbar; the picture takes its room. ⌘\\ also.";
+    pub const HIDE_TOOLBAR_HINT: &str = "Hide the toolbar; the window narrows, the picture stays. \
+        ⌘\\ also.";
     pub const SHOW_TOOLBAR: &str = "‹";
     pub const SHOW_TOOLBAR_HINT: &str = "Show the toolbar. ⌘\\ also.";
     pub const SCREEN_SHAPE: &str = "Screen shape";

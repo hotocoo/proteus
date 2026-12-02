@@ -347,12 +347,11 @@ pub const TOOLBAR_WIDTH: f32 = 112.0;
 /// How long a status message stays up, and how far above the window's bottom edge it sits.
 pub const STATUS_SHOWN: Duration = Duration::from_secs(4);
 pub const STATUS_OFFSET: [f32; 2] = [0.0, -16.0];
-/// Where the button that brings the hidden toolbar back sits, from the window's top-right corner.
-pub const SHOW_TOOLBAR_OFFSET: [f32; 2] = [-8.0, 8.0];
-/// Whether the toolbar starts out (hidden, the picture gets the whole window), and how long it
-/// stays out once the pointer leaves it and no panel is open, before it folds away by itself.
-pub const TOOLBAR_SHOWN_AT_START: bool = false;
-pub const TOOLBAR_AUTO_HIDE: Duration = Duration::from_secs(3);
+/// How wide the strip beside the picture is while the toolbar is hidden: room for the button
+/// that brings it back, outside the picture so it never covers the game.
+pub const TOOLBAR_HANDLE_WIDTH: f32 = 22.0;
+/// Whether the toolbar starts out beside the picture (else only its handle).
+pub const TOOLBAR_SHOWN_AT_START: bool = true;
 /// Whether a fullscreen window moves its monitor to a refresh rate whole game frames fit (144 Hz
 /// to 120 Hz), for even motion; the user's rate comes back on leaving fullscreen.
 pub const MATCH_REFRESH_IN_FULLSCREEN: bool = true;

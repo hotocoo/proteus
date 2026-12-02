@@ -24,7 +24,7 @@ const FOREGROUND_COMMAND: &str = "sh -c 'dumpsys activity activities 2>/dev/null
 const FOREGROUND_FIELD: &str = "ResumedActivity: ActivityRecord{";
 const TYPING_FIELD: &str = "mInputShown=";
 const DEFAULT_MAP: &str = "default";
-const MAP_EXTENSION: &str = "toml";
+pub const MAP_EXTENSION: &str = "toml";
 
 /// The package name of the app in front, from what `FOREGROUND_COMMAND` printed.
 pub fn foreground_package(printed: &str) -> Option<&str> {
