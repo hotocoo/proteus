@@ -37,6 +37,8 @@ pub enum Effect {
     FactoryReset,
     /// Turn the device a quarter turn, clockwise when true.
     Turn(bool),
+    /// Type the host's clipboard into Android.
+    Paste,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +70,8 @@ const KILL_BACKGROUND: &str = "am kill-all";
 const LAUNCH_PREFIX: &str = "monkey -p";
 const LAUNCH_SUFFIX: &str = "-c android.intent.category.LAUNCHER 1";
 const FORCE_STOP: &str = "am force-stop";
+/// Types its argument into the text field Android has open.
+const PASTE_PREFIX: &str = "input text";
 const CLEAR_DATA: &str = "pm clear";
 const UNINSTALL: &str = "pm uninstall";
 /// Android's game mode: the app draws at a share of the screen's size and Android scales it up,
@@ -431,6 +435,9 @@ impl Gui {
             if button(ui, text::SCREENSHOT, text::SCREENSHOT_HINT) {
                 self.screenshot();
             }
+            if button(ui, text::PASTE, text::PASTE_HINT) {
+                effects.push(Effect::Paste);
+            }
             ui.separator();
             for (panel, label) in PANELS {
                 let open = self.open == Some(panel);
@@ -456,6 +463,23 @@ impl Gui {
         }
         let left = crate::config::STATUS_SHOWN.checked_sub(seen.1.elapsed())?;
         (!self.status.is_empty()).then_some((self.status.as_str(), left))
+    }
+
+    /// Types `clipboard` (the host's clipboard, if it held text) into the text field Android has
+    /// open.
+    pub fn paste(&mut self, clipboard: Option<String>) {
+        match clipboard.as_deref().map(paste_command) {
+            Some(Ok(command)) => self.shell(command, |printed| {
+                let printed = printed.trim();
+                Notice::Status(if printed.is_empty() {
+                    text::PASTED.to_owned()
+                } else {
+                    printed.to_owned()
+                })
+            }),
+            Some(Err(why)) => self.status = why.to_owned(),
+            None => self.status = text::PASTE_EMPTY.to_owned(),
+        }
     }
 
     pub fn screenshot(&mut self) {
@@ -924,6 +948,38 @@ impl Gui {
     }
 }
 
+/// The guest command that types `clipboard` into the focused text field. `input text` types only
+/// characters a keyboard has, turns `%s` into a space, and cannot press Return, so line breaks
+/// become spaces and each `%s` is sent as a `%` ending one command and an `s` starting the next.
+fn paste_command(clipboard: &str) -> Result<String, &'static str> {
+    let flat: String = clipboard
+        .trim()
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    if flat.is_empty() {
+        return Err(text::PASTE_EMPTY);
+    }
+    if !flat.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+        return Err(text::PASTE_NOT_PLAIN);
+    }
+    let parts: Vec<String> = flat.split("%s").map(str::to_owned).collect();
+    let last = parts.len() - 1;
+    Ok(parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let start = if i == 0 { "" } else { "s" };
+            let end = if i == last { "" } else { "%" };
+            format!(
+                "{PASTE_PREFIX} {}",
+                adb::quote(&format!("{start}{part}{end}"))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" && "))
+}
+
 /// Makes an instance of the options this emulator was started with, so its settings can be
 /// changed in the panel. The new instance has its own, new Android data.
 fn save_as_instance(name: &str) -> String {
@@ -1166,6 +1222,18 @@ mod tests {
     fn package_names_are_read_from_the_package_manager() {
         let printed = "package:com.b.game\r\npackage:com.a.app\nWARNING: junk\npackage:\n";
         assert_eq!(packages(printed), ["com.a.app", "com.b.game"]);
+    }
+
+    #[test]
+    fn a_paste_is_typed_as_plain_text_and_percent_s_survives() {
+        assert_eq!(paste_command(" a b\nc ").unwrap(), "input text 'a b c'");
+        assert_eq!(
+            paste_command("x%sy").unwrap(),
+            "input text 'x%' && input text 'sy'"
+        );
+        assert_eq!(paste_command("it's").unwrap(), r"input text 'it'\''s'");
+        assert_eq!(paste_command("  "), Err(text::PASTE_EMPTY));
+        assert_eq!(paste_command("héllo"), Err(text::PASTE_NOT_PLAIN));
     }
 
     #[test]
