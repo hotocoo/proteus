@@ -143,6 +143,8 @@ enum Shortcut {
     Toolbar,
     /// Full screen, where macOS turns on Game Mode, or back to a window.
     Fullscreen,
+    /// Use the next layout of the app in front's key maps.
+    NextLayout,
     /// Type the host's clipboard into Android.
     Paste,
 }
@@ -174,6 +176,7 @@ fn shortcut(key: KeyCode, shift: bool) -> Option<Shortcut> {
         KeyCode::ArrowRight => Shortcut::Turn(true),
         KeyCode::KeyS => Shortcut::Screenshot,
         KeyCode::Backslash => Shortcut::Toolbar,
+        KeyCode::KeyL => Shortcut::NextLayout,
         KeyCode::KeyF => Shortcut::Fullscreen,
         KeyCode::KeyV => Shortcut::Paste,
         _ => return None,
@@ -375,6 +378,8 @@ struct App {
     typing: bool,
     /// The app in front, as last seen.
     foreground: Option<String>,
+    /// The key map in use, if any.
+    keymap_in_use: Option<PathBuf>,
     /// Key maps named after apps, if the map follows the app in front.
     profiles: Option<PathBuf>,
     /// The key map being edited on the picture, if one is.
@@ -847,16 +852,15 @@ impl App {
 
     fn effect(&mut self, effect: Effect) {
         match effect {
-            Effect::LoadKeymap(path) => self.use_keymap(path),
+            Effect::LoadKeymap(path) => {
+                if let Some(path) = &path {
+                    self.remember_layout(path);
+                }
+                self.use_keymap(path);
+            }
+            Effect::NewLayout(name) => self.new_layout(&name),
             Effect::EditKeymap => {
-                // The app in front's own map (made if it has none), so it follows that app;
-                // else the map the panel names.
-                let path = match (&self.profiles, &self.foreground) {
-                    (Some(dir), Some(package)) => {
-                        dir.join(format!("{package}.{}", profiles::MAP_EXTENSION))
-                    }
-                    _ => PathBuf::from(self.gui.keymap_path()),
-                };
+                let path = self.edit_target();
                 match Editor::open(&path) {
                     Ok(editor) => {
                         self.use_keymap(None);
@@ -867,9 +871,18 @@ impl App {
             }
             Effect::CloseEditor(saved) => {
                 self.editor = None;
-                if let Some(path) = saved {
-                    self.gui.set_keymap_path(&path);
-                    self.use_keymap(Some(path));
+                match saved {
+                    Some(path) => {
+                        self.gui.set_keymap_path(&path);
+                        self.remember_layout(&path);
+                        self.use_keymap(Some(path));
+                    }
+                    // Discarded: the app in front gets its map back.
+                    None => {
+                        if let Some(package) = self.foreground.clone() {
+                            self.follow(&package);
+                        }
+                    }
                 }
             }
             Effect::Restart => {
@@ -907,10 +920,84 @@ impl App {
             let touches = old.release();
             self.apply(&touches);
         }
-        self.gui
-            .set_keymap_in_use(path.as_deref().filter(|_| mapper.is_some()));
+        self.keymap_in_use = path.filter(|_| mapper.is_some());
+        self.gui.set_keymap_in_use(self.keymap_in_use.as_deref());
         self.mapper = mapper;
         self.set_typing(self.typing);
+    }
+
+    /// The map Edit on screen opens: the layout in use when it is the app in front's, else that
+    /// app's main map (made if it has none, so it follows the app); else the map the panel names.
+    fn edit_target(&self) -> PathBuf {
+        let (Some(dir), Some(package)) = (&self.profiles, &self.foreground) else {
+            return PathBuf::from(self.gui.keymap_path());
+        };
+        self.keymap_in_use
+            .clone()
+            .filter(|path| {
+                path.parent() == Some(dir.as_path())
+                    && profiles::layout_of(path).is_some_and(|(owner, _)| owner == package)
+            })
+            .unwrap_or_else(|| profiles::layout_path(dir, package, None))
+    }
+
+    /// Keeps `path` as the layout its app uses, when it is one of the maps per app.
+    fn remember_layout(&mut self, path: &std::path::Path) {
+        if let Some(dir) = &self.profiles
+            && let Err(err) = profiles::choose(dir, path)
+        {
+            self.gui.set_status(err.to_string());
+        }
+    }
+
+    /// Switches the app in front to its next layout, round to the first.
+    fn next_layout(&mut self) {
+        let (Some(dir), Some(package)) = (self.profiles.clone(), self.foreground.clone()) else {
+            self.gui.set_status(copy::gui::NO_LAYOUTS);
+            return;
+        };
+        let all = profiles::layouts(&dir, &package);
+        if all.len() < 2 {
+            self.gui.set_status(copy::gui::ONE_LAYOUT);
+            return;
+        }
+        let now = self
+            .keymap_in_use
+            .as_ref()
+            .and_then(|used| all.iter().position(|path| path == used));
+        let next = all[now.map_or(0, |index| (index + 1) % all.len())].clone();
+        self.remember_layout(&next);
+        self.use_keymap(Some(next.clone()));
+        let name = profiles::layout_of(&next).and_then(|(_, layout)| layout);
+        self.gui.set_status(copy::gui::layout_in_use(name));
+    }
+
+    /// Makes layout `name` of the app in front, starting from the map in use, and opens it in
+    /// the editor.
+    fn new_layout(&mut self, name: &str) {
+        let (Some(dir), Some(package)) = (self.profiles.clone(), self.foreground.clone()) else {
+            self.gui.set_status(copy::gui::NO_LAYOUTS);
+            return;
+        };
+        if !profiles::valid_layout(name) {
+            self.gui.set_status(copy::gui::BAD_LAYOUT_NAME);
+            return;
+        }
+        let path = profiles::layout_path(&dir, &package, Some(name));
+        if !path.exists()
+            && let Some(from) = &self.keymap_in_use
+            && let Err(err) = std::fs::copy(from, &path)
+        {
+            self.gui.set_status(copy::file(&path, &err));
+            return;
+        }
+        match Editor::open(&path) {
+            Ok(editor) => {
+                self.use_keymap(None);
+                self.editor = Some(editor);
+            }
+            Err(why) => self.gui.set_status(why),
+        }
     }
 
     /// Android's keyboard came up or went away: the key map stands aside while it is up.
@@ -1116,6 +1203,7 @@ impl App {
             Shortcut::Fullscreen => {
                 let _ = self.toggle_fullscreen();
             }
+            Shortcut::NextLayout => self.next_layout(),
             Shortcut::Toolbar => {
                 self.toolbar_shown = !self.toolbar_shown;
                 self.draw();
@@ -1703,6 +1791,7 @@ impl WindowLoop {
             mapper,
             typing: false,
             foreground: None,
+            keymap_in_use: None,
             profiles,
             editor: None,
             grabbed: false,

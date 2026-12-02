@@ -29,6 +29,8 @@ pub enum Effect {
     LoadKeymap(Option<PathBuf>),
     /// Start editing key map positions on the picture.
     EditKeymap,
+    /// Make a layout of this name for the app in front, and edit it.
+    NewLayout(String),
     /// Stop editing; use the map saved at this path, if it was saved.
     CloseEditor(Option<PathBuf>),
     /// Switch the machine off and start this instance again.
@@ -270,6 +272,8 @@ pub struct Gui {
     keymap_files: Vec<PathBuf>,
     /// The key map in use now, if any.
     keymap_in_use: Option<PathBuf>,
+    /// The name typed for a new layout.
+    new_layout: String,
     capture: Capture,
     form: Option<Form>,
     save_as: String,
@@ -331,6 +335,7 @@ impl Gui {
             keymap_dir: None,
             keymap_files: Vec::new(),
             keymap_in_use: keymap.map(Path::to_path_buf),
+            new_layout: String::new(),
             capture: Capture {
                 seconds: config::CAPTURE_DEFAULT_SECONDS,
             },
@@ -955,6 +960,21 @@ impl Gui {
                 effects.push(Effect::EditKeymap);
             }
         });
+        if self.keymap_dir.is_some() {
+            ui.separator();
+            ui.label(text::LAYOUTS_HINT);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_layout)
+                        .hint_text(text::LAYOUT_NAME_HINT),
+                )
+                .accessible_name(text::LAYOUT_NAME);
+                if ui.button(text::NEW_LAYOUT).clicked() {
+                    effects.push(Effect::NewLayout(self.new_layout.trim().to_owned()));
+                    self.new_layout.clear();
+                }
+            });
+        }
     }
 
     /// The key map file the panel names.
@@ -977,6 +997,8 @@ impl Gui {
             self.set_keymap_path(path);
         }
         self.keymap_in_use = path.map(Path::to_path_buf);
+        // A map just made (a new layout) shows up in the list at once.
+        self.list_keymaps();
     }
 
     fn capture_panel(&mut self, ui: &mut Ui) {
@@ -1040,13 +1062,14 @@ impl Gui {
     }
 }
 
-/// How a key map is named in the keys panel: its file name without `.toml` (the app's package
-/// name for a map per app).
+/// How a key map is named in the keys panel: the app's package name for a map per app, with
+/// the layout's name after it for a layout.
 fn keymap_name(path: &Path) -> String {
-    path.file_stem().map_or_else(
-        || path.display().to_string(),
-        |stem| stem.to_string_lossy().into_owned(),
-    )
+    match crate::profiles::layout_of(path) {
+        Some((package, Some(layout))) => text::layout_row(package, layout),
+        Some((package, None)) => package.to_owned(),
+        None => path.display().to_string(),
+    }
 }
 
 /// The guest command that types `clipboard` into the focused text field. `input text` types only
