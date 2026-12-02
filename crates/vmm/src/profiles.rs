@@ -24,6 +24,8 @@ const FOREGROUND_COMMAND: &str = "sh -c 'dumpsys activity activities 2>/dev/null
 const FOREGROUND_FIELD: &str = "ResumedActivity: ActivityRecord{";
 const TYPING_FIELD: &str = "mInputShown=";
 const DEFAULT_MAP: &str = "default";
+/// The folder, inside the maps folder, that keeps each preset as it was last copied.
+const PRESET_RECORDS: &str = ".presets";
 pub const MAP_EXTENSION: &str = "toml";
 
 /// The package name of the app in front, from what `FOREGROUND_COMMAND` printed.
@@ -60,23 +62,33 @@ pub fn map_for(dir: &Path, package: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Copies the maps in `presets` that `dir` has no map of its own for, so that a game with a
-/// preset works at once and the copy is the user's to change. Returns how many were copied.
-/// shortcut: a preset updated in a later release does not replace an earlier copy; compare
-/// contents (or keep a record of copies) if presets start changing.
+/// Copies the maps in `presets` into `dir`, so that a game with a preset works at once and the
+/// copy is the user's to change. A copy the user never changed is replaced when a release brings
+/// a newer preset; one they changed is theirs and left alone. What was copied is kept in
+/// `PRESET_RECORDS` to tell the two apart. Returns how many maps were added or updated.
 pub fn seed(dir: &Path, presets: &Path) -> std::io::Result<usize> {
-    std::fs::create_dir_all(dir)?;
+    let records = dir.join(PRESET_RECORDS);
+    std::fs::create_dir_all(&records)?;
     let mut copied = 0;
     for entry in std::fs::read_dir(presets)? {
         let from = entry?.path();
         let Some(name) = from.file_name() else {
             continue;
         };
-        let to = dir.join(name);
-        if from.extension().is_some_and(|ext| ext == MAP_EXTENSION) && !to.exists() {
-            std::fs::copy(&from, &to)?;
-            copied += 1;
+        if from.extension().is_none_or(|ext| ext != MAP_EXTENSION) {
+            continue;
         }
+        let preset = std::fs::read(&from)?;
+        let (to, record) = (dir.join(name), records.join(name));
+        let copy = std::fs::read(&to).ok();
+        let unchanged = copy.is_some() && copy == std::fs::read(&record).ok();
+        if copy.is_none() || (unchanged && copy.as_ref() != Some(&preset)) {
+            std::fs::write(&to, &preset)?;
+            copied += 1;
+        } else if copy.as_ref() != Some(&preset) {
+            continue;
+        }
+        std::fs::write(&record, &preset)?;
     }
     Ok(copied)
 }
@@ -182,6 +194,25 @@ mod tests {
         );
         assert!(!dir.join("notes.txt").exists());
         assert_eq!(seed(&dir, &presets).unwrap(), 0);
+        // A newer preset replaces the untouched copy, never the one the user changed.
+        std::fs::write(presets.join("com.a.toml"), "preset 2").unwrap();
+        std::fs::write(presets.join("com.b.toml"), "preset 2").unwrap();
+        assert_eq!(seed(&dir, &presets).unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("com.a.toml")).unwrap(),
+            "preset 2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("com.b.toml")).unwrap(),
+            "mine"
+        );
+        std::fs::write(dir.join("com.a.toml"), "edited").unwrap();
+        std::fs::write(presets.join("com.a.toml"), "preset 3").unwrap();
+        assert_eq!(seed(&dir, &presets).unwrap(), 0);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("com.a.toml")).unwrap(),
+            "edited"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

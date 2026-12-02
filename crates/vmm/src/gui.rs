@@ -1309,9 +1309,13 @@ mod tests {
         harness.get_by_label("com.game").click();
         harness.run();
         let wanted = dir.join("com.game.toml");
-        assert!(harness.state().1.iter().any(
-            |effect| matches!(effect, Effect::LoadKeymap(Some(path)) if *path == wanted)
-        ));
+        assert!(
+            harness
+                .state()
+                .1
+                .iter()
+                .any(|effect| matches!(effect, Effect::LoadKeymap(Some(path)) if *path == wanted))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

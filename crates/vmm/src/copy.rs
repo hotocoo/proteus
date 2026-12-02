@@ -816,7 +816,8 @@ pub mod gui {
         format!("Key map {} in use.", path.display())
     }
 
-    pub const KEYMAP_NEEDS_PATH: &str = "Give the key map a file first, such as ~/game.toml.";
+    pub const KEYMAP_NEEDS_PATH: &str =
+        "Open the game first (its own map is made), or choose a map file in the Key map panel.";
     pub const KEYMAP_EDIT_HINT: &str =
         "Add a tap or a stick, click where it goes on the screen, then press its key.";
     pub const CLICK_PLACE: &str = "Click on the screen where it goes.";
