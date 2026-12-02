@@ -47,6 +47,8 @@ pub enum Notice {
     Stopped,
     /// This app is now in front.
     Foreground(String),
+    /// Android's keyboard came up for a text field (`true`) or went away.
+    Typing(bool),
     /// Android turned its screen; the window turns the picture back upright.
     Rotated(u8),
     /// A line for the status bar, from work that finished.
@@ -341,6 +343,8 @@ struct App {
     touching: bool,
     /// Keys and mouse movements that stand for touches, if the user gave a key map.
     mapper: Option<Mapper>,
+    /// Android's keyboard is up: the key map stands aside so keys type.
+    typing: bool,
     /// Key maps named after apps, if the map follows the app in front.
     profiles: Option<PathBuf>,
     /// The key map being edited on the picture, if one is.
@@ -885,6 +889,16 @@ impl App {
             self.apply(&touches);
         }
         self.mapper = mapper;
+        self.set_typing(self.typing);
+    }
+
+    /// Android's keyboard came up or went away: the key map stands aside while it is up.
+    fn set_typing(&mut self, typing: bool) {
+        self.typing = typing;
+        if let Some(map) = self.mapper.as_mut() {
+            let touches = map.set_typing(typing);
+            self.apply(&touches);
+        }
         self.sync_pointer();
     }
 
@@ -1289,8 +1303,9 @@ impl App {
             }
             return;
         }
+        // A key the guest has down gets its release, even if the map took over meanwhile.
         if let Some(code) = linux_key(key)
-            && !self.mapped(code, down)
+            && ((!down && self.held.contains(&code)) || !self.mapped(code, down))
         {
             if down {
                 self.held.insert(code);
@@ -1374,6 +1389,7 @@ impl ApplicationHandler<Notice> for App {
             }
             Notice::Stopped => event_loop.exit(),
             Notice::Foreground(package) => self.follow(&package),
+            Notice::Typing(typing) => self.set_typing(typing),
             Notice::Rotated(turns) => self.rotated(turns),
             notice @ (Notice::Status(_) | Notice::Packages(_)) => self.gui.notice(notice),
             Notice::Request(request) => self.request(event_loop, request),
@@ -1660,6 +1676,7 @@ impl WindowLoop {
             pointer: PhysicalPosition::default(),
             touching: false,
             mapper,
+            typing: false,
             profiles,
             editor: None,
             grabbed: false,

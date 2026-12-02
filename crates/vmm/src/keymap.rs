@@ -322,6 +322,8 @@ pub struct Mapper {
     display: (u32, u32),
     toggle: Option<u16>,
     enabled: bool,
+    /// Android's keyboard is up for a text field: keys type, the mouse is a plain pointer.
+    typing: bool,
     taps: Vec<Tap>,
     /// The finger each tap has down, if it has one.
     tapping: Vec<Option<u32>>,
@@ -495,6 +497,7 @@ impl Mapper {
             display,
             toggle,
             enabled: true,
+            typing: false,
             tapping: vec![None; taps.len()],
             spare,
             taps,
@@ -509,7 +512,7 @@ impl Mapper {
     /// The mouse wheel turned. Each whole turn away from the user is a pinch that zooms in, each
     /// turn towards the user one that zooms out. Without a `[zoom]` the wheel does nothing.
     pub fn scroll(&mut self, scroll: Scroll) -> Vec<Touch> {
-        let Some(zoom) = self.zoom.as_mut().filter(|_| self.enabled) else {
+        let Some(zoom) = self.zoom.as_mut().filter(|_| self.enabled && !self.typing) else {
             return Vec::new();
         };
         let turns = match scroll {
@@ -533,7 +536,15 @@ impl Mapper {
     /// Whether the mouse belongs to the map right now (it is dragging the view). The window should
     /// then keep the pointer and report its movement instead of its position.
     pub fn wants_pointer(&self) -> bool {
-        self.enabled && self.look.as_ref().is_some_and(|look| look.on)
+        self.enabled && !self.typing && self.look.as_ref().is_some_and(|look| look.on)
+    }
+
+    /// Android's keyboard came up for a text field (`true`) or went away. While it is up the map
+    /// stands aside so every key types; coming up, it lifts every finger the map has down.
+    pub fn set_typing(&mut self, typing: bool) -> Vec<Touch> {
+        let started = typing && !self.typing;
+        self.typing = typing;
+        if started { self.release() } else { Vec::new() }
     }
 
     /// Lifts every finger the map has down.
@@ -593,7 +604,7 @@ impl Mapper {
                 self.release()
             });
         }
-        if !self.enabled {
+        if !self.enabled || self.typing {
             return None;
         }
         // While the pointer is free, mouse buttons click the screen; a button already holding a
@@ -703,7 +714,11 @@ impl Mapper {
 
     /// The mouse moved by this much while it belongs to the map.
     pub fn pointer(&mut self, dx: f64, dy: f64) -> Vec<Touch> {
-        let Some(look) = self.look.as_mut().filter(|look| look.on && self.enabled) else {
+        let Some(look) = self
+            .look
+            .as_mut()
+            .filter(|look| look.on && self.enabled && !self.typing)
+        else {
             return Vec::new();
         };
         let center = (f64::from(look.center.0), f64::from(look.center.1));
@@ -1244,6 +1259,22 @@ mod tests {
         assert_eq!(map.key(code("Space"), true), None);
         assert_eq!(map.key(code("KeyW"), false), None);
         assert_eq!(map.key(toggle, true), Some(vec![]));
+        assert_eq!(
+            map.key(code("Space"), true),
+            Some(vec![place(1, 1100, 600)])
+        );
+    }
+
+    #[test]
+    fn while_android_types_keys_pass_through_and_fingers_are_lifted() {
+        let mut map = mapper();
+        map.key(code("Space"), true);
+        assert_eq!(map.set_typing(true), vec![Touch::Lift { finger: 1 }]);
+        assert!(!map.wants_pointer());
+        assert_eq!(map.key(code("KeyW"), true), None);
+        assert_eq!(map.key(code("Space"), true), None);
+        assert_eq!(map.set_typing(true), vec![]);
+        assert_eq!(map.set_typing(false), vec![]);
         assert_eq!(
             map.key(code("Space"), true),
             Some(vec![place(1, 1100, 600)])
