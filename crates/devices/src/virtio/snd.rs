@@ -52,6 +52,9 @@ const CHMAP_POSITIONS_AT: usize = 6;
 const REQUEST_MAX: usize = 24;
 /// A playback buffer ends with a status the device fills in: a result (u32) and a latency (u32).
 const XFER_STATUS_LEN: usize = 8;
+/// How far `Silence` may fall behind the sound it was given and still catch up, rather than count
+/// it as a pause in the sound and start its clock again: a few periods' worth.
+const SILENCE_PAUSE: Duration = Duration::from_millis(100);
 /// The most sound taken from one playback buffer: more than a second of it.
 const PERIOD_MAX: usize = 256 << 10;
 
@@ -92,10 +95,16 @@ pub fn playing_time(frames: &[u8]) -> Duration {
 impl AudioSink for Silence {
     fn play(&mut self, frames: &[u8]) {
         let lasts = playing_time(frames);
-        // After a pause the clock starts again from now, not from where it stopped.
+        // After a pause the clock starts again from now, not from where it stopped. Running a
+        // little behind is not a pause: each sleep overshoots by a few milliseconds, and starting
+        // from now every time added that to every period (21.3 ms periods took 24.6 ms, sound ran
+        // 15% slow and Android dropped what did not fit). That is made up from the next sleep.
         let now = Instant::now();
-        self.played_until = self.played_until.max(now) + lasts;
-        thread::sleep(self.played_until - now);
+        if now > self.played_until + SILENCE_PAUSE {
+            self.played_until = now;
+        }
+        self.played_until += lasts;
+        thread::sleep(self.played_until.saturating_duration_since(now));
     }
 }
 
@@ -146,8 +155,20 @@ fn chmap_info() -> Vec<u8> {
 /// The playback stream, as the driver has set it up.
 #[derive(Default)]
 struct Stream {
-    /// Between "start" and "stop": sound that arrives is played. Otherwise it is handed back unplayed.
+    /// Between "start" and "stop": sound that arrives is played.
     running: bool,
+    /// Between "prepare" and "release". Sound that arrives while prepared but not running is
+    /// kept until "start": the driver fills its buffer before starting, and handing that back
+    /// unplayed left nothing in flight once the stream started, so no period ever came back and
+    /// every write timed out (Android's sound service, "Error writing into ALSA: -1", ten times a
+    /// second, nothing heard). Released, it is handed back unplayed, as the driver waits for.
+    prepared: bool,
+}
+
+impl Stream {
+    fn holds_sound(&self) -> bool {
+        self.prepared && !self.running
+    }
 }
 
 impl Stream {
@@ -176,13 +197,21 @@ impl Stream {
                 let supported = wanted == Some(&[CHANNELS, FORMAT_S16, RATE_48000]);
                 (if supported { S_OK } else { S_NOT_SUPP }, Vec::new())
             }
-            R_PCM_PREPARE => (S_OK, Vec::new()),
+            R_PCM_PREPARE => {
+                self.prepared = true;
+                (S_OK, Vec::new())
+            }
             R_PCM_START => {
                 self.running = true;
                 (S_OK, Vec::new())
             }
-            R_PCM_STOP | R_PCM_RELEASE => {
+            R_PCM_STOP => {
                 self.running = false;
+                (S_OK, Vec::new())
+            }
+            R_PCM_RELEASE => {
+                self.running = false;
+                self.prepared = false;
                 (S_OK, Vec::new())
             }
             _ => (S_NOT_SUPP, Vec::new()),
@@ -224,14 +253,17 @@ fn drain_control(
     Ok(used_any)
 }
 
-/// Takes one playback buffer, plays it if the stream is running, and hands it back.
-/// Returns whether there was one.
+/// Takes one playback buffer, plays it if the stream is running, and hands it back. Leaves it
+/// queued while the stream holds sound (prepared, not yet started). Returns whether one was taken.
 fn play_one(
     queue: &mut Queue,
     mem: &GuestMemoryMmap,
     stream: &Stream,
     sink: &mut dyn AudioSink,
 ) -> Result<bool, virtio_queue::Error> {
+    if stream.holds_sound() {
+        return Ok(false);
+    }
     let Some(chain) = queue.pop_descriptor_chain(mem) else {
         return Ok(false);
     };
@@ -490,11 +522,17 @@ mod tests {
         assert_eq!(status(&stream.control(&ok[..10])), S_NOT_SUPP);
 
         assert!(!stream.running);
+        assert!(!stream.holds_sound());
         assert_eq!(status(&stream.control(&words(&[R_PCM_PREPARE, 0]))), S_OK);
+        assert!(stream.holds_sound());
         assert_eq!(status(&stream.control(&words(&[R_PCM_START, 0]))), S_OK);
         assert!(stream.running);
+        assert!(!stream.holds_sound());
         assert_eq!(status(&stream.control(&words(&[R_PCM_STOP, 0]))), S_OK);
         assert!(!stream.running);
+        assert!(stream.holds_sound());
+        assert_eq!(status(&stream.control(&words(&[R_PCM_RELEASE, 0]))), S_OK);
+        assert!(!stream.holds_sound());
         assert_eq!(
             status(&stream.control(&words(&[R_PCM_START, 1]))),
             S_BAD_MSG
@@ -504,7 +542,8 @@ mod tests {
     }
 
     #[test]
-    fn sound_is_played_only_while_the_stream_runs_and_every_buffer_comes_back() {
+    fn sound_is_played_only_while_the_stream_runs_kept_until_it_starts_and_every_buffer_comes_back()
+    {
         let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
         let mock = MockSplitQueue::create(&mem, GuestAddress(0), QUEUE_LEN);
         let write = VRING_DESC_F_WRITE as u16;
@@ -531,22 +570,29 @@ mod tests {
         };
         mock.add_desc_chains(&chain(0), 0).unwrap();
         mock.add_desc_chains(&chain(2), 2).unwrap();
+        mock.add_desc_chains(&chain(4), 4).unwrap();
         let mut queue: Queue = mock.create_queue().unwrap();
         let heard = Heard::default();
         let mut sink = heard.clone();
+        let used = || -> u16 { mem.read_obj(mock.used_addr().unchecked_add(2)).unwrap() };
 
-        // Stopped: the buffer comes back at once, unplayed.
+        // Released: the buffer comes back at once, unplayed.
         let mut stream = Stream::default();
         assert!(play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
         assert!(heard.0.lock().unwrap().is_empty());
 
+        // Prepared, not started: the driver's prefill is kept, not handed back.
+        stream.prepared = true;
+        assert!(!play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
+        assert_eq!(used(), 1);
+
+        // Started: the kept buffer plays.
         stream.running = true;
         assert!(play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
         assert_eq!(*heard.0.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
         assert!(!play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
-
-        let used: u16 = mem.read_obj(mock.used_addr().unchecked_add(2)).unwrap();
-        assert_eq!(used, 2);
+        assert_eq!(used(), 3);
         let answered: u32 = mem.read_obj(GuestAddress(RESPONSE_AT)).unwrap();
         assert_eq!(answered, S_OK);
     }
@@ -585,6 +631,24 @@ mod tests {
         let took = before.elapsed();
         assert!(took >= Duration::from_millis(95), "{took:?}");
         assert!(took < Duration::from_millis(400), "{took:?}");
+    }
+
+    #[test]
+    fn silence_keeps_time_over_many_short_periods() {
+        // 50 periods of 1024 frames: 1.07 s of sound. Oversleeping must not add up.
+        let mut silence = Silence::default();
+        let period = vec![0u8; 1024 * BYTES_PER_FRAME];
+        let before = Instant::now();
+        for _ in 0..50 {
+            silence.play(&period);
+        }
+        let took = before.elapsed();
+        let sound = playing_time(&period) * 50;
+        assert!(took >= sound, "{took:?}");
+        assert!(
+            took < sound + Duration::from_millis(30),
+            "{took:?} for {sound:?}"
+        );
     }
 
     #[test]
