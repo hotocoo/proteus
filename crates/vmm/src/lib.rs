@@ -190,25 +190,26 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
         let turning = watch_orientation(&session, &done, move |turns| {
             rotated(Notice::Rotated(turns));
         })?;
-        let watching = match &config.keymap_dir {
-            Some(dir) => {
-                if let Some((_, presets)) = config::bundled(config::BUNDLED_KEYMAPS_DIR) {
-                    match profiles::seed(dir, &presets) {
-                        Ok(0) => {}
-                        Ok(copied) => eprintln!("{}", copy::keymap_presets_added(copied, dir)),
-                        Err(why) => eprintln!("{}", copy::keymap_presets_failed(&why)),
-                    }
-                }
-                let notify = notify.clone();
-                let watch = profiles::watch(
-                    std::sync::Arc::clone(&session.controller.adb_port),
-                    std::sync::Arc::clone(&done),
-                    move |package| notify(Notice::Foreground(package)),
-                );
-                Some(watch.map_err(VmmError::Thread)?)
+        if let Some(dir) = &config.keymap_dir
+            && let Some((_, presets)) = config::bundled(config::BUNDLED_KEYMAPS_DIR)
+        {
+            match profiles::seed(dir, &presets) {
+                Ok(0) => {}
+                Ok(copied) => eprintln!("{}", copy::keymap_presets_added(copied, dir)),
+                Err(why) => eprintln!("{}", copy::keymap_presets_failed(&why)),
             }
-            None => None,
-        };
+        }
+        // Always watched: a key map loaded from the Keys panel must also stand aside for typing.
+        let (foreground, typed) = (notify.clone(), notify.clone());
+        let watching = Some(
+            profiles::watch(
+                std::sync::Arc::clone(&session.controller.adb_port),
+                std::sync::Arc::clone(&done),
+                move |package| foreground(Notice::Foreground(package)),
+                move |typing| typed(Notice::Typing(typing)),
+            )
+            .map_err(VmmError::Thread)?,
+        );
         let controller = std::sync::Arc::clone(&session.controller);
         let shown = window.run(
             controller,

@@ -1,7 +1,8 @@
 //! Key maps that follow the app in front: a folder of maps named after apps' package names
 //! (`com.example.game.toml`), with `default.toml` for every other app.
 //!
-//! Which app is in front is asked of the guest through `adb` every `FOREGROUND_POLL`.
+//! Which app is in front, and whether Android's keyboard is up, is asked of the guest through
+//! `adb` every `FOREGROUND_POLL`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,9 +17,12 @@ use crate::copy;
 /// `ResumedActivity: ActivityRecord{201862590 u0 com.android.launcher3/.Launcher t7}` (older
 /// releases call it `mResumedActivity`). `grep` reads the whole dump: stopping at the first match
 /// (`-m1`) broke the pipe, and system_server logged a ten-line stack trace for it every poll.
-const FOREGROUND_COMMAND: &str =
-    "sh -c 'dumpsys activity activities 2>/dev/null | grep \"ResumedActivity: \"'";
+/// Then whether the input method shows its keyboard for a text field (`mInputShown=true`), which
+/// it does even when only a hardware keyboard types into it.
+const FOREGROUND_COMMAND: &str = "sh -c 'dumpsys activity activities 2>/dev/null | \
+     grep \"ResumedActivity: \"; dumpsys input_method 2>/dev/null | grep \"mInputShown=\"'";
 const FOREGROUND_FIELD: &str = "ResumedActivity: ActivityRecord{";
+const TYPING_FIELD: &str = "mInputShown=";
 const DEFAULT_MAP: &str = "default";
 const MAP_EXTENSION: &str = "toml";
 
@@ -35,6 +39,17 @@ pub fn foreground_package(printed: &str) -> Option<&str> {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
         && !package.starts_with('.');
     valid.then_some(package)
+}
+
+/// Whether Android's keyboard is up, from what `FOREGROUND_COMMAND` printed; `None` if it did not
+/// say, so a missed answer never switches a key map off.
+pub fn typing(printed: &str) -> Option<bool> {
+    let (_, rest) = printed.split_once(TYPING_FIELD)?;
+    match rest.split_whitespace().next()? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// The map file for `package` in `dir`: its own, else the default, else none.
@@ -67,26 +82,37 @@ pub fn seed(dir: &Path, presets: &Path) -> std::io::Result<usize> {
 }
 
 /// Asks the guest which app is in front every `FOREGROUND_POLL`, and calls `changed` with its
-/// package name whenever that changes, until `done` is set.
+/// package name whenever that changes, and `typed` whenever Android's keyboard comes up or goes
+/// away, until `done` is set.
 pub fn watch(
     adb_port: Arc<AtomicU16>,
     done: Arc<AtomicBool>,
     changed: impl Fn(String) + Send + 'static,
+    typed: impl Fn(bool) + Send + 'static,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(copy::FOREGROUND_THREAD.into())
         .spawn(move || {
             let mut last = String::new();
+            let mut was_typing = false;
             while !done.load(Ordering::SeqCst) {
                 let port = adb_port.load(Ordering::SeqCst);
                 // Until Android is up there is no answer; that is not worth reporting.
                 if let Ok(printed) =
                     adb::output_within(port, FOREGROUND_COMMAND, FOREGROUND_TIMEOUT)
-                    && let Some(package) = foreground_package(&printed)
-                    && package != last
                 {
-                    last = package.to_owned();
-                    changed(last.clone());
+                    if let Some(package) = foreground_package(&printed)
+                        && package != last
+                    {
+                        last = package.to_owned();
+                        changed(last.clone());
+                    }
+                    if let Some(now) = typing(&printed)
+                        && now != was_typing
+                    {
+                        was_typing = now;
+                        typed(now);
+                    }
                 }
                 std::thread::sleep(FOREGROUND_POLL);
             }
@@ -110,6 +136,16 @@ mod tests {
         assert_eq!(foreground_package(sneaky), None);
         let hidden = "ResumedActivity: ActivityRecord{1 u0 .x/.A t1}";
         assert_eq!(foreground_package(hidden), None);
+    }
+
+    #[test]
+    fn the_keyboard_being_up_is_read_and_anything_else_says_nothing() {
+        let printed = "  ResumedActivity: ActivityRecord{1 u0 com.game/.Main t3}\n      \
+                       mInputShown=true\n";
+        assert_eq!(typing(printed), Some(true));
+        assert_eq!(typing("      mInputShown=false\n"), Some(false));
+        assert_eq!(typing("mInputShown="), None);
+        assert_eq!(typing(""), None);
     }
 
     #[test]
