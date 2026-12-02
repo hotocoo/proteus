@@ -72,6 +72,12 @@ const LAUNCH_SUFFIX: &str = "-c android.intent.category.LAUNCHER 1";
 const FORCE_STOP: &str = "am force-stop";
 /// Types its argument into the text field Android has open.
 const PASTE_PREFIX: &str = "input text";
+/// Shows Android's on-screen keyboard beside a hardware one, or stops showing it, and prints
+/// which (`1` shown).
+const ON_SCREEN_KEYBOARD_TOGGLE: &str = "k=show_ime_with_hard_keyboard; \
+     if [ \"$(settings get secure $k)\" = 1 ]; then n=0; else n=1; fi; \
+     settings put secure $k $n && echo $n";
+const ON_SCREEN_KEYBOARD_SHOWN: &str = "1";
 const CLEAR_DATA: &str = "pm clear";
 const UNINSTALL: &str = "pm uninstall";
 /// Android's game mode: the app draws at a share of the screen's size and Android scales it up,
@@ -144,6 +150,22 @@ pub fn packages(printed: &str) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// The key maps in `dir`, sorted.
+fn keymap_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == crate::profiles::MAP_EXTENSION)
+        })
+        .collect();
+    paths.sort();
+    paths
 }
 
 /// The macro files in `dir`, by name.
@@ -242,6 +264,12 @@ pub struct Gui {
     sensors: [f64; 3],
     macros: Macros,
     keymap_path: String,
+    /// The folder of key maps per app, if this window follows the app in front.
+    keymap_dir: Option<PathBuf>,
+    /// The maps in `keymap_dir`, as last listed.
+    keymap_files: Vec<PathBuf>,
+    /// The key map in use now, if any.
+    keymap_in_use: Option<PathBuf>,
     capture: Capture,
     form: Option<Form>,
     save_as: String,
@@ -300,6 +328,9 @@ impl Gui {
             keymap_path: keymap
                 .map(|path| path.display().to_string())
                 .unwrap_or_default(),
+            keymap_dir: None,
+            keymap_files: Vec::new(),
+            keymap_in_use: keymap.map(Path::to_path_buf),
             capture: Capture {
                 seconds: config::CAPTURE_DEFAULT_SECONDS,
             },
@@ -438,6 +469,18 @@ impl Gui {
             if button(ui, text::PASTE, text::PASTE_HINT) {
                 effects.push(Effect::Paste);
             }
+            if button(ui, text::ON_SCREEN_KEYBOARD, text::ON_SCREEN_KEYBOARD_HINT) {
+                self.shell(ON_SCREEN_KEYBOARD_TOGGLE.to_owned(), |printed| {
+                    Notice::Status(
+                        if printed.trim() == ON_SCREEN_KEYBOARD_SHOWN {
+                            text::ON_SCREEN_KEYBOARD_ON
+                        } else {
+                            text::ON_SCREEN_KEYBOARD_OFF
+                        }
+                        .to_owned(),
+                    )
+                });
+            }
             ui.separator();
             for (panel, label) in PANELS {
                 let open = self.open == Some(panel);
@@ -446,8 +489,12 @@ impl Gui {
                     .clicked();
                 if clicked {
                     self.open = (!open).then_some(panel);
-                    if self.open == Some(Panel::Settings) {
-                        self.load_settings();
+                    // What a panel offers to pick from is looked up as it opens.
+                    match self.open {
+                        Some(Panel::Settings) => self.load_settings(),
+                        Some(Panel::Apps) => self.list_apps(),
+                        Some(Panel::Keys) => self.list_keymaps(),
+                        _ => {}
                     }
                 }
             }
@@ -515,14 +562,13 @@ impl Gui {
     fn apps_panel(&mut self, ui: &mut Ui) {
         ui.heading(text::APPS);
         ui.label(text::INSTALL_HINT);
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.apps.install_path)
-                    .hint_text(text::INSTALL_PATH_HINT)
-                    .desired_width(f32::INFINITY),
-            )
-            .accessible_name(text::INSTALL_PATH_NAME);
-        });
+        crate::style::path(
+            ui,
+            text::INSTALL_PATH_NAME,
+            &mut self.apps.install_path,
+            crate::style::Pick::File,
+            text::INSTALL_PATH_HINT,
+        );
         if ui.button(text::INSTALL).clicked() {
             let path = PathBuf::from(self.apps.install_path.trim());
             self.spawn(Command::Install(path), text::INSTALLED.to_owned());
@@ -530,9 +576,7 @@ impl Gui {
         ui.separator();
         ui.horizontal(|ui| {
             if ui.button(text::LIST_APPS).clicked() {
-                self.shell(LIST_PACKAGES.to_owned(), |printed| {
-                    Notice::Packages(packages(&printed))
-                });
+                self.list_apps();
             }
             if ui
                 .button(text::CLOSE_BACKGROUND)
@@ -609,6 +653,20 @@ impl Gui {
                 }
             });
         }
+    }
+
+    fn list_apps(&mut self) {
+        self.shell(LIST_PACKAGES.to_owned(), |printed| {
+            Notice::Packages(packages(&printed))
+        });
+    }
+
+    fn list_keymaps(&mut self) {
+        self.keymap_files = self
+            .keymap_dir
+            .as_deref()
+            .map(keymap_files)
+            .unwrap_or_default();
     }
 
     fn location_panel(&mut self, ui: &mut Ui) {
@@ -697,12 +755,13 @@ impl Gui {
         }
         ui.separator();
         ui.label(text::ROUTE);
-        ui.add(
-            egui::TextEdit::singleline(&mut location.gpx)
-                .hint_text(text::GPX_HINT)
-                .desired_width(f32::INFINITY),
-        )
-        .accessible_name(text::ROUTE);
+        crate::style::path(
+            ui,
+            text::ROUTE,
+            &mut location.gpx,
+            crate::style::Pick::File,
+            text::GPX_HINT,
+        );
         ui.add(egui::Slider::new(&mut location.route_kmh, config::KMH_RANGE).text(text::KMH));
         if ui.button(text::FOLLOW_ROUTE).clicked() {
             command = Some(Ok(Command::Route {
@@ -856,12 +915,32 @@ impl Gui {
     fn keys_panel(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
         ui.heading(text::KEYS);
         ui.label(text::KEYS_HINT);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.keymap_path)
-                .hint_text(text::KEYMAP_PATH_HINT)
-                .desired_width(f32::INFINITY),
-        )
-        .accessible_name(text::KEYMAP_FILE);
+        ui.label(match &self.keymap_in_use {
+            Some(path) => text::keymap_shown_in_use(&keymap_name(path)),
+            None => text::NO_KEYMAP_IN_USE.to_owned(),
+        });
+        if !self.keymap_files.is_empty() {
+            ui.separator();
+            ui.label(text::KEYMAPS_SAVED);
+            for path in self.keymap_files.clone() {
+                let in_use = self.keymap_in_use.as_ref() == Some(&path);
+                let row = ui
+                    .selectable_label(in_use, keymap_name(&path))
+                    .on_hover_text(text::KEYMAP_PICK_HINT);
+                if row.clicked() {
+                    self.keymap_path = path.display().to_string();
+                    effects.push(Effect::LoadKeymap(Some(path)));
+                }
+            }
+        }
+        ui.separator();
+        crate::style::path(
+            ui,
+            text::KEYMAP_FILE,
+            &mut self.keymap_path,
+            crate::style::Pick::File,
+            text::KEYMAP_PATH_HINT,
+        );
         ui.horizontal_wrapped(|ui| {
             if ui.button(text::USE_KEYMAP).clicked() {
                 let path = self.keymap_path.trim();
@@ -885,6 +964,19 @@ impl Gui {
 
     pub fn set_keymap_path(&mut self, path: &Path) {
         self.keymap_path = path.display().to_string();
+    }
+
+    /// The folder of key maps per app, listed in the keys panel.
+    pub fn set_keymap_dir(&mut self, dir: Option<PathBuf>) {
+        self.keymap_dir = dir;
+    }
+
+    /// The key map now in use, or none; one in use is also the one the panel edits.
+    pub fn set_keymap_in_use(&mut self, path: Option<&Path>) {
+        if let Some(path) = path {
+            self.set_keymap_path(path);
+        }
+        self.keymap_in_use = path.map(Path::to_path_buf);
     }
 
     fn capture_panel(&mut self, ui: &mut Ui) {
@@ -946,6 +1038,15 @@ impl Gui {
             Err(why) => self.status = why,
         }
     }
+}
+
+/// How a key map is named in the keys panel: its file name without `.toml` (the app's package
+/// name for a map per app).
+fn keymap_name(path: &Path) -> String {
+    path.file_stem().map_or_else(
+        || path.display().to_string(),
+        |stem| stem.to_string_lossy().into_owned(),
+    )
 }
 
 /// The guest command that types `clipboard` into the focused text field. `input text` types only
@@ -1182,6 +1283,36 @@ mod tests {
         harness.run();
         harness.get_by_label(text::INSTALL).click();
         harness.run();
+    }
+
+    #[test]
+    fn the_keys_panel_lists_the_maps_per_app_and_a_click_uses_one() {
+        let dir = std::env::temp_dir().join(format!("proteus-keys-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("com.game.toml"), "").unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
+        let mut gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
+        gui.set_keymap_dir(Some(dir.clone()));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 1000.0))
+            .build_ui_state(
+                |ui, (gui, effects): &mut (Gui, Vec<Effect>)| {
+                    gui.toolbar(ui, effects);
+                    gui.panel(ui, effects);
+                },
+                (gui, Vec::new()),
+            );
+        harness.get_by_label(text::KEYS).click();
+        harness.run();
+        assert!(harness.query_by_label("notes").is_none());
+        harness.get_by_label("com.game").click();
+        harness.run();
+        let wanted = dir.join("com.game.toml");
+        assert!(harness.state().1.iter().any(
+            |effect| matches!(effect, Effect::LoadKeymap(Some(path)) if *path == wanted)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
