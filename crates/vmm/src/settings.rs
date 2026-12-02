@@ -100,7 +100,8 @@ const WITH_VALUE: [&str; 15] = [
 
 /// Options that take a value, of those the panel does not show. Their value is kept with them, so
 /// that it is not mistaken for an option.
-const OTHER_WITH_VALUE: [&str; 10] = [
+const OTHER_WITH_VALUE: [&str; 11] = [
+    "--phone",
     "--initrd",
     "--cmdline",
     "--disk",

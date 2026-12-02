@@ -81,6 +81,32 @@ pub fn screen_shape(name: &str) -> Option<Option<f32>> {
 pub const RENDER_SCALES: [f32; 4] = [1.0, 0.85, 0.7, 0.5];
 /// Size the guest's data partition is created with.
 pub const DEFAULT_USERDATA_GIB: u64 = 8;
+
+/// Phones `--phone` makes Android report itself as: name, then the properties set at boot. Games
+/// choose their settings from the phone they find, and offer their fastest frame rates only on
+/// phones they know. Honor of Kings looks up "<maker> <model>", then the chip, then the GPU, and
+/// falls back to the amount of RAM: the image's own phone got its 8 GB tier and stopped at 90 fps.
+/// The Galaxy S26 Ultra is in its top tier, 120 fps with the best graphics. Only what apps read to tell the phone apart changes: model, maker and chip.
+/// The hardware Android's own services look up (`ro.hardware`, `ro.board.platform`) stays the
+/// image's, and so does the brand: the build fingerprint is made from it, and a new fingerprint
+/// counts as a system update (every app re-optimised, Google re-registering the device).
+pub const PHONES: &[(&str, &[(&str, &str)])] = &[(
+    "galaxy-s26-ultra",
+    &[
+        ("ro.product.model", "SM-S948B"),
+        ("ro.product.manufacturer", "samsung"),
+        ("ro.soc.manufacturer", "Qualcomm"),
+        ("ro.soc.model", "SM8850"),
+    ],
+)];
+
+/// The properties of the `PHONES` entry called `name`.
+pub fn phone(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    PHONES
+        .iter()
+        .find(|(phone, _)| *phone == name)
+        .map(|(_, props)| *props)
+}
 /// Android shows a phone's storage as the data and system partitions together, rounded up to a
 /// power of two in decimal gigabytes, and counts the rounding as used. The data partition is made
 /// this much under the size asked for, so the system partition fits and Android shows that size.
@@ -633,6 +659,9 @@ pub struct AndroidOptions {
     /// Give this instance its own writable copy of the system partitions (`super`), so Android
     /// can be changed there (Google apps, say). Off: the image's own copy, read-only.
     pub writable_system: bool,
+    /// Properties that make Android report itself as another phone (`PHONES`), or `None` for the
+    /// image's own.
+    pub phone: Option<&'static [(&'static str, &'static str)]>,
 }
 
 /// The guest's network. Everything here has a default; the command line only overrides.
@@ -891,6 +920,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
     let mut data_dir: Option<PathBuf> = None;
     let mut userdata_gib = DEFAULT_USERDATA_GIB;
     let mut writable_system = false;
+    let mut phone = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
@@ -924,6 +954,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             Long("android") => android_images = Some(parser.value()?.into()),
             Long("data-dir") => data_dir = Some(parser.value()?.into()),
             Long("writable-system") => writable_system = true,
+            Long("phone") => {
+                let name = parser.value()?.string()?;
+                phone = Some(
+                    self::phone(&name).ok_or_else(|| ConfigError(copy::unknown_phone(&name)))?,
+                );
+            }
             Long("userdata-gib") => userdata_gib = positive(&mut parser, "userdata-gib")?,
             Long("no-net") => no_net = true,
             Long("no-display") => config.display = None,
@@ -1028,6 +1064,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
                 data,
                 userdata_bytes,
                 writable_system,
+                phone,
             })
         }
         None if data_dir.is_some() => return Err(ConfigError(copy::DATA_DIR_NEEDS_ANDROID.into())),
@@ -1182,6 +1219,44 @@ mod tests {
         let net = run(&["--kernel", "k", "--adb-port", "0"]).net.unwrap();
         assert_eq!(net.adb_port, None);
         assert!(!net.allow_quic && !net.host_loopback);
+    }
+
+    #[test]
+    fn a_known_phone_is_taken_and_an_unknown_one_refused() {
+        let android = run(&[
+            "--kernel",
+            "k",
+            "--android",
+            "i",
+            "--phone",
+            "galaxy-s26-ultra",
+        ])
+        .android
+        .unwrap();
+        let props = android.phone.unwrap();
+        assert!(props.contains(&("ro.product.model", "SM-S948B")));
+        // Android's own services find their hardware by these, and the fingerprint is made from
+        // the brand; a phone never changes them.
+        assert!(
+            PHONES
+                .iter()
+                .flat_map(|(_, props)| props.iter())
+                .all(|(key, _)| ![
+                    "ro.hardware",
+                    "ro.board.platform",
+                    "ro.build.fingerprint",
+                    "ro.product.brand"
+                ]
+                .contains(key))
+        );
+        assert!(
+            run(&["--kernel", "k", "--android", "i"])
+                .android
+                .unwrap()
+                .phone
+                .is_none()
+        );
+        assert!(parse_str(&["--kernel", "k", "--android", "i", "--phone", "nokia"]).is_err());
     }
 
     #[test]

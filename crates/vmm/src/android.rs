@@ -236,6 +236,22 @@ const CMDLINE_DROPPED: &[&str] = &["binder.impl=rust"];
 /// empty one.
 const MODULE_LOAD_LIST: &str = "lib/modules/modules.load";
 
+/// With this file in its ramdisk (and the device unlocked, as `androidboot.verifiedbootstate`
+/// says), init reads `DEBUG_PROPS` last of all its property files, so the values there replace
+/// the image's, read-only ones included. Init looks for both after it has moved into the
+/// normal-boot root (`NORMAL_BOOT_ROOT`), so they go there as well as at the top.
+const FORCE_DEBUGGABLE: &str = "force_debuggable";
+const DEBUG_PROPS: &str = "adb_debug.prop";
+const NORMAL_BOOT_ROOT: &str = "first_stage_ramdisk";
+
+/// The property file init reads `props` from.
+fn prop_file(props: &[(&str, &str)]) -> String {
+    props
+        .iter()
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect()
+}
+
 /// What the images contribute to the boot, besides the disk.
 pub struct AndroidBoot {
     /// Ramdisk archives, in the order the kernel must unpack them.
@@ -486,6 +502,15 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
         .collect();
     let mut overlay = cpio::Archive::default();
     overlay.file(MODULE_LOAD_LIST, b"");
+    if let Some(props) = options.phone {
+        let props = prop_file(props);
+        overlay.dir(NORMAL_BOOT_ROOT);
+        for root in ["", NORMAL_BOOT_ROOT] {
+            let at = |name: &str| [root, name].join(if root.is_empty() { "" } else { "/" });
+            overlay.file(&at(FORCE_DEBUGGABLE), b"");
+            overlay.file(&at(DEBUG_PROPS), props.as_bytes());
+        }
+    }
 
     let boot = AndroidBoot {
         // `BootFile` is `File` itself on Unix, so the conversion only does something on Windows.
@@ -508,6 +533,14 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_properties_are_one_per_line() {
+        assert_eq!(
+            prop_file(&[("ro.product.model", "SM-S948B"), ("ro.soc.model", "SM8850")]),
+            "ro.product.model=SM-S948B\nro.soc.model=SM8850\n"
+        );
+    }
 
     #[test]
     fn a_data_folder_is_locked_by_one_emulator_at_a_time() {
