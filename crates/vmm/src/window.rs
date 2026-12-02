@@ -143,6 +143,8 @@ enum Shortcut {
     Toolbar,
     /// Full screen, where macOS turns on Game Mode, or back to a window.
     Fullscreen,
+    /// Type the host's clipboard into Android.
+    Paste,
 }
 
 /// Whether the shortcut modifier is held: ⌘ on a Mac, Ctrl+Alt elsewhere (the Windows/Super key
@@ -173,6 +175,7 @@ fn shortcut(key: KeyCode, shift: bool) -> Option<Shortcut> {
         KeyCode::KeyS => Shortcut::Screenshot,
         KeyCode::Backslash => Shortcut::Toolbar,
         KeyCode::KeyF => Shortcut::Fullscreen,
+        KeyCode::KeyV => Shortcut::Paste,
         _ => return None,
     })
 }
@@ -863,6 +866,7 @@ impl App {
                 self.shut_down();
             }
             Effect::Turn(clockwise) => self.shortcut(Shortcut::Turn(clockwise)),
+            Effect::Paste => self.shortcut(Shortcut::Paste),
         }
         if let Some(shown) = &self.shown {
             shown.window.request_redraw();
@@ -1088,6 +1092,10 @@ impl App {
                 self.send(Command::Rotate([0.0, 0.0, degrees]));
             }
             Shortcut::Screenshot => self.gui.screenshot(),
+            Shortcut::Paste => {
+                let text = self.shown.as_mut().and_then(|s| s.painter.clipboard_text());
+                self.gui.paste(text);
+            }
             Shortcut::Fullscreen => {
                 let _ = self.toggle_fullscreen();
             }
