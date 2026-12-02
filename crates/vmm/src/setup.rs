@@ -203,18 +203,29 @@ fn vulkan_patch_writes(file: &str) -> String {
 }
 
 /// Mounts a fixed copy of the image's Vulkan driver over it in zygote's mount namespace, so every
-/// app started from then on loads it (apps already running keep the old one). Done once a boot;
-/// skipped when the driver is not the build the fix is made for.
+/// app started from then on loads it. Done once a boot; skipped when the driver is not the build
+/// the fix is made for. Apps zygote started before the mount (System UI and the home screen, which
+/// draw from the first second) already hold the old driver and would leak with it for as long as
+/// they run (the home screen had 321 leaked fences ten minutes after boot), so they are stopped
+/// and Android starts them again with the fixed one. Only zygote's apps are stopped: never
+/// Android's own server (also zygote's child; stopping it restarts all of Android) or the
+/// display's services. An app the user opened in the few seconds before setup runs is
+/// stopped too: better than its being killed for running out of files later.
 fn vulkan_fence_fix() -> String {
     let tmp = format!("{VULKAN_DRIVER_PATCHED}.partial");
     format!(
         "su 0 sh -c 'z=$(pidof zygote64) || exit 0; \
          nsenter -t $z -m -- grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0; \
          set -- $(sha256sum {VULKAN_DRIVER}); [ \"$1\" = {VULKAN_DRIVER_SHA256} ] || exit 0; \
+         old=; for m in /proc/[0-9]*/maps; do p=${{m#/proc/}}; p=${{p%/maps}}; \
+         read -r _ _ _ pp _ < /proc/$p/stat 2>/dev/null || continue; [ \"$pp\" = \"$z\" ] || continue; \
+         read -r c < /proc/$p/comm; [ \"$c\" = system_server ] && continue; \
+         grep -q {VULKAN_DRIVER} $m 2>/dev/null && old=\"$old $p\"; done; \
          mkdir -p {dir} && cp {VULKAN_DRIVER} {tmp} && \
          {writes}mv {tmp} {VULKAN_DRIVER_PATCHED} && chmod 644 {VULKAN_DRIVER_PATCHED} && \
          chcon {VULKAN_DRIVER_LABEL} {VULKAN_DRIVER_PATCHED} && \
-         nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER}'",
+         nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER} && \
+         {{ [ -z \"$old\" ] || kill $old; }}'",
         dir = VULKAN_DRIVER_PATCHED
             .rsplit_once('/')
             .map_or("", |(dir, _)| dir),
@@ -232,6 +243,12 @@ const SHARED_MEMORY: &str = "su 0 setprop sys.use_memfd true";
 /// second. Pipeline barriers do the same job with no round trip. Read by each app at its start.
 const ANGLE_NO_EVENTS: &str = "su 0 setprop debug.angle.feature_overrides_disabled \
      useVkEventForImageBarrier:useVkEventForBufferBarrier";
+/// Lets games run as fast as the display. Android caps every app it counts as a game at 60 fps
+/// (`ro.surface_flinger.game_default_frame_rate_override`) whenever one comes to the front, and the
+/// game sees a 60 Hz display: Honor of Kings offered nothing above 60 on a 120 Hz one. With this
+/// set, the cap a game gets on coming to the front is none. This is the switch Developer options
+/// calls "Disable game default frame rate"; it lasts until the guest restarts.
+const GAME_FULL_RATE: &str = "su 0 setprop debug.graphics.game_default_frame_rate.disabled true";
 /// Has the guest hand back free memory in pieces as small as 16 KiB (order 2, one Mac page)
 /// rather than 2 MiB. Free memory in a running game is fragmented: at 2 MiB none was reported,
 /// and at 128 KiB (order 5) about 600 MB of a 4 GB guest's free memory stayed counted against
@@ -530,6 +547,7 @@ fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Pat
         SHARED_MEMORY,
         &shader_cache,
         ANGLE_NO_EVENTS,
+        GAME_FULL_RATE,
         DISK_QUEUES,
         REPORT_SMALL_FREES,
         ZRAM_ZSTD,
@@ -680,8 +698,13 @@ mod tests {
             "grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0"
         )));
         assert!(fix.contains(&format!(
-            "nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER}'"
+            "nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER} && \
+             {{ [ -z \"$old\" ] || kill $old; }}'"
         )));
+        // Only zygote's children are stopped, and only ones that loaded the driver.
+        assert!(fix.contains("[ \"$pp\" = \"$z\" ] || continue;"));
+        assert!(fix.contains("[ \"$c\" = system_server ] && continue;"));
+        assert!(fix.contains(&format!("grep -q {VULKAN_DRIVER} $m")));
         assert!(!fix[fix.find('\'').unwrap() + 1..fix.len() - 1].contains('\''));
     }
 

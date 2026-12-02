@@ -404,6 +404,13 @@ mod tests {
     }
 
     #[test]
+    fn games_past_60_fps_show_every_frame_on_a_120_hz_display() {
+        // With Android's 60 fps game cap off (`setup`), games run at 90 or 120.
+        frames_all_show(120.0, 120.0, 1, 1);
+        frames_all_show(90.0, 120.0, 1, 2);
+    }
+
+    #[test]
     fn a_guest_slower_than_the_display_still_shows_every_frame() {
         // Around where a frame length stops counting as whole refreshes (0.25 off), both sides.
         for fps in [40.0, 45.0, 48.0, 50.0] {
