@@ -251,6 +251,30 @@ fn turned_size(
     (width * scale + chrome, height * scale)
 }
 
+/// The strip beside the picture while the toolbar is hidden: a click anywhere on it brings the
+/// toolbar back. It lights up under the pointer and shows its arrow mid-height.
+fn toolbar_handle(ui: &mut egui::Ui) -> egui::Response {
+    let response = ui
+        .allocate_response(ui.available_size(), egui::Sense::click())
+        .on_hover_text(copy::gui::SHOW_TOOLBAR_HINT)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // Named for screen readers (and tests) like the button it is.
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, copy::gui::SHOW_TOOLBAR_HINT)
+    });
+    let visuals = ui.style().interact(&response);
+    ui.painter()
+        .rect_filled(response.rect, 0.0, visuals.weak_bg_fill);
+    ui.painter().text(
+        response.rect.center(),
+        egui::Align2::CENTER_CENTER,
+        copy::gui::SHOW_TOOLBAR,
+        egui::FontId::proportional(crate::config::TOOLBAR_HANDLE_ARROW_SIZE),
+        visuals.fg_stroke.color,
+    );
+    response
+}
+
 /// The window's first size, in logical pixels: the guest's picture, made smaller if needed so it
 /// fits a share of the monitor (`None` when the monitor is not known), with `side` points of
 /// controls beside it.
@@ -349,6 +373,8 @@ struct App {
     mapper: Option<Mapper>,
     /// Android's keyboard is up: the key map stands aside so keys type.
     typing: bool,
+    /// The app in front, as last seen.
+    foreground: Option<String>,
     /// Key maps named after apps, if the map follows the app in front.
     profiles: Option<PathBuf>,
     /// The key map being edited on the picture, if one is.
@@ -700,28 +726,33 @@ impl App {
             } else {
                 crate::config::TOOLBAR_HANDLE_WIDTH
             };
+            let mut frame = egui::Frame::side_top_panel(ui.style());
+            if !*toolbar_shown {
+                // The whole strip is the handle: nothing of it is lost to margins.
+                frame = frame.inner_margin(0.0);
+            }
             egui::Panel::right(copy::TOOLBAR_ID)
                 .resizable(false)
                 .exact_size(width)
+                .frame(frame)
                 .show(ui, |ui| {
-                    let (label, hint) = if *toolbar_shown {
-                        (copy::gui::HIDE_TOOLBAR, copy::gui::HIDE_TOOLBAR_HINT)
-                    } else {
-                        (copy::gui::SHOW_TOOLBAR, copy::gui::SHOW_TOOLBAR_HINT)
-                    };
-                    let toggle = ui
+                    if !*toolbar_shown {
+                        if toolbar_handle(ui).clicked() {
+                            *toolbar_shown = true;
+                        }
+                        return;
+                    }
+                    let hide = ui
                         .add_sized(
                             [ui.available_width(), crate::config::TOOLBAR_BUTTON_HEIGHT],
-                            egui::Button::new(label),
+                            egui::Button::new(copy::gui::HIDE_TOOLBAR),
                         )
-                        .on_hover_text(hint);
-                    if toggle.clicked() {
-                        *toolbar_shown = !*toolbar_shown;
+                        .on_hover_text(copy::gui::HIDE_TOOLBAR_HINT);
+                    if hide.clicked() {
+                        *toolbar_shown = false;
                     }
-                    if *toolbar_shown {
-                        // Scrolls when the window is shorter than the buttons.
-                        egui::ScrollArea::vertical().show(ui, |ui| gui.toolbar(ui, &mut effects));
-                    }
+                    // Scrolls when the window is shorter than the buttons.
+                    egui::ScrollArea::vertical().show(ui, |ui| gui.toolbar(ui, &mut effects));
                 });
             // A pop-up over the bottom of the picture that goes away by itself, so that it never
             // takes room from the game or hides it for long.
@@ -818,7 +849,14 @@ impl App {
         match effect {
             Effect::LoadKeymap(path) => self.use_keymap(path),
             Effect::EditKeymap => {
-                let path = PathBuf::from(self.gui.keymap_path());
+                // The app in front's own map (made if it has none), so it follows that app;
+                // else the map the panel names.
+                let path = match (&self.profiles, &self.foreground) {
+                    (Some(dir), Some(package)) => {
+                        dir.join(format!("{package}.{}", profiles::MAP_EXTENSION))
+                    }
+                    _ => PathBuf::from(self.gui.keymap_path()),
+                };
                 match Editor::open(&path) {
                     Ok(editor) => {
                         self.use_keymap(None);
@@ -1132,7 +1170,9 @@ impl App {
 
     /// Changes to the key map for `package`, lifting the old map's fingers first.
     fn follow(&mut self, package: &str) {
-        let Some(dir) = &self.profiles else {
+        self.foreground = Some(package.to_owned());
+        // The map being edited stays in charge until the editor closes.
+        let (Some(dir), None) = (&self.profiles, &self.editor) else {
             return;
         };
         let path = profiles::map_for(dir, package);
@@ -1662,6 +1702,7 @@ impl WindowLoop {
             touching: false,
             mapper,
             typing: false,
+            foreground: None,
             profiles,
             editor: None,
             grabbed: false,
@@ -1816,6 +1857,29 @@ mod tests {
             pixels: &pixels,
         };
         assert!(color_image(&frame, 0).is_none());
+    }
+
+    #[test]
+    fn a_click_anywhere_on_the_handle_strip_brings_the_toolbar_back() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(28.0, 600.0))
+            .build_ui_state(
+                |ui, shown: &mut bool| {
+                    if toolbar_handle(ui).clicked() {
+                        *shown = true;
+                    }
+                },
+                false,
+            );
+        let handle = harness.get_by_label(copy::gui::SHOW_TOOLBAR_HINT);
+        assert!(
+            handle.rect().height() > 500.0,
+            "the whole strip is the handle"
+        );
+        handle.click();
+        harness.run();
+        assert!(*harness.state());
     }
 
     #[test]
