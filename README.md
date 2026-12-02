@@ -138,6 +138,7 @@ Useful options (`proteus --help` lists all of them):
 | `--display <WxH>` | Size of the guest's screen, held upright (default 720x1280; landscape apps turn the window) |
 | `--refresh-hz <n>` | Frames per second the screen runs at: 60 (default), 90, 120 or 144 |
 | `--mute`, `--no-sound` | Keep the sound card silent, or give the guest none |
+| `--phone galaxy-s26-ultra` | Android reports itself as that phone, so games that save their fastest frame rates for phones they know (Honor of Kings: 120 fps) offer them |
 | `--headless` | No window; use the control socket or `--frame-dump` to see the screen |
 | `--ctl <socket>` | Listen for `proteus ctl` commands on this local socket |
 | `--logcat <file>` | Save Android's system log |

@@ -36,6 +36,8 @@ Usage: proteus --kernel <file> [options]
                           multiple of 60 this screen shows), or 60, 90, 120, 144
   --writable-system       Give this Android its own writable copy of the system partitions, made
                           once in its data folder (for Google apps); otherwise they are read-only
+  --phone <name>          Have Android report itself as this phone (galaxy-s26-ultra), so games
+                          that only offer their fastest frame rates on phones they know offer them
   --screen-shape <shape>  Shape the window keeps when resized: free (default), 16:9, 18:9, 19:9,
                           19.5:9 or 20:9
   --no-display            Give the guest no display device
@@ -135,6 +137,16 @@ pub const MISSING_KERNEL: &str = if cfg!(target_arch = "x86_64") {
 pub const BAD_BOOTCONFIG: &str = "--bootconfig needs the form key=value";
 pub const ANDROID_WITH_INITRD: &str =
     "--android brings its own ramdisk; do not pass --initrd with it";
+pub fn unknown_phone(name: &str) -> String {
+    let known: Vec<&str> = crate::config::PHONES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    format!(
+        "--phone {name}: not a phone this emulator knows; it knows {}",
+        known.join(", ")
+    )
+}
 pub const DATA_DIR_NEEDS_ANDROID: &str = "--data-dir only applies with --android";
 pub const LOGCAT_NEEDS_ANDROID: &str = "--logcat only applies with --android";
 pub const BAD_DISPLAY: &str = "--display needs a size such as 720x1280";
@@ -628,8 +640,7 @@ pub mod gui {
     pub const VOLUME_DOWN_HINT: &str = "Volume down (Cmd+Down)";
     pub const TURN_LEFT: &str = "Turn left";
     pub const TURN_RIGHT: &str = "Turn right";
-    pub const TURN_HINT: &str =
-        "Turn the device a quarter turn; Android follows when auto-rotate is on (Cmd+Left, Cmd+Right)";
+    pub const TURN_HINT: &str = "Turn the device a quarter turn; Android follows when auto-rotate is on (Cmd+Left, Cmd+Right)";
     pub const SCREENSHOT: &str = "Screenshot";
     pub const SCREENSHOT_HINT: &str = "Save what the screen shows on the Desktop (Cmd+S)";
     pub const PASTE: &str = "Paste";
