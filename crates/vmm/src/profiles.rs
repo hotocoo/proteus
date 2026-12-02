@@ -1,6 +1,10 @@
 //! Key maps that follow the app in front: a folder of maps named after apps' package names
 //! (`com.example.game.toml`), with `default.toml` for every other app.
 //!
+//! A game whose buttons move between screens (menus, battle, a vehicle) or between the control
+//! layouts it offers has one map per layout: `com.example.game@vehicle.toml` beside its main
+//! map. Which layout an app uses is remembered in `CHOSEN`, and kept until another is chosen.
+//!
 //! Which app is in front, and whether Android's keyboard is up, is asked of the guest through
 //! `adb` every `FOREGROUND_POLL`.
 
@@ -26,6 +30,11 @@ const TYPING_FIELD: &str = "mInputShown=";
 const DEFAULT_MAP: &str = "default";
 /// The folder, inside the maps folder, that keeps each preset as it was last copied.
 const PRESET_RECORDS: &str = ".presets";
+/// The folder, inside the maps folder, that names the layout each app last used.
+const CHOSEN: &str = ".chosen";
+/// Between a package name and a layout's name in a map's file name. No package name has it, so
+/// `foreground_package` never reads one as part of a package.
+pub const LAYOUT_SEPARATOR: char = '@';
 pub const MAP_EXTENSION: &str = "toml";
 
 /// The package name of the app in front, from what `FOREGROUND_COMMAND` printed.
@@ -54,8 +63,71 @@ pub fn typing(printed: &str) -> Option<bool> {
     }
 }
 
-/// The map file for `package` in `dir`: its own, else the default, else none.
+/// The app and the layout (none for its main map) a map file in the maps folder is for.
+pub fn layout_of(path: &Path) -> Option<(&str, Option<&str>)> {
+    let stem = path.file_stem()?.to_str()?;
+    Some(match stem.split_once(LAYOUT_SEPARATOR) {
+        Some((package, layout)) => (package, Some(layout)),
+        None => (stem, None),
+    })
+}
+
+/// Whether `name` may name a layout: letters, digits, `-` and `_`, so it stays one file name.
+pub fn valid_layout(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The map file of `package`'s layout `layout` (its main map for none) in `dir`.
+pub fn layout_path(dir: &Path, package: &str, layout: Option<&str>) -> PathBuf {
+    let stem = match layout {
+        Some(layout) => format!("{package}{LAYOUT_SEPARATOR}{layout}"),
+        None => package.to_owned(),
+    };
+    dir.join(format!("{stem}.{MAP_EXTENSION}"))
+}
+
+/// The maps of `package` in `dir`: its main map first, then its layouts by name.
+pub fn layouts(dir: &Path, package: &str) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == MAP_EXTENSION))
+        .filter(|path| layout_of(path).is_some_and(|(owner, _)| owner == package))
+        .collect();
+    paths.sort_by_key(|path| layout_of(path).and_then(|(_, layout)| layout.map(str::to_owned)));
+    paths
+}
+
+/// Remembers `path`, a map in `dir`, as the layout its app uses from now on.
+pub fn choose(dir: &Path, path: &Path) -> std::io::Result<()> {
+    let Some((package, _)) = layout_of(path).filter(|_| path.parent() == Some(dir)) else {
+        return Ok(());
+    };
+    let Some(name) = path.file_name() else {
+        return Ok(());
+    };
+    let chosen = dir.join(CHOSEN);
+    std::fs::create_dir_all(&chosen)?;
+    std::fs::write(chosen.join(package), name.as_encoded_bytes())
+}
+
+/// The map file for `package` in `dir`: the layout it last used, else its own, else the default,
+/// else none.
 pub fn map_for(dir: &Path, package: &str) -> Option<PathBuf> {
+    let chosen = std::fs::read_to_string(dir.join(CHOSEN).join(package))
+        .ok()
+        .map(|name| dir.join(name.trim()))
+        .filter(|path| {
+            path.is_file() && layout_of(path).is_some_and(|(owner, _)| owner == package)
+        });
+    if chosen.is_some() {
+        return chosen;
+    }
     [package, DEFAULT_MAP]
         .iter()
         .map(|name| dir.join(format!("{name}.{MAP_EXTENSION}")))
@@ -170,6 +242,29 @@ mod tests {
         assert_eq!(map_for(&dir, "com.game"), Some(dir.join("default.toml")));
         std::fs::write(dir.join("com.game.toml"), "").unwrap();
         assert_eq!(map_for(&dir, "com.game"), Some(dir.join("com.game.toml")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_app_keeps_the_layout_it_last_used_until_another_is_chosen() {
+        let dir = std::env::temp_dir().join(format!("proteus-layouts-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = layout_path(&dir, "com.game", None);
+        let car = layout_path(&dir, "com.game", Some("car"));
+        assert_eq!(car, dir.join("com.game@car.toml"));
+        for path in [&car, &main, &dir.join("com.other.toml")] {
+            std::fs::write(path, "").unwrap();
+        }
+        assert_eq!(layouts(&dir, "com.game"), vec![main.clone(), car.clone()]);
+        assert_eq!(layout_of(&car), Some(("com.game", Some("car"))));
+        assert_eq!(map_for(&dir, "com.game"), Some(main.clone()));
+        choose(&dir, &car).unwrap();
+        assert_eq!(map_for(&dir, "com.game"), Some(car.clone()));
+        // A remembered layout whose file is gone falls back to the main map.
+        std::fs::remove_file(&car).unwrap();
+        assert_eq!(map_for(&dir, "com.game"), Some(main));
+        assert!(valid_layout("battle_2"));
+        assert!(!valid_layout("../x") && !valid_layout("a b") && !valid_layout(""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

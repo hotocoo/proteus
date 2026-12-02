@@ -615,26 +615,26 @@ pub mod gui {
     use std::path::Path;
 
     pub const BACK: &str = "Back";
-    pub const BACK_HINT: &str = "Android's Back button (⌘⌫)";
+    pub const BACK_HINT: &str = "Android's Back button (Cmd+Backspace)";
     pub const HOME: &str = "Home";
-    pub const HOME_HINT: &str = "Android's Home button (⌘⇧H)";
+    pub const HOME_HINT: &str = "Android's Home button (Cmd+Shift+H)";
     pub const RECENTS: &str = "Recents";
-    pub const RECENTS_HINT: &str = "Recent apps; swipe a card away there to close that app (⌘O)";
+    pub const RECENTS_HINT: &str = "Recent apps; swipe a card away there to close that app (Cmd+O)";
     pub const POWER: &str = "Power";
-    pub const POWER_HINT: &str = "Power button: turns the screen off and on (⌘P)";
+    pub const POWER_HINT: &str = "Power button: turns the screen off and on (Cmd+P)";
     pub const VOLUME_UP: &str = "Vol +";
-    pub const VOLUME_UP_HINT: &str = "Volume up (⌘↑)";
+    pub const VOLUME_UP_HINT: &str = "Volume up (Cmd+Up)";
     pub const VOLUME_DOWN: &str = "Vol −";
-    pub const VOLUME_DOWN_HINT: &str = "Volume down (⌘↓)";
+    pub const VOLUME_DOWN_HINT: &str = "Volume down (Cmd+Down)";
     pub const TURN_LEFT: &str = "Turn left";
     pub const TURN_RIGHT: &str = "Turn right";
     pub const TURN_HINT: &str =
-        "Turn the device a quarter turn; Android follows when auto-rotate is on (⌘← ⌘→)";
+        "Turn the device a quarter turn; Android follows when auto-rotate is on (Cmd+Left, Cmd+Right)";
     pub const SCREENSHOT: &str = "Screenshot";
-    pub const SCREENSHOT_HINT: &str = "Save what the screen shows on the Desktop (⌘S)";
+    pub const SCREENSHOT_HINT: &str = "Save what the screen shows on the Desktop (Cmd+S)";
     pub const PASTE: &str = "Paste";
     pub const PASTE_HINT: &str =
-        "Type what this computer's clipboard holds into the text field open in Android (⌘V)";
+        "Type what this computer's clipboard holds into the text field open in Android (Cmd+V)";
     pub const PASTED: &str = "Pasted";
     pub const PASTE_EMPTY: &str = "The clipboard holds no text to paste";
     pub const PASTE_NOT_PLAIN: &str = "Only plain letters, digits and symbols can be pasted \
@@ -941,7 +941,24 @@ pub mod gui {
     pub const KEYS_HINT: &str = "A key map turns keys and the mouse into touches for games.";
     pub const KEYMAP_PATH_HINT: &str = "Or choose a map file";
     pub const KEYMAPS_SAVED: &str = "Maps (each named after its app, used when it is in front):";
-    pub const KEYMAP_PICK_HINT: &str = "Use this map now";
+    pub const KEYMAP_PICK_HINT: &str = "Use this map now; a game keeps the layout picked last";
+    pub const LAYOUTS_HINT: &str = "Buttons move between screens (menus, battle, a vehicle) or \
+        the game's own control layouts? Make a layout for each, starting from the map in use, \
+        and switch with Cmd+L.";
+    pub const LAYOUT_NAME: &str = "Layout name";
+    pub const LAYOUT_NAME_HINT: &str = "battle, vehicle, layout2…";
+    pub const NEW_LAYOUT: &str = "New layout";
+    pub const BAD_LAYOUT_NAME: &str =
+        "Name the layout with letters, digits, - and _ only, such as battle or layout2.";
+    pub const NO_LAYOUTS: &str = "Layouts need a game in front and maps per app.";
+    pub const ONE_LAYOUT: &str =
+        "This game has one layout. Make another in the Key map panel (New layout).";
+    pub fn layout_in_use(name: Option<&str>) -> String {
+        format!("Layout: {}", name.unwrap_or("main"))
+    }
+    pub fn layout_row(package: &str, layout: &str) -> String {
+        format!("{package} · {layout}")
+    }
     pub const NO_KEYMAP_IN_USE: &str = "No key map in use.";
     pub fn keymap_shown_in_use(name: &str) -> String {
         format!("In use: {name}")
@@ -1005,9 +1022,9 @@ pub mod gui {
         "Sets memory, CPUs, frame rate and GPU in one click; change any of them after.";
     pub const HIDE_TOOLBAR: &str = "Hide ›";
     pub const HIDE_TOOLBAR_HINT: &str = "Hide the toolbar; the window narrows, the picture stays. \
-        ⌘\\ also.";
+        Cmd+\\ also.";
     pub const SHOW_TOOLBAR: &str = "‹";
-    pub const SHOW_TOOLBAR_HINT: &str = "Show the toolbar. ⌘\\ also.";
+    pub const SHOW_TOOLBAR_HINT: &str = "Show the toolbar. Cmd+\\ also.";
     pub const SCREEN_SHAPE: &str = "Screen shape";
     pub const SCREEN_SHAPE_FREE: &str = "Free";
     pub const SCREEN_SHAPE_HINT: &str = "The window snaps to this shape when you stop resizing it, \
