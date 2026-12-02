@@ -351,7 +351,7 @@ pub const STATUS_OFFSET: [f32; 2] = [0.0, -16.0];
 /// that brings it back, outside the picture so it never covers the game.
 pub const TOOLBAR_HANDLE_WIDTH: f32 = 28.0;
 /// How big the arrow on that strip is drawn, in points.
-pub const TOOLBAR_HANDLE_ARROW_SIZE: f32 = 26.0;
+pub const TOOLBAR_HANDLE_ARROW_SIZE: f32 = 40.0;
 /// Whether the toolbar starts out beside the picture (else only its handle).
 pub const TOOLBAR_SHOWN_AT_START: bool = true;
 /// Whether a fullscreen window moves its monitor to a refresh rate whole game frames fit (144 Hz
