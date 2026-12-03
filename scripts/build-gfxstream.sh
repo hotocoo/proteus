@@ -62,8 +62,14 @@ EOF
     ls -l "$work/build/gfxstream_backend.dll" "$work/build/host/gfxstream_backend.lib"
     library="$work/build/gfxstream_backend.dll"
 else
+    # -fno-strict-aliasing: Apple clang 21 at -O3 miscompiles the compositor's type-punning
+    # hot path and host-composited layers come out black (A/B tested: -O3 black, -O3 with
+    # this flag and -O1 correct, same sources). gfxstream casts handles and pointers freely,
+    # so strict aliasing buys nothing here; the NDK builds it with this flag off too.
     cmake -S "$work/gfxstream" -B "$work/build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS=-fno-strict-aliasing \
+        -DCMAKE_CXX_FLAGS=-fno-strict-aliasing \
         -DBUILD_GRAPHICS_DETECTOR=OFF \
         -DENABLE_VKCEREAL_TESTS=OFF
     ninja -C "$work/build" gfxstream_backend
