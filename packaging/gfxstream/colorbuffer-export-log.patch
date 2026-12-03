@@ -1,0 +1,15 @@
+diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
+index 71eccae..23ae314 100644
+--- a/host/vulkan/vk_common_operations.cpp
++++ b/host/vulkan/vk_common_operations.cpp
+@@ -3489,7 +3489,9 @@ std::optional<VkEmulation::VkColorBufferMemoryExport> VkEmulation::exportColorBu
+ 
+     auto handleInfo = info->memory.handleInfo;
+     if (!handleInfo) {
+-        GFXSTREAM_ERROR("Could not export ColorBuffer memory, no external handle info available");
++        // A device without exportable ColorBuffer memory is a supported configuration:
++        // the caller falls back to copying, so this is noise at any level above debug.
++        GFXSTREAM_DEBUG("Could not export ColorBuffer memory, no external handle info available");
+         return std::nullopt;
+     }
+ 
