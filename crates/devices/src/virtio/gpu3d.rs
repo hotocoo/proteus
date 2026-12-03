@@ -68,6 +68,10 @@ const MAX_BUFFER_BYTES: u32 = 1 << 30;
 const MAX_BLOB_BYTES: u64 = 4 << 30;
 /// Most resources alive at once; far above what Android keeps, so only a runaway guest meets it.
 const MAX_LIVE_RESOURCES: usize = 1 << 16;
+/// Most bytes the renderer may hold for all resources together. The per-resource limits above
+/// still let a guest keep thousands of large ones, and every renderer allocation is host memory
+/// outside the guest's: the total is held to the size of a large guest.
+const MAX_LIVE_BYTES: u64 = 8 << 30;
 /// How often the time spent reading frames back from the renderer is logged.
 const READBACK_REPORT_PERIOD: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -275,8 +279,11 @@ pub struct Gpu3d {
     mapped: HashMap<u32, (u64, u64)>,
     /// Formats of 2D-created resources, for presenting them.
     formats: HashMap<u32, (u32, u32, u32)>,
-    /// Every resource the guest made and has not let go of, to hold their number.
-    live: std::collections::HashSet<u32>,
+    /// Every resource the guest made and has not let go of, with the bytes charged for it:
+    /// holds their number and their total.
+    live: HashMap<u32, u64>,
+    /// Bytes charged across `live`, kept in step with it.
+    live_bytes: u64,
     scanout: Option<Scanout>,
     /// Frames read back since `since`, and the time the reads took.
     readback: (u32, std::time::Duration, std::time::Instant),
@@ -352,7 +359,8 @@ impl Gpu3d {
             page,
             mapped: HashMap::new(),
             formats: HashMap::new(),
-            live: std::collections::HashSet::new(),
+            live: HashMap::new(),
+            live_bytes: 0,
             scanout: None,
             readback: (0, std::time::Duration::ZERO, std::time::Instant::now()),
             spare: Vec::new(),
@@ -454,7 +462,9 @@ impl Gpu3d {
                     self.mapped.remove(&resource);
                 }
                 self.formats.remove(&resource);
-                self.live.remove(&resource);
+                if let Some(charged) = self.live.remove(&resource) {
+                    self.live_bytes -= charged;
+                }
                 if self.scanout.is_some_and(|shown| shown.resource == resource) {
                     self.scanout = None;
                 }
@@ -550,7 +560,7 @@ impl Gpu3d {
                     log::warn!("{}", copy::gpu_too_big("blob bytes", resource, size));
                     return Err(RESP_ERR_INVALID_PARAMETER);
                 }
-                self.admit(resource)?;
+                self.admit(resource, size)?;
                 let entries = read_entries(&mut body, count)?;
                 let backing = if entries.is_empty() {
                     None
@@ -567,7 +577,7 @@ impl Gpu3d {
                 };
                 let created = self.renderer.create_blob(blob, backing);
                 created.map_err(renderer_failed("blob"))?;
-                self.live.insert(resource);
+                self.charge(resource, size);
                 Ok(Answer::NoData)
             }
             CMD_MAP_BLOB => {
@@ -645,25 +655,47 @@ impl Gpu3d {
             log::warn!("{}", copy::gpu_too_big(what, resource, size));
             return Err(RESP_ERR_INVALID_PARAMETER);
         }
-        self.admit(resource)?;
+        // The renderer's texture costs about four bytes a texel, more with multisampling; the
+        // charge estimates it, so the total is a guard, not exact accounting.
+        let charge = if create.target == PIPE_BUFFER {
+            u64::from(create.width)
+        } else {
+            texels
+                .saturating_mul(u64::from(BYTES_PER_PIXEL))
+                .saturating_mul(u64::from(create.nr_samples.max(1)))
+        };
+        self.admit(resource, charge)?;
         let created = self.renderer.resource_create_3d(resource, create);
         created.map_err(renderer_failed("resource"))?;
-        self.live.insert(resource);
+        self.charge(resource, charge);
         self.formats
             .insert(resource, (create.format, create.width, create.height));
         Ok(Answer::NoData)
     }
 
-    /// Refuses a new resource id once `MAX_LIVE_RESOURCES` are alive.
-    fn admit(&self, resource: u32) -> Result<(), u32> {
+    /// Refuses a new resource id once `MAX_LIVE_RESOURCES` are alive, or once the renderer would
+    /// hold more than `MAX_LIVE_BYTES` across all of them. A re-created id frees its old charge.
+    fn admit(&self, resource: u32, bytes: u64) -> Result<(), u32> {
         if resource == 0 {
             return Err(RESP_ERR_INVALID_RESOURCE_ID);
         }
-        if self.live.len() >= MAX_LIVE_RESOURCES && !self.live.contains(&resource) {
+        if self.live.len() >= MAX_LIVE_RESOURCES && !self.live.contains_key(&resource) {
             log::warn!("{}", copy::gpu_too_many(resource, self.live.len()));
             return Err(RESP_ERR_OUT_OF_MEMORY);
         }
+        let freed = self.live.get(&resource).copied().unwrap_or(0);
+        let held = self.live_bytes.saturating_sub(freed);
+        if held.saturating_add(bytes) > MAX_LIVE_BYTES {
+            log::warn!("{}", copy::gpu_too_many_bytes(resource, bytes, held));
+            return Err(RESP_ERR_OUT_OF_MEMORY);
+        }
         Ok(())
+    }
+
+    /// Records a created resource and its charge, replacing the charge of a re-created id.
+    fn charge(&mut self, resource: u32, bytes: u64) {
+        let freed = self.live.insert(resource, bytes);
+        self.live_bytes = self.live_bytes - freed.unwrap_or(0) + bytes;
     }
 
     fn map_blob(&mut self, resource: u32, offset: u64) -> Result<Answer, u32> {
@@ -1123,6 +1155,45 @@ mod tests {
         assert!(log.0.lock().unwrap().is_empty());
         let fits = create(4, PIPE_TEXTURE_2D, 1024, 1024, 1, 1);
         assert_eq!(run(&mut gpu, CMD_CREATE_3D, 0, &fits), Ok(Answer::NoData));
+    }
+
+    #[test]
+    fn resources_past_the_renderer_total_are_refused_until_one_is_let_go() {
+        let (mut gpu, _, _) = setup(PAGE as usize);
+        let buffer = |resource, bytes| words(&[resource, PIPE_BUFFER, 1, 0, bytes, 1, 1, 1, 0, 0, 0]);
+        let giga = 1u32 << 30; // `MAX_BUFFER_BYTES`: one fits the total eight times.
+        for resource in 1..=8u32 {
+            assert_eq!(
+                run(&mut gpu, CMD_CREATE_3D, 0, &buffer(resource, giga)),
+                Ok(Answer::NoData),
+                "resource {resource}"
+            );
+        }
+        // The renderer now holds the whole total: a ninth large one is refused...
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &buffer(9, giga)),
+            Err(RESP_ERR_OUT_OF_MEMORY)
+        );
+        // ...but re-making one that is alive frees its own charge first.
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &buffer(1, giga)),
+            Ok(Answer::NoData)
+        );
+        // Letting one go makes room again, and only for one.
+        assert_eq!(run(&mut gpu, CMD_UNREF, 0, &words(&[1, 0])), Ok(Answer::NoData));
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &buffer(9, giga)),
+            Ok(Answer::NoData)
+        );
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &buffer(10, giga)),
+            Err(RESP_ERR_OUT_OF_MEMORY)
+        );
+        // The total is a total: even a small one is refused while it is full.
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &words(&[11, PIPE_BUFFER, 1, 0, 4096, 1, 1, 1, 0, 0, 0])),
+            Err(RESP_ERR_OUT_OF_MEMORY)
+        );
     }
 
     #[test]
