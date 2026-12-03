@@ -184,7 +184,11 @@ impl Renderer for Gfxstream {
                 return Err(text(err));
             }
         };
-        let host = NonNull::new(mapping.ptr as *mut u8).ok_or("the renderer mapped nothing")?;
+        // Don't leave the blob mapped in the renderer when the caller sees a failure either.
+        let Some(host) = NonNull::new(mapping.ptr as *mut u8) else {
+            let _ = self.0.unmap(resource);
+            return Err("the renderer mapped nothing".to_owned());
+        };
         Ok(Mapping {
             host,
             len: mapping.size,
