@@ -220,6 +220,37 @@ Also closed from the not-verified list:
   `shell_data_file` — the `.so` must be `chcon`'d to `apk_data_file`, the label app-loaded
   libraries carry.
 
+## Fixed, twelfth pass: the picture's other format switch and a Metal edge (2026-12-03, later)
+
+19. **A switch from a GPU-readable layout to a converted one left the GPU texture registered**
+    (was the mirror of 4; `crates/vmm/src/picture.rs`, `update`).
+    The second pass freed the CPU-converted texture when a GPU-readable one arrived; the other
+    direction was missed. A frame whose layout the GPU cannot read (XRGB, XBGR) replaced the
+    picture's texture id with the converted handle's while the old id's registration — its wgpu
+    texture and view, held by egui-wgpu until freed — stayed for the window's life; each switch
+    back registered yet another. The native texture's id is now freed through the renderer, the
+    same way `release` does, at the moment the picture stops being native.
+    Needs a live session to measure (see "Not verified").
+
+20. **A zero row-alignment from Metal would have aborted the process** (`crates/vmm/src/shared.rs`,
+    `SharedPool::acquire`). The shared-slot check divides the row length by
+    `minimumLinearTextureAlignmentForPixelFormat`'s answer; the API's wording permits 0, and
+    `row % 0` panics under `panic = "abort"`. An alignment of 0 now takes the no-shared path,
+    which uploads through the `Vec` as on any non-Metal host.
+
+Twelfth-pass coverage, no other findings: `hv/hvf` (the `VM_LIVE` guard releases on every failure
+path, MMIO decoding including XZR and sign extension, the WFX advance, kicking a vCPU that is
+already gone), `dns.rs` and `sni.rs` (every length bounded, mutation-fuzz tests), `frames.rs`
+(stored-deflate PNG, adler32, the python3 compatibility check), `pacing.rs` (queued frames capped,
+stale refresh announcements answered harmlessly), `painter.rs` (the surface follows the window
+before every frame, screenshots drained once), `usage.rs`, `machine.rs` (the CPU_ON starter is
+emptied by stop, kick loops until every vCPU thread ends, App Nap held off for the run),
+`mmio.rs` and `VirtioInterrupt` (an activation that fails rebuilds the queues on reset, each
+device's interrupt status is its own line), `snd.rs` (Stop keeping prepared streams' buffers is
+the driver's expectation, tested), `audio.rs` (the last speaker unparks the stream's owner),
+`gfxstream.rs` (a failed `map_info` or a null pointer unmaps the blob before the failure
+returns), and the arch crate's unwraps (all in tests).
+
 ## Observations, ranked
 
 - **M3 — control `window-*` commands stall while the app is hidden** (`window.rs`,
@@ -268,6 +299,7 @@ Also closed from the not-verified list:
 - gfxstream's own internal limits (M1 assumes none beyond what `rutabaga_gfx` reports).
 - The converted-texture free (4) is unit-untestable without a live egui session; verified by
   compile and by reading egui 0.37's `TextureManager::free`, which queues the removal delta.
+  The native-texture free (19), its mirror, the same.
 - The M1 charge (3) estimates textures at four bytes a texel times the sample count: mipmap
   chains (a third more) and the renderer's own overhead are not counted, so the cap guards the
   order of magnitude rather than accounting bytes.
