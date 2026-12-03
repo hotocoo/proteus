@@ -299,28 +299,35 @@ fn give(
         let Some((mut header, mut payload)) = sockets.out.pop_front() else {
             break;
         };
-        let written = chain.writer(mem).ok().and_then(|mut writer| {
-            if writer.available_bytes() < HEADER_LEN {
-                // Too small for even the header: the packet waits for a bigger buffer.
-                sockets
-                    .out
-                    .push_front((header, std::mem::take(&mut payload)));
-                return None;
+        // Every path that cannot write puts the packet back at the front: a buffer the device
+        // cannot write, or a write that fails halfway, must not cost the stream its bytes.
+        let mut written = 0u32;
+        match chain.writer(mem) {
+            Ok(mut writer) if writer.available_bytes() >= HEADER_LEN => {
+                let room = writer.available_bytes() - HEADER_LEN;
+                let take = payload.len().min(room);
+                // The header says how much this buffer carries; the rest waits for the next one.
+                header.len = take as u32;
+                let done = writer
+                    .write_all(&header.bytes())
+                    .and_then(|()| writer.write_all(&payload[..take]))
+                    .is_ok();
+                if done {
+                    if take < payload.len() {
+                        let rest = payload.split_off(take);
+                        let mut next = header;
+                        next.len = rest.len() as u32;
+                        sockets.out.push_front((next, rest));
+                    }
+                    written = writer.bytes_written() as u32;
+                } else {
+                    sockets.out.push_front((header, payload));
+                }
             }
-            let room = writer.available_bytes() - HEADER_LEN;
-            if payload.len() > room {
-                // The rest waits for the next buffer.
-                let rest = payload.split_off(room);
-                let mut next = header;
-                next.len = rest.len() as u32;
-                sockets.out.push_front((next, rest));
-                header.len = room as u32;
-            }
-            writer.write_all(&header.bytes()).ok()?;
-            writer.write_all(&payload).ok()?;
-            Some(writer.bytes_written())
-        });
-        queue.add_used(mem, head, written.unwrap_or(0) as u32)?;
+            // Too small for even the header, or nothing writable: the packet waits.
+            _ => sockets.out.push_front((header, payload)),
+        }
+        queue.add_used(mem, head, written)?;
         used_any = true;
     }
     Ok(used_any)
@@ -578,6 +585,18 @@ mod tests {
         let (_mock, mut queue) = queue_with(&mem, None, HEADER_LEN as u32 - 1);
         assert!(give(&mut sockets, &mut queue, &mem).unwrap());
         assert_eq!(sockets.out.front().unwrap().0.op, OP_RESPONSE);
+    }
+
+    #[test]
+    fn a_buffer_the_device_cannot_write_keeps_the_packet_whole() {
+        let mem = memory();
+        let mut sockets = sockets();
+        sockets.handle(from_guest(OP_REQUEST, PORT, 0, 1024), &[]);
+        // A receive buffer not marked writable: the write fails, and the packet stays as it was.
+        let (_mock, mut queue) = queue_with(&mem, Some(b"untouched"), 1024);
+        assert!(give(&mut sockets, &mut queue, &mem).unwrap());
+        let (header, _) = sockets.out.front().unwrap();
+        assert_eq!(header.op, OP_RESPONSE);
     }
 
     #[test]
