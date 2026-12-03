@@ -183,6 +183,13 @@ longer be kept in step, and the refresh thread leaves when the last `Arc` drops)
 
 ## Observations, ranked
 
+- **M3 — control `window-*` commands stall while the app is hidden** (`window.rs`,
+  `ask_window`). A hidden Proteus answers `window-screenshot` / `window-click` after the full
+  30 s `WINDOW_REQUEST_TIMEOUT` ("the window did not answer"), yet answers in 0.1 s the
+  moment the app is fronted again — winit 0.30.13 on macOS does not deliver proxy events
+  to a hidden app's run loop; they queue until it is next active. Scripts (macros, remote
+  control) must front the app first; the guest and device paths are unaffected. Left alone:
+  the fix belongs in how winit wakes the loop, and the queue drains harmlessly on return.
 - **L3 — DNS waiters survive a dead resolver** (`net/src/nat.rs`). `waiting` entries go away
   when a lookup answers; if a resolver thread dies before answering (its waker failed), the
   name's entry stays. Bounded per name by `max_waiting_per_name`; only pathological cases grow
