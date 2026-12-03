@@ -149,6 +149,20 @@ and `ctl.rs` (macro recording capped by `MACRO_MAX_BYTES`, screenrecord by `SCRE
 the accept loop survives descriptor errors with a retry pause, `Drop` wakes the loop with a
 probe connection; see L6 for what it trusts).
 
+## Fixed, ninth pass: alias bookkeeping (2026-12-03, later)
+
+13. **A half-built RAM alias leaked its earlier regions** (`crates/vmm/src/host_ram.rs`).
+    `HostRam::new` maps one alias per guest RAM range; when a later range failed to alias it
+    returned `None`, and the aliases already made — with no `HostRam` ever constructed to own
+    them — stayed mapped for the process's life. They are dealt back on the giving-up path now.
+
+Ninth-pass coverage, no other findings: `session.rs` (the follower threads end when their
+senders drop, the gamepad watcher ends when its controller sender drops unused or when gilrs
+stops, and the dump and motion threads end by the `Weak` upgrade pass 1 recorded — so a
+`Session` that fails to finish building leaks nothing), and `host_ram.rs` otherwise (release
+and refresh serialise on one lock, the refresh stops for good the moment the alias can no
+longer be kept in step, and the refresh thread leaves when the last `Arc` drops).
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
