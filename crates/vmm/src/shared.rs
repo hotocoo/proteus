@@ -181,7 +181,7 @@ mod metal {
             let align = self
                 .device
                 .minimumLinearTextureAlignmentForPixelFormat(MTLPixelFormat::BGRA8Unorm);
-            if len == 0 || row % align != 0 {
+            if len == 0 || align == 0 || row % align != 0 {
                 return None;
             }
             lock(&self.ring).take(
