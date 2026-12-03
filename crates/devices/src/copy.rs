@@ -85,6 +85,12 @@ pub fn gpu_too_many(resource: u32, live: usize) -> String {
     format!("virtio-gpu: refused resource {resource}: {live} are alive already")
 }
 
+pub fn gpu_too_many_bytes(resource: u32, bytes: u64, held: u64) -> String {
+    format!(
+        "virtio-gpu: refused resource {resource} of {bytes} bytes: the renderer holds {held} already (past the device's limit)"
+    )
+}
+
 pub fn gpu_blob_misaligned(resource: u32, offset: u64, len: u64) -> String {
     format!(
         "virtio-gpu: blob {resource} at {offset:#x}, {len:#x} bytes, is not whole host pages inside the window"
