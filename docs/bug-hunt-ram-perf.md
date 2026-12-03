@@ -44,6 +44,35 @@ and `cargo clippy` after the fixes.
    The header and frame are now written part by part straight into the descriptor chain, so a
    frame costs the allocator nothing at high packet rates; delivery accounting is unchanged.
 
+## Fixed, third pass: the guest Vulkan layer (2026-12-03, later)
+
+`guest/vulkan-layer/proteus_layer.c`, new since the first pass and uncommitted, audited whole:
+
+6. **An instance the layer could not register leaked for the process's life.**
+   `CreateInstance` kept an instance it had no table slot (or no memory for the entry) and
+   returned success; `DestroyInstance` then found nothing and never called the driver's, so the
+   driver's per-instance memory stayed, and `CreateDevice` on that instance failed outright.
+   Registration failure now undoes the create and answers `OUT_OF_HOST_MEMORY`, as `CreateDevice`
+   already did for its own table.
+
+7. **A failed `calloc` in `CreateDevice` leaked the driver's device.** The device existed by then;
+   it is now destroyed before the error returns.
+
+8. **Queue-key overflow crashed the hooks.** If the loader gives queues their own dispatch keys
+   and a device had more than 16 of them, the key was dropped and every call through that queue
+   dereferenced a null `Device`. The table is 64 now, and every hook answers
+   `VK_ERROR_DEVICE_LOST` (or returns, for the void ones) instead of crashing.
+
+9. **`vkWaitForFences` now answers a wait for all-already-signaled fences without a host trip**,
+   the same shortcut `GetFenceStatus` takes; a fence stays signaled until the layer sees it
+   reset, imported, exported, or used again.
+
+Audited clean there: the fence table is a fixed 1024-slot open-addressed array with tombstones —
+bounded, degrades to pass-through when full, no allocation per fence; deleted handles cannot
+alias through tombstones; the spin lock covers only loads and stores; per-device memory is one
+`calloc` freed on `DestroyDevice`; the loader handshake advances the link chain as Android's
+loader expects.
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
@@ -102,3 +131,5 @@ and `cargo clippy` after the fixes.
 - The M1 charge (3) estimates textures at four bytes a texel times the sample count: mipmap
   chains (a third more) and the renderer's own overhead are not counted, so the cap guards the
   order of magnitude rather than accounting bytes.
+- The layer (6-9) compiles clean for `aarch64-linux-android29` with `-Wall -Wextra -Werror`, but
+  was not linked (needs the guest's own `libc.so`/`libdl.so`) or run on a guest in this session.
