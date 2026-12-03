@@ -186,6 +186,14 @@ impl Picture {
             }
             None => {
                 self.holding = None;
+                // The GPU texture is going away: free its registration too, or every switch
+                // between layouts the GPU can and cannot read leaves one behind until the
+                // window closes.
+                if self.native.take().is_some()
+                    && let Some(id) = self.id
+                {
+                    render.renderer.write().free_texture(&id);
+                }
                 let Some(image) = crate::window::color_image(frame, turns) else {
                     return;
                 };
