@@ -73,6 +73,19 @@ alias through tombstones; the spin lock covers only loads and stores; per-device
 `calloc` freed on `DestroyDevice`; the loader handshake advances the link chain as Android's
 loader expects.
 
+## Fixed, fourth pass: renderer bridge (2026-12-03, later)
+
+10. **A blob the renderer mapped to nothing stayed mapped in it**
+    (`crates/gfx/src/gfxstream.rs`, `map_blob`).
+    The `map_info` failure path already unwound the renderer's mapping before returning an
+    error; the null-pointer path, added beside it, did not. The device saw a failure, kept the
+    blob unmapped on its side, and the renderer held its side until teardown. Now both paths
+    unmap first.
+
+Also second-passed with no findings: the HVF backend (exit handling, WFI, sysreg warn-once,
+kick, drop order), `sni.rs` (panic-free under byte-flip fuzzing already in its tests), and
+`dns.rs` (bounded parsing, every slice checked, response capped at 512 bytes).
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
