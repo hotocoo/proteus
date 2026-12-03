@@ -686,6 +686,25 @@ enum Wake {
     Stop,
 }
 
+/// Takes the wakes that piled up while the worker was busy, after its own `Wake::Queue`:
+/// extra kicks join the round under way and cost nothing, fences come back to be answered
+/// after the drain, and a stop ends the loop once the round is done.
+fn coalesce(wake: &Receiver<Wake>) -> (Vec<Fence>, bool) {
+    let mut fences = Vec::new();
+    let mut stopped = false;
+    while let Ok(extra) = wake.try_recv() {
+        match extra {
+            Wake::Queue => {}
+            Wake::Fence(fence) => fences.push(fence),
+            Wake::Stop => {
+                stopped = true;
+                break;
+            }
+        }
+    }
+    (fences, stopped)
+}
+
 /// How the device is accelerated, if it is.
 pub struct Acceleration {
     pub renderer: Arc<RendererFactory>,
@@ -758,32 +777,63 @@ fn serve(
         None => plain(),
     };
     loop {
-        let used = match wake.recv() {
-            Ok(Wake::Queue) => drain_control(&mut control, &mem, &mut backend, mode, &irq)
-                .and_then(|a| drain_cursor(&mut cursor, &mem).map(|b| a | b)),
-            Ok(Wake::Fence(done)) => {
-                let Backend::Accelerated(gpu) = &mut backend else {
-                    continue;
-                };
-                let ready = gpu.pending.release(done);
-                let any = !ready.is_empty();
-                // Answer every released fence even if one fails; report the first error.
-                ready
-                    .into_iter()
-                    .map(|(head, written)| queue_used(&mut control, &mem, head, written))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .collect::<Result<(), _>>()
-                    .map(|()| any)
-            }
-            Ok(Wake::Stop) | Err(_) => return,
+        let first = match wake.recv() {
+            Ok(first) => first,
+            Err(_) => return,
         };
+        // One drain round empties the queues, so kicks that piled up while the worker was busy
+        // coalesce into the round they would have joined: a command storm costs one round per
+        // round, not one per kick. Fences collected here are answered after the drain.
+        let (first, fences, stopped) = match first {
+            Wake::Queue => {
+                let (fences, stopped) = coalesce(&wake);
+                (Wake::Queue, fences, stopped)
+            }
+            other => (other, Vec::new(), false),
+        };
+        let mut used = match first {
+            Wake::Queue => drain_control(&mut control, &mem, &mut backend, mode, &irq)
+                .and_then(|a| drain_cursor(&mut cursor, &mem).map(|b| a | b)),
+            Wake::Fence(done) => release_fence(&mut backend, &mut control, &mem, done),
+            Wake::Stop => return,
+        };
+        for fence in fences {
+            match release_fence(&mut backend, &mut control, &mem, fence) {
+                Ok(any) => used = used.map(|used| used | any),
+                Err(err) => used = used.and(Err(err)),
+            }
+        }
         match used {
             Ok(true) => irq.signal_used(),
             Ok(false) => {}
             Err(err) => log::warn!("{}", copy::virtio_queue_error(&err)),
         }
+        if stopped {
+            return;
+        }
     }
+}
+
+/// Answers the control queue with whatever waits for `done`, once its fence has passed.
+fn release_fence(
+    backend: &mut Backend,
+    control: &mut Queue,
+    mem: &GuestMemoryMmap,
+    done: Fence,
+) -> Result<bool, virtio_queue::Error> {
+    let Backend::Accelerated(gpu) = backend else {
+        return Ok(false);
+    };
+    let ready = gpu.pending.release(done);
+    let any = !ready.is_empty();
+    // Answer every released fence even if one fails; report the first error.
+    ready
+        .into_iter()
+        .map(|(head, written)| queue_used(control, mem, head, written))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect::<Result<(), _>>()
+        .map(|()| any)
 }
 
 fn queue_used(
@@ -1532,5 +1582,31 @@ mod tests {
                 .chain(&config[12..])
                 .all(|byte| *byte == 0)
         );
+    }
+
+    #[test]
+    fn wakes_piled_up_while_the_worker_was_busy_join_its_round() {
+        let (wakes, wake) = mpsc::channel();
+        let fenced = |id| {
+            Wake::Fence(Fence {
+                id,
+                timeline: crate::virtio::gpu3d::Timeline { ctx: 0, ring: None },
+            })
+        };
+        // The worker took its Wake::Queue already; these piled up while it drained.
+        wakes.send(Wake::Queue).unwrap();
+        wakes.send(fenced(1)).unwrap();
+        wakes.send(Wake::Queue).unwrap();
+        wakes.send(fenced(2)).unwrap();
+        wakes.send(Wake::Stop).unwrap();
+        wakes.send(Wake::Queue).unwrap();
+
+        let (fences, stopped) = coalesce(&wake);
+        assert_eq!(
+            fences.iter().map(|fence| fence.id).collect::<Vec<_>>(),
+            [1, 2],
+            "kicks vanish, fences are kept for after the drain"
+        );
+        assert!(stopped, "a stop ends the loop once the round is done");
     }
 }
