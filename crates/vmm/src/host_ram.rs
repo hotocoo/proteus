@@ -117,7 +117,9 @@ impl<V: Vm> HostRam<V> {
                     // them back before giving up, or they stay mapped for the process's life.
                     for region in &regions {
                         // SAFETY: each alias is this function's own mapping, used by nobody.
-                        unsafe { mach_vm_deallocate(task(), region.alias as u64, region.len as u64) };
+                        unsafe {
+                            mach_vm_deallocate(task(), region.alias as u64, region.len as u64)
+                        };
                     }
                     log::warn!("{}", copy::ram_alias_failed(kr));
                     return None;

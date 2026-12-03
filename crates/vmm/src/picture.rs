@@ -173,8 +173,8 @@ impl Picture {
         match native_format(frame.format) {
             Some(format) => {
                 let size = (frame.width, frame.height);
-                let shared =
-                    buffer.is_some_and(|buffer| self.show_shared(buffer, size, format, render, ctx));
+                let shared = buffer
+                    .is_some_and(|buffer| self.show_shared(buffer, size, format, render, ctx));
                 if shared != self.was_shared {
                     self.was_shared = shared;
                     log::debug!("{}", crate::copy::frame_path(shared));
