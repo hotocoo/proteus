@@ -131,6 +131,24 @@ no duplication), every deadline a flow can hold is also fed to `sleep_for` so th
 spins on it nor sleeps past it, and a failed connect, a reset mid-stream, and an idle peer each
 end in an abort that the reaper turns into a removed table entry.
 
+## Fixed, eighth pass: machine lifecycle (2026-12-03, later)
+
+12. **A boot that failed after the console pump started leaked its input-pump thread**
+    (`crates/vmm/src/machine.rs`). The pump runs until `input_stop` is set, which only happened
+    after `machine.run` returned; every error path between starting the pump and running the
+    machine — bad kernel, FDT or ramdisk, an attach failure — returned with the pump still
+    waiting on the input, holding the serial and its thread. The launcher retries a failing
+    config, so each attempt leaked one. The flag is now set by a drop guard covering every path
+    out of `run_in`.
+
+Eighth-pass coverage, no other findings: `machine.rs` read whole (the kick-repeat loop cannot
+spin past `STOP_KICK_INTERVAL` per round and exits when the thread count does; the `Ended` guard
+counts panicked vCPU threads out; PSCI slots are taken exactly once so a second `CPU_ON` sees
+`ALREADY_ON`; guest memory is declared before the VM so the drop order unmaps nothing early),
+and `ctl.rs` (macro recording capped by `MACRO_MAX_BYTES`, screenrecord by `SCREENRECORD_MAX`,
+the accept loop survives descriptor errors with a retry pause, `Drop` wakes the loop with a
+probe connection; see L6 for what it trusts).
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
@@ -147,6 +165,10 @@ end in an abort that the reaper turns into a removed table entry.
   comment. Bounded by `MAX_LIVE_RESOURCES`; a few MB worst case.
 - **L5 — the audio stream outlives the machine, not the process** (`vmm/src/audio.rs`). After
   a stop, the cpal stream keeps playing silence until the process exits. Negligible.
+- **L6 — the control socket trusts its client** (`vmm/src/ctl.rs`). One thread per connection
+  and `read_lines` without a line cap: a local process that connects and streams without
+  newlines grows one `String` until it disconnects. The socket is user-owned and the protocol
+  is one short line per command; cap the line if an untrusted local process ever matters.
 
 ## Audited clean (no action)
 
