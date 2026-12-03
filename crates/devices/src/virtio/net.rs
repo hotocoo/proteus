@@ -89,24 +89,46 @@ impl NetLink {
         let head = chain.head_index();
         let mut header = [0u8; HEADER_LEN];
         header[NUM_BUFFERS_AT..].copy_from_slice(&ONE_BUFFER.to_le_bytes());
-        let mut packet = Vec::with_capacity(HEADER_LEN + frame.len());
-        packet.extend_from_slice(&header);
-        packet.extend_from_slice(frame);
-
-        let mut left = packet.as_slice();
+        // The header and the frame go straight into the descriptors, part by part: no assembled
+        // copy, so a frame costs the allocator nothing at high packet rates.
+        let mut parts = [header.as_slice(), frame];
+        let (mut at, mut written, mut failed) = (0usize, 0usize, false);
         for desc in chain {
-            if left.is_empty() {
-                break;
-            }
-            let take = left.len().min(desc.len() as usize);
             // A receive buffer must be writable by the device.
-            if !desc.is_write_only() || mem.write_slice(&left[..take], desc.addr()).is_err() {
+            if !desc.is_write_only() {
+                failed = true;
                 break;
             }
-            left = &left[take..];
+            let (mut addr, mut room) = (desc.addr(), desc.len() as usize);
+            while room > 0 {
+                while parts.get(at).is_some_and(|part| part.is_empty()) {
+                    at += 1;
+                }
+                let Some(part) = parts.get_mut(at) else {
+                    break;
+                };
+                let take = room.min(part.len());
+                if mem.write_slice(&part[..take], addr).is_err() {
+                    failed = true;
+                    break;
+                }
+                *part = &part[take..];
+                let Some(next) = addr.checked_add(take as u64) else {
+                    failed = true;
+                    break;
+                };
+                addr = next;
+                room -= take;
+                written += take;
+            }
+            if failed || at == parts.len() {
+                break;
+            }
         }
-        let delivered = if left.is_empty() {
-            packet.len() as u32
+        // A part left over means the buffers were too small or unreadable: return the buffer
+        // empty, which the guest sees as loss.
+        let delivered = if !failed && at == parts.len() {
+            written as u32
         } else {
             0
         };
