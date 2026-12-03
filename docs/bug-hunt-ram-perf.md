@@ -23,28 +23,35 @@ and `cargo clippy` after the fixes.
    a renderer that fails `transfer_read` made the next frame allocate a new one, every frame,
    for as long as it kept failing. The buffer now goes back to `spare` on failure too.
 
+## Fixed, second pass (2026-12-03, later)
+
+3. **The 3D path had no total-byte cap on resources** (M1; `gpu3d.rs`).
+   Per-resource limits still let a guest keep thousands of large ones, and every renderer
+   allocation is host memory outside the guest's. `live` now charges each resource — buffers and
+   blobs exactly, textures at four bytes a texel times the sample count, an estimate — and
+   `MAX_LIVE_BYTES` (8 GiB) refuses past the total with `OUT_OF_MEMORY`, exactly as the 2D path
+   does. Releasing is exact: `UNREF` returns the charge, and re-making a live id frees its old
+   charge before the new one is checked. Covered by a new test (`resources_past_the_renderer_total_
+   are_refused_until_one_is_let_go`); the estimate's looseness against real renderer sizes is a
+   documented shortcut.
+
+4. **A format switch leaked the CPU-converted texture out of egui** (L1; `picture.rs`).
+   egui 0.37 keeps a loaded texture until its manager frees it; dropping the `TextureHandle`
+   when a GPU-readable layout arrived leaked one slot, and its GPU texture, per switch. The
+   paths that drop it now free the id through `ctx.tex_manager()` first.
+
+5. **Each received network frame assembled a fresh `Vec`** (L2; `net.rs`, `send_to_guest`).
+   The header and frame are now written part by part straight into the descriptor chain, so a
+   frame costs the allocator nothing at high packet rates; delivery accounting is unchanged.
+
 ## Observations, ranked
 
-- **M1 — the 3D path has no total-byte cap on resources.** The 2D display holds all resources
-  together under 1 GiB (`gpu.rs`, `MAX_RESOURCE_BYTES`), but the 3D path caps only each
-  resource (`gpu3d.rs`: `MAX_BLOB_BYTES` 4 GiB per blob, `MAX_TEXELS` 1 Gi texels, about 4 GiB,
-  per texture) and their number (`MAX_LIVE_RESOURCES` 65536). A buggy or hostile guest can push
-  the host's real memory far past the guest's: the renderer's allocations are host memory.
-  Suggested shape: an aggregate byte counter next to `live`, refused with `OUT_OF_MEMORY`,
-  released on `UNREF` and blob teardown.
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
   `QUEUE_NOTIFY` sends a `Wake::Queue`; while one drain runs, hundreds can pile up, and each
   is answered by a full disable/pop/enable round over empty queues. Rounds are cheap and no
   memory grows, but coalescing pending `Wake::Queue` messages in `serve` would cut the worker's
   wakeups under a command storm. Left alone: the comment above `drain_control` already trades
   kicks for batched processing, and the win is small.
-- **L1 — the CPU-converted texture is not freed from egui** (`picture.rs`).
-  egui 0.37 frees a texture only through `Context::free_texture`; `Picture::update` drops the
-  `converted` handle when a layout the GPU can read comes along. One texture slot (and its GPU
-  texture) leaks per format switch — rare, bounded, gone at process exit.
-- **L2 — one `Vec` per received network frame** (`devices/src/virtio/net.rs`,
-  `send_to_guest`). Header plus frame are assembled in a fresh buffer each time; a reused
-  member buffer would spare the allocator at high packet rates. Minor.
 - **L3 — DNS waiters survive a dead resolver** (`net/src/nat.rs`). `waiting` entries go away
   when a lookup answers; if a resolver thread dies before answering (its waker failed), the
   name's entry stays. Bounded per name by `max_waiting_per_name`; only pathological cases grow
@@ -90,3 +97,8 @@ and `cargo clippy` after the fixes.
 - gfxstream's own internal limits (M1 assumes none beyond what `rutabaga_gfx` reports).
 - The `gpu3d` fix has no new unit test: the fake renderer would need a failure flag plumbed
   through `setup()`; the change is a match arm that cannot alter the success path.
+- The converted-texture free (4) is unit-untestable without a live egui session; verified by
+  compile and by reading egui 0.37's `TextureManager::free`, which queues the removal delta.
+- The M1 charge (3) estimates textures at four bytes a texel times the sample count: mipmap
+  chains (a third more) and the renderer's own overhead are not counted, so the cap guards the
+  order of magnitude rather than accounting bytes.
