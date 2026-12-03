@@ -44,7 +44,7 @@
 //! Positions are display pixels, key codes are Linux key codes, and angles are degrees. The answer is `ok`, or `error:`
 //! followed by the reason. Unix sockets only; a Windows host will need a named pipe here.
 
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 #[cfg(unix)]
@@ -107,6 +107,9 @@ const WORD_WINDOW_RESIZE: &str = "window-resize";
 const WORD_WINDOW_FULLSCREEN: &str = "window-fullscreen";
 /// Starts each line of what a `shell` command printed, so the answer line after them stands out.
 pub const SHELL_LINE: &str = "| ";
+/// What one command line may hold at most. The protocol is one short line per command, so a
+/// client that streams without newlines must cost this much buffer and nothing more.
+const MAX_LINE_BYTES: u64 = 64 * 1024;
 const MACRO_COMMENT: char = '#';
 /// Starts a line a follower is sent: the command has already been synced once, so it is carried out
 /// and not passed on, which keeps two instances that follow each other from echoing forever.
@@ -1023,11 +1026,24 @@ impl Controller {
 }
 
 /// Answers the commands arriving on one connection until its other end closes.
-pub fn serve(controller: &Controller, reader: impl BufRead, mut writer: impl Write) {
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            break;
+pub fn serve(controller: &Controller, mut reader: impl BufRead, mut writer: impl Write) {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        // `take` bounds one line; the byte past the cap tells a full line from an over-long one.
+        let read = match Read::take(&mut reader, MAX_LINE_BYTES + 1).read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
         };
+        if read as u64 > MAX_LINE_BYTES && !line.ends_with('\n') {
+            // The cap filled mid-line: refuse it, then skip what is left of it without holding it.
+            skip_line_end(&mut reader);
+            let reply = copy::ctl_error(&copy::CTL_LINE_TOO_LONG);
+            if writeln!(writer, "{reply}").is_err() {
+                break;
+            }
+            continue;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -1057,6 +1073,24 @@ pub fn serve(controller: &Controller, reader: impl BufRead, mut writer: impl Wri
         };
         if writeln!(writer, "{reply}").is_err() {
             break;
+        }
+    }
+}
+
+/// Drops what is left of a line after its cap was reached: whole buffers are skipped until one
+/// holds the newline, and only up to and including that newline is consumed. Nothing is kept.
+fn skip_line_end(reader: &mut impl BufRead) {
+    loop {
+        let (skip, stop) = match reader.fill_buf() {
+            Ok([]) | Err(_) => return,
+            Ok(buf) => match buf.iter().position(|&byte| byte == b'\n') {
+                Some(at) => (at + 1, true),
+                None => (buf.len(), false),
+            },
+        };
+        reader.consume(skip);
+        if stop {
+            return;
         }
     }
 }
@@ -1228,6 +1262,28 @@ mod tests {
         controller.occluded.store(true, Ordering::SeqCst);
         let answers = replies(&controller, "window-screenshot /tmp/shot.png");
         assert_eq!(answers, vec![copy::ctl_error(&copy::CTL_WINDOW_OCCLUDED)]);
+    }
+
+    #[test]
+    fn a_command_line_past_the_cap_is_refused_and_the_next_line_still_answers() {
+        // A client that streams without newlines must cost the capped buffer and nothing more,
+        // and skipping the over-long line must not swallow the one that follows it.
+        let controller = controller(None);
+        let flood = "x".repeat(MAX_LINE_BYTES as usize + 1);
+        let commands = format!("{flood}\ntap 1 2\n");
+        assert_eq!(
+            replies(&controller, &commands),
+            [
+                copy::ctl_error(&copy::CTL_LINE_TOO_LONG),
+                copy::CTL_OK.to_owned()
+            ]
+        );
+        // A line of exactly the cap is a command like any other.
+        let exact = "x".repeat(MAX_LINE_BYTES as usize);
+        assert_eq!(
+            replies(&controller, &format!("{exact}\n")),
+            [copy::ctl_error(&copy::CTL_USAGE)]
+        );
     }
 
     #[test]

@@ -446,6 +446,7 @@ pub const CTL_WINDOW_OCCLUDED: &str = "the window is minimized or behind everyth
                                        forward and try again";
 pub const CTL_NO_PICTURE: &str = "the window has nothing to show yet";
 pub const CTL_NO_ADB: &str = "adb is not up yet (or was turned off with --adb-port 0)";
+pub const CTL_LINE_TOO_LONG: &str = "the command line is longer than the control socket accepts";
 
 pub fn ctl_shell_failed(err: &dyn Display) -> String {
     format!("the guest's shell did not answer: {err}")
