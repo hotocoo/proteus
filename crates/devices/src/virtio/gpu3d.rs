@@ -805,13 +805,20 @@ impl Gpu3d {
         // Every byte is overwritten by the read; the buffer is only reused, not cleared.
         let mut pixels = std::mem::take(&mut self.spare);
         pixels.resize(len, 0);
-        self.read_into(shown, &mut pixels)?;
-        Ok(Answer::Frame {
-            width: shown.width,
-            height: shown.height,
-            format: shown.format,
-            pixels,
-        })
+        match self.read_into(shown, &mut pixels) {
+            Ok(()) => Ok(Answer::Frame {
+                width: shown.width,
+                height: shown.height,
+                format: shown.format,
+                pixels,
+            }),
+            // A failed read still hands the buffer back, so a renderer that keeps failing
+            // does not make the next frame allocate a new one.
+            Err(error) => {
+                self.spare = pixels;
+                Err(error)
+            }
+        }
     }
 }
 
