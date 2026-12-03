@@ -70,6 +70,13 @@ If their handshake fails, the host revision moves toward the image's build date.
   separate process with a time limit first.
 - `stream_renderer_teardown` followed by `stream_renderer_init` in the same process works (checked
   with KosmicKrisp), so a guest reboot can get a fresh renderer.
+- When an app's render connection closes, gfxstream destroys that app's Vulkan instance, and the
+  driver's shader disk cache queue goes with it. Its finish barrier is a mutex and a condvar on
+  macOS, and a thread woken from the barrier re-locks the barrier's mutex on its way out - by
+  then the barrier can already be destroyed, and that lock can block for good. The destroy holds
+  the Vulkan loader's lock, so every later `vkCreateInstance` queues behind it and Android stops
+  on its last frame. `packaging/mesa/kosmickrisp-queue-finish-barrier.patch` destroys the barrier
+  only once every queue thread has left it.
 
 ## The two Vulkan drivers (2026-11-19, Apple M4 Max, macOS 26.5)
 

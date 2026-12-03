@@ -1,0 +1,31 @@
+diff --git a/src/util/u_queue.c b/src/util/u_queue.c
+--- a/src/util/u_queue.c
++++ b/src/util/u_queue.c
+@@ -530,8 +530,10 @@
+ util_queue_finish_execute(void *data, void *gdata, int num_thread)
+ {
+    util_barrier *barrier = data;
+-   if (util_barrier_wait(barrier))
+-      util_barrier_destroy(barrier);
++   /* Destroyed by util_queue_finish, not here: on macOS a thread woken from
++    * the barrier's condvar re-acquires the barrier's mutex on its way out of
++    * cnd_wait, and locking a destroyed mutex can block for good. */
++   util_barrier_wait(barrier);
+ }
+ 
+ void
+@@ -744,6 +746,14 @@
+       util_queue_fence_wait(&fences[i]);
+       util_queue_fence_destroy(&fences[i]);
+    }
++   /* The barrier goes away only now, and not when the last thread arrives at
++    * it: a thread that was woken has to return from the barrier's condvar,
++    * and on macOS that means re-acquiring the barrier's mutex - locking a
++    * destroyed mutex there can block for good, wedging this finish (and,
++    * with the Vulkan loader's lock held by the caller of disk_cache_destroy,
++    * every later vkCreateInstance too). By the time a thread has signalled
++    * its fence it has fully left util_barrier_wait. */
++   util_barrier_destroy(&barrier);
+    simple_mtx_unlock(&queue->finish_lock);
+ 
+    free(fences);
