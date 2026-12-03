@@ -95,6 +95,22 @@ walk-up match, list parsing never trusts a line), the net `frames.rs` (the UDP p
 shown inside the frame by the checked parsers, fragments dropped with a documented shortcut)
 and `dhcp.rs` (smoltcp-checked, garbage answered with nothing).
 
+## Fixed, fifth pass: vsock delivery (2026-12-03, later)
+
+11. **A receive buffer the device could not write silently dropped a packet**
+    (`crates/devices/src/virtio/vsock.rs`, `give`).
+    The packet was taken off the queue before the write; when the chain had no writable
+    descriptor, or the write failed halfway, the buffer came back empty and the packet — or its
+    split-off first chunk — was gone, losing stream bytes. Delivery is now all-or-restore: the
+    split happens only after both writes land, and every failure path puts the packet back at
+    the front whole. Covered by a new test (`a_buffer_the_device_cannot_write_keeps_the_packet_whole`).
+
+Fifth-pass coverage, no findings: `balloon.rs` (reports only discard whole host pages inside one
+region, the worker ends on Stop or a dropped channel), `console.rs` (64 KiB per port with oldest
+bytes dropped, control answers capped, an unwritable control buffer leaves its message waiting),
+`snd.rs` (request and period reads bounded by `take`, so per-queue memory is capped by queue
+depth), and the `input.rs`/`blk.rs` paths pass 1 capped are unchanged.
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
