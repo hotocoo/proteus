@@ -642,6 +642,9 @@ pub struct Controller {
     pub gesture: Mutex<()>,
     /// Where requests for the window go, while there is one.
     pub window: Mutex<Option<WindowLink>>,
+    /// Whether the window is minimized or behind everything: macOS then stops waking its loop
+    /// for proxy events, so a request would wait the whole timeout for nothing.
+    pub occluded: AtomicBool,
 }
 
 impl Controller {
@@ -717,6 +720,11 @@ impl Controller {
         &self,
         request: impl FnOnce(mpsc::Sender<Result<(), String>>) -> WindowRequest,
     ) -> Result<(), String> {
+        // A hidden window's event loop sleeps through proxy events until the app is next
+        // active, so say so now instead of making the caller sit out the timeout.
+        if self.occluded.load(Ordering::SeqCst) {
+            return Err(copy::CTL_WINDOW_OCCLUDED.to_owned());
+        }
         let (reply, answer) = mpsc::channel();
         {
             let window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1210,6 +1218,16 @@ mod tests {
         serve(controller, commands.as_bytes(), &mut output);
         let text = String::from_utf8(output).unwrap();
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn window_commands_are_refused_while_the_window_is_hidden() {
+        // macOS stops waking a hidden window's loop, so waiting the whole timeout for a
+        // request it will only deliver when the app is next active helps nobody.
+        let controller = controller(None);
+        controller.occluded.store(true, Ordering::SeqCst);
+        let answers = replies(&controller, "window-screenshot /tmp/shot.png");
+        assert_eq!(answers, vec![copy::ctl_error(&copy::CTL_WINDOW_OCCLUDED)]);
     }
 
     #[test]

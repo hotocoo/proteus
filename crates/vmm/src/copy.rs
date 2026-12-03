@@ -442,6 +442,8 @@ pub const CTL_THREAD: &str = "ctl";
 pub const CTL_OK: &str = "ok";
 pub const CTL_NO_WINDOW: &str = "this emulator has no window";
 pub const CTL_WINDOW_SILENT: &str = "the window did not answer";
+pub const CTL_WINDOW_OCCLUDED: &str = "the window is minimized or behind everything: bring it \
+                                       forward and try again";
 pub const CTL_NO_PICTURE: &str = "the window has nothing to show yet";
 pub const CTL_NO_ADB: &str = "adb is not up yet (or was turned off with --adb-port 0)";
 

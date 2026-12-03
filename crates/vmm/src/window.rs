@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use devices::virtio::gpu::{BYTES_PER_PIXEL, Frame};
@@ -1636,6 +1637,9 @@ impl ApplicationHandler<Notice> for App {
             // macOS reports the window minimized, or behind every other window, this way.
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
+                // Tell the control socket too: macOS stops waking this loop for its proxy
+                // events while hidden, so window requests are refused rather than stalled.
+                self.controller.occluded.store(occluded, Ordering::SeqCst);
                 if !occluded {
                     // Back in sight: draw the frame that waited.
                     self.frame_waiting = true;
