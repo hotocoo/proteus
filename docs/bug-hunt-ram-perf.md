@@ -262,6 +262,18 @@ returns), and the arch crate's unwraps (all in tests).
   window commands outright ("bring it forward and try again") instead of waiting out the
   timeout. The root cause is left alone: it belongs in how winit wakes a hidden app's loop,
   and the queued events drain harmlessly when the app is next active.
+## Fixed, twelfth pass: the local gfxstream build draws black (2026-12-03)
+
+1. **M4 — a locally rebuilt `libgfxstream_backend` composited black layers** (`gfxstream`,
+   `scripts/build-gfxstream.sh`). Swapping the CI-built `gfxstream-out` library (which ships
+   and renders correctly) for one built on this machine by the same script — same pinned
+   revision, same patches — turned the launcher and wallpaper black in host composition
+   while SystemUI and apps' own windows still drew. A/B across six clean instance restarts:
+   the local `-O3` build black twice, the CI build and a `-O1` build correct, minutes apart,
+   same userdata. Cause: Apple clang 21.0.0 miscompiles the compositor's type-punning hot
+   path at `-O3` under strict aliasing; `-O3 -fno-strict-aliasing` renders correctly (tested).
+   The script now passes that flag on non-Windows builds, which also refreshes the CI-cached
+   library. Windows already builds with clang-cl's own flags and is untouched.
 
 ## Audited clean (no action)
 
