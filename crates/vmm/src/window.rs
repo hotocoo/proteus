@@ -427,6 +427,9 @@ struct App {
     refresh_matched: bool,
     /// Whether the window has the keyboard and mouse.
     focused: bool,
+    /// Whether the window is fully hidden (minimized, or behind every other window):
+    /// there is nothing to show frames in, so drawing waits until it is visible again.
+    occluded: bool,
     /// Android's screen turn, in quarter turns, as last reported.
     turns: u8,
     /// The window's last size (logical pixels) with the screen upright and turned sideways, so
@@ -659,6 +662,14 @@ impl App {
 
     /// Uploads the newest frame, lays out the controls and draws everything.
     fn draw(&mut self) {
+        // Hidden behind other windows, or minimized: nothing to show frames in. The newest
+        // frame stays waiting, and coming back to the front draws it. The guest keeps
+        // rendering and the meters keep counting; only the drawing stops, which is what
+        // costs the machine's GPU.
+        if self.occluded {
+            self.frame_waiting = true;
+            return;
+        }
         if self.frame_waiting
             && let Some(shown) = &self.shown
             && let Some(screen) = &self.controller.screen
@@ -1622,6 +1633,17 @@ impl ApplicationHandler<Notice> for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.touch(false),
+            // macOS reports the window minimized, or behind every other window, this way.
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                if !occluded {
+                    // Back in sight: draw the frame that waited.
+                    self.frame_waiting = true;
+                    if let Some(shown) = &self.shown {
+                        shown.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 if !focused {
@@ -1805,6 +1827,7 @@ impl WindowLoop {
             #[cfg(target_os = "macos")]
             refresh_matched: false,
             focused: true,
+            occluded: false,
             turns: 0,
             sizes,
             sizes_file,
