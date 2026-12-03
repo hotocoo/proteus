@@ -510,6 +510,16 @@ where
         .map_err(VmmError::Thread)
 }
 
+/// Sets its flag as the function leaves by any path, so the console input pump lets go of the
+/// input even when the boot fails between starting the pump and running the machine.
+struct ReleasesOnExit(std::sync::Arc<AtomicBool>);
+
+impl Drop for ReleasesOnExit {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The board places the GIC and numbers interrupts by its own constants; make sure the host's GIC agrees.
 #[cfg(target_arch = "aarch64")]
 fn check_gic(chip: &HostIrqchip, highest_spi: u32) -> Result<(), VmmError> {
@@ -786,6 +796,7 @@ pub fn run_in(
 
     // Set when this boot of the machine is over, so that its console pump lets go of the input.
     let input_stop = Arc::new(AtomicBool::new(false));
+    let mut input_release = None;
     let mut bus = MmioBus::default();
     let (output, marker_seen) = MarkerWatch::new(console.output, config.boot_marker.as_deref());
     #[cfg(target_arch = "x86_64")]
@@ -818,6 +829,8 @@ pub fn run_in(
         }
         if let Some(input) = console.input {
             spawn_input_pump(input, serial, Arc::clone(&input_stop))?;
+            // From here on, any early return out of `run_in` must release the pump.
+            input_release = Some(ReleasesOnExit(Arc::clone(&input_stop)));
         }
     }
     #[cfg(target_arch = "aarch64")]
@@ -1049,7 +1062,7 @@ pub fn run_in(
     #[cfg(target_arch = "x86_64")]
     let machine = Machine::new(vm, bus, config.vcpus, ports);
     let stop = machine.run(primary, &controller.power);
-    input_stop.store(true, Ordering::SeqCst);
+    drop(input_release.take());
     let stop = stop?;
     let boot_marker_after = marker_seen
         .get()
