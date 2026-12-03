@@ -174,14 +174,14 @@ impl Picture {
             Some(format) => {
                 let size = (frame.width, frame.height);
                 let shared =
-                    buffer.is_some_and(|buffer| self.show_shared(buffer, size, format, render));
+                    buffer.is_some_and(|buffer| self.show_shared(buffer, size, format, render, ctx));
                 if shared != self.was_shared {
                     self.was_shared = shared;
                     log::debug!("{}", crate::copy::frame_path(shared));
                 }
                 if !shared {
                     self.holding = None;
-                    self.upload(frame, format, render);
+                    self.upload(frame, format, render, ctx);
                 }
             }
             None => {
@@ -212,6 +212,7 @@ impl Picture {
         size: (u32, u32),
         format: wgpu::TextureFormat,
         render: &egui_wgpu::RenderState,
+        ctx: &egui::Context,
     ) -> bool {
         let key = (buffer.id(), format, size);
         let at = match self.shared.iter().position(|made| made.key == key) {
@@ -236,7 +237,7 @@ impl Picture {
             format,
             shared: true,
         });
-        self.converted = None;
+        self.drop_converted(ctx);
         self.holding = Some(Arc::clone(buffer));
         true
     }
@@ -260,6 +261,7 @@ impl Picture {
         frame: &Frame<'_>,
         format: wgpu::TextureFormat,
         render: &egui_wgpu::RenderState,
+        ctx: &egui::Context,
     ) {
         let size = (frame.width, frame.height);
         let extent = wgpu::Extent3d {
@@ -290,7 +292,7 @@ impl Picture {
                 format,
                 shared: false,
             });
-            self.converted = None;
+            self.drop_converted(ctx);
         }
         if let Some(native) = &self.native {
             render.queue.write_texture(
@@ -308,6 +310,14 @@ impl Picture {
                 },
                 extent,
             );
+        }
+    }
+
+    /// Lets go of the CPU-converted texture: egui keeps a texture until its manager frees it,
+    /// so dropping the handle alone would leak its slot at every format switch.
+    fn drop_converted(&mut self, ctx: &egui::Context) {
+        if let Some(gone) = self.converted.take() {
+            ctx.tex_manager().write().free(gone.id());
         }
     }
 
