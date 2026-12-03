@@ -434,7 +434,9 @@ impl Gpu3d {
                     array_size: 1,
                     ..Create3d::default()
                 };
-                self.create_3d(resource, create)
+                self.create_3d(resource, create)?;
+                self.formats.insert(resource, (format, width, height));
+                Ok(Answer::NoData)
             }
             CMD_CREATE_3D => {
                 let resource = body.u32()?;
@@ -668,8 +670,6 @@ impl Gpu3d {
         let created = self.renderer.resource_create_3d(resource, create);
         created.map_err(renderer_failed("resource"))?;
         self.charge(resource, charge);
-        self.formats
-            .insert(resource, (create.format, create.width, create.height));
         Ok(Answer::NoData)
     }
 
@@ -1160,7 +1160,8 @@ mod tests {
     #[test]
     fn resources_past_the_renderer_total_are_refused_until_one_is_let_go() {
         let (mut gpu, _, _) = setup(PAGE as usize);
-        let buffer = |resource, bytes| words(&[resource, PIPE_BUFFER, 1, 0, bytes, 1, 1, 1, 0, 0, 0]);
+        let buffer =
+            |resource, bytes| words(&[resource, PIPE_BUFFER, 1, 0, bytes, 1, 1, 1, 0, 0, 0]);
         let giga = 1u32 << 30; // `MAX_BUFFER_BYTES`: one fits the total eight times.
         for resource in 1..=8u32 {
             assert_eq!(
@@ -1180,7 +1181,10 @@ mod tests {
             Ok(Answer::NoData)
         );
         // Letting one go makes room again, and only for one.
-        assert_eq!(run(&mut gpu, CMD_UNREF, 0, &words(&[1, 0])), Ok(Answer::NoData));
+        assert_eq!(
+            run(&mut gpu, CMD_UNREF, 0, &words(&[1, 0])),
+            Ok(Answer::NoData)
+        );
         assert_eq!(
             run(&mut gpu, CMD_CREATE_3D, 0, &buffer(9, giga)),
             Ok(Answer::NoData)
@@ -1191,7 +1195,12 @@ mod tests {
         );
         // The total is a total: even a small one is refused while it is full.
         assert_eq!(
-            run(&mut gpu, CMD_CREATE_3D, 0, &words(&[11, PIPE_BUFFER, 1, 0, 4096, 1, 1, 1, 0, 0, 0])),
+            run(
+                &mut gpu,
+                CMD_CREATE_3D,
+                0,
+                &words(&[11, PIPE_BUFFER, 1, 0, 4096, 1, 1, 1, 0, 0, 0])
+            ),
             Err(RESP_ERR_OUT_OF_MEMORY)
         );
     }
