@@ -274,6 +274,14 @@ returns), and the arch crate's unwraps (all in tests).
    path at `-O3` under strict aliasing; `-O3 -fno-strict-aliasing` renders correctly (tested).
    The script now passes that flag on non-Windows builds, which also refreshes the CI-cached
    library. Windows already builds with clang-cl's own flags and is untouched.
+   Addendum, same night: the flag did not end the black home screen. Across seven clean
+   restarts, four boots (two CI, one `-O3`, one `-O3` with the flag) came up with the
+   wallpaper and launcher composited black while SystemUI's bars drew; Settings and games,
+   started later, always rendered. `am force-stop com.android.systemui` brings the wallpaper
+   back; a fresh app process always renders, so the layers that draw first at boot are the
+   ones that lose. Suspect: GPU contexts created while the host renderer is still coming up
+   take a path that never produces pixels; the next session should trace what an early
+   context sees differently from a post-boot one.
 
 ## Audited clean (no action)
 
