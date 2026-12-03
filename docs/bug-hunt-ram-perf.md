@@ -181,25 +181,56 @@ longer be kept in step, and the refresh thread leaves when the last `Arc` drops)
     entries instead of the handful of display buffers. The record now happens in the
     `CREATE_2D` path, where the comment always said it belonged.
 
+## Fixed, eleventh pass: the standing observations (2026-12-03, later)
+
+16. **A control client could grow its command line without bound** (was L6; `crates/vmm/src/ctl.rs`,
+    `serve`). The protocol is one short line per command, but `reader.lines()` buffered whatever a
+    connected local process streamed without newlines. Each line is capped at 64 KiB
+    (`MAX_LINE_BYTES`): an over-long line is refused and skipped whole without being held, and the
+    next line is answered as usual (`a_command_line_past_the_cap_is_refused_and_the_next_line_still_answers`).
+    One thread per connection stays: the socket is user-owned, and the cap removes the only
+    unbounded per-connection cost.
+
+17. **A name no resolver answers releases its waiters** (was L3; `crates/net/src/nat.rs`).
+    `waiting` entries went away only when a lookup answered; a resolver thread that died left the
+    name's entry, and its waiters, on the map for the process's life. Each entry now carries a
+    deadline — ten seconds from the newest query joined — and `turn` answers the expired ones
+    `SERVFAIL` and drops them: querying keeps the wait alive, silence ends it. `sleep_for` feeds
+    the deadline so the loop wakes for it (`a_name_no_resolver_answers_releases_its_waiters`).
+
+18. **The audio stream ends with the machine** (was L5; `crates/vmm/src/audio.rs`). The cpal
+    stream's owning thread parked until its output failed, so a stopped machine left silence
+    playing on the host until the process exited. The last `Speaker` now sets the failure flag and
+    unparks the owner through a small `Owned` guard's `Drop`, and the stream goes with the thread.
+    Needs a manual check: stop an instance mid-sound and hear the host output fall silent.
+
+Also closed from the not-verified list:
+
+- **The failed-read `spare` recycle got its test** (`crates/devices/src/virtio/gpu3d.rs`): the
+  fake renderer can answer `transfer_read` with an error (`setup_with`), and
+  `a_failed_read_back_keeps_the_buffer_for_the_next_frame` watches the spare keep its buffer
+  across two failed reads.
+- **The guest Vulkan layer now links and runs on the guest.** `build.sh` ran against the running
+  instance's own `/system/lib64/libc.so` and `libdl.so` (pulled through `ctl shell`, sha-checked),
+  and the `.so` links with `--no-undefined`. Pushed to `/data/local/debug/vulkan` with
+  `debug.vulkan.layers` set, Wuthering Waves' processes log `Loaded layer
+  VK_LAYER_PROTEUS_fewer_round_trips` and ANGLE comes up on it (Vulkan 1.4.363, Virtio-GPU
+  GFXStream); the game reached its activity focused and rendering. One trap worth knowing: the
+  loader finds the file in `/data/local/debug/vulkan`, but an app may not execute a
+  `shell_data_file` — the `.so` must be `chcon`'d to `apk_data_file`, the label app-loaded
+  libraries carry.
+
 ## Observations, ranked
 
 - **M3 — control `window-*` commands stall while the app is hidden** (`window.rs`,
   `ask_window`). A hidden Proteus answers `window-screenshot` / `window-click` after the full
   30 s `WINDOW_REQUEST_TIMEOUT` ("the window did not answer"), yet answers in 0.1 s the
   moment the app is fronted again — winit 0.30.13 on macOS does not deliver proxy events
-  to a hidden app's run loop; they queue until it is next active. Scripts (macros, remote
-  control) must front the app first; the guest and device paths are unaffected. Left alone:
-  the fix belongs in how winit wakes the loop, and the queue drains harmlessly on return.
-- **L3 — DNS waiters survive a dead resolver** (`net/src/nat.rs`). `waiting` entries go away
-  when a lookup answers; if a resolver thread dies before answering (its waker failed), the
-  name's entry stays. Bounded per name by `max_waiting_per_name`; only pathological cases grow
-  the map across many names.
-- **L5 — the audio stream outlives the machine, not the process** (`vmm/src/audio.rs`). After
-  a stop, the cpal stream keeps playing silence until the process exits. Negligible.
-- **L6 — the control socket trusts its client** (`vmm/src/ctl.rs`). One thread per connection
-  and `read_lines` without a line cap: a local process that connects and streams without
-  newlines grows one `String` until it disconnects. The socket is user-owned and the protocol
-  is one short line per command; cap the line if an untrusted local process ever matters.
+  to a hidden app's run loop; they queue until it is next active. Mitigated in `ctl`: the
+  window's `Occluded` flag is mirrored to `Controller::occluded` and `ask_window` refuses
+  window commands outright ("bring it forward and try again") instead of waiting out the
+  timeout. The root cause is left alone: it belongs in how winit wakes a hidden app's loop,
+  and the queued events drain harmlessly when the app is next active.
 
 ## Audited clean (no action)
 
@@ -235,12 +266,10 @@ longer be kept in step, and the refresh thread leaves when the last `Arc` drops)
 
 - The occlusion guard's effect in a real session (needs the GUI: minimize, watch the GPU meter).
 - gfxstream's own internal limits (M1 assumes none beyond what `rutabaga_gfx` reports).
-- The `gpu3d` fix has no new unit test: the fake renderer would need a failure flag plumbed
-  through `setup()`; the change is a match arm that cannot alter the success path.
 - The converted-texture free (4) is unit-untestable without a live egui session; verified by
   compile and by reading egui 0.37's `TextureManager::free`, which queues the removal delta.
 - The M1 charge (3) estimates textures at four bytes a texel times the sample count: mipmap
   chains (a third more) and the renderer's own overhead are not counted, so the cap guards the
   order of magnitude rather than accounting bytes.
-- The layer (6-9) compiles clean for `aarch64-linux-android29` with `-Wall -Wextra -Werror`, but
-  was not linked (needs the guest's own `libc.so`/`libdl.so`) or run on a guest in this session.
+- The layer (6-9) now links against the guest's own libraries and loads inside the game (see the
+  eleventh pass), but its saved round-trips were not measured against the without-layer rate.
