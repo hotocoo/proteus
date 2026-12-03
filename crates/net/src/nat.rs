@@ -48,6 +48,10 @@ const DHCP_CLIENT_PORT: u16 = 68;
 const MAX_DATAGRAM_LEN: usize = 65_535;
 /// Source ports for connections the NAT opens toward the guest: the IANA dynamic range.
 const EPHEMERAL_PORTS: RangeInclusive<u16> = 49_152..=65_535;
+/// How long a name's waiting entries may outlive the newest query joined to them. A resolver
+/// thread that dies leaves its lookups unanswered; past this the waiters are answered
+/// `SERVFAIL` and the map slot released, which is what the guest's own client would do anyway.
+const LOOKUP_WAIT: Duration = Duration::from_secs(10);
 
 /// Turns a host name into addresses. The default asks the host's own resolver.
 pub trait Resolver: Send + Sync {
@@ -293,8 +297,9 @@ struct Worker {
     udp_by_guest_port: HashMap<u16, Token>,
     lookups: SyncSender<Lookup>,
     resolved: Receiver<Resolved>,
-    /// Names being looked up, with the later queries for each that wait for the same answer.
-    waiting: HashMap<String, Vec<Lookup>>,
+    /// Names being looked up, with the later queries for each that wait for the same answer,
+    /// and the deadline past which the name is released unanswered (see `expired_waiters`).
+    waiting: HashMap<String, (Instant, Vec<Lookup>)>,
     /// Whether a datagram too big for one frame was logged already (once is enough).
     oversize_noted: bool,
     adb: Option<TcpListener>,
@@ -628,13 +633,15 @@ impl Worker {
             // Only IPv4 addresses are served; the guest network has no IPv6, and leaving HTTPS records
             // unanswered keeps Encrypted Client Hello keys from reaching the guest.
             self.dns_answer(&query, guest_port, server, Answer::NoData);
-        } else if let Some(waiters) = self.waiting.get_mut(&query.name) {
+        } else if let Some((deadline, waiters)) = self.waiting.get_mut(&query.name) {
             if waiters.len() < self.cfg.max_waiting_per_name {
                 waiters.push(Lookup {
                     query,
                     guest_port,
                     server,
                 });
+                // Querying keeps the wait alive: the deadline bounds silence, not interest.
+                *deadline = Instant::now() + LOOKUP_WAIT;
             } else {
                 self.dns_answer(&query, guest_port, server, Answer::ServerFailure);
             }
@@ -647,7 +654,8 @@ impl Worker {
             });
             match sent {
                 Ok(()) => {
-                    self.waiting.insert(name, Vec::new());
+                    self.waiting
+                        .insert(name, (Instant::now() + LOOKUP_WAIT, Vec::new()));
                 }
                 Err(TrySendError::Full(unsent) | TrySendError::Disconnected(unsent)) => {
                     self.dns_answer(&unsent.query, guest_port, server, Answer::ServerFailure);
@@ -675,11 +683,32 @@ impl Worker {
                 // The host resolver does not say why it failed; an unknown name is by far the usual reason.
                 Err(_) => Answer::NameError,
             };
-            let waiters = self.waiting.remove(&done.lookup.query.name);
+            let waiters = self
+                .waiting
+                .remove(&done.lookup.query.name)
+                .map(|(_, waiters)| waiters);
             for asked in std::iter::once(&done.lookup).chain(waiters.iter().flatten()) {
                 self.dns_answer(&asked.query, asked.guest_port, asked.server, answer);
             }
         }
+    }
+
+    /// Takes the waiters of every name whose lookup went unanswered past its deadline, dropping
+    /// those entries: a dead resolver would otherwise hold the waiters, and the map slot, for
+    /// the process's life.
+    fn expired_waiters(
+        waiting: &mut HashMap<String, (Instant, Vec<Lookup>)>,
+        now: Instant,
+    ) -> Vec<Lookup> {
+        let mut released = Vec::new();
+        waiting.retain(|_, (deadline, waiters)| {
+            if *deadline > now {
+                return true;
+            }
+            released.append(waiters);
+            false
+        });
+        released
     }
 
     // ---- host to guest ----
@@ -1084,6 +1113,15 @@ impl Worker {
         }
         self.ingress();
         self.finish_lookups();
+        // A name no resolver will ever answer stops holding its waiters.
+        for asked in Self::expired_waiters(&mut self.waiting, now) {
+            self.dns_answer(
+                &asked.query,
+                asked.guest_port,
+                asked.server,
+                Answer::ServerFailure,
+            );
+        }
         self.poll_stack();
         self.settle_opening(now);
         self.pump_flows(now);
@@ -1126,11 +1164,13 @@ impl Worker {
             .udp
             .values()
             .map(|peer| peer.last_used + self.cfg.udp_idle_timeout);
+        let waiting = self.waiting.values().map(|(deadline, _)| *deadline);
         let deadline = sniffing
             .chain(late)
             .chain(opening)
             .chain(reaping)
             .chain(udp)
+            .chain(waiting)
             .min()
             .map(|at| at.saturating_duration_since(now));
         [stack, deadline].into_iter().flatten().min()
@@ -1250,6 +1290,28 @@ mod tests {
 
     fn dst(ip: Ipv4Addr) -> SocketAddrV4 {
         SocketAddrV4::new(ip, 80)
+    }
+
+    #[test]
+    fn a_name_no_resolver_answers_releases_its_waiters() {
+        // A resolver thread that died leaves its lookups unanswered; the name's entry must not
+        // sit on the map, holding its waiters, until the process ends.
+        let now = Instant::now();
+        let asked = |name: &str| Lookup {
+            query: dns::parse_query(&dns::tests::query(1, name, dns::TYPE_A)).unwrap(),
+            guest_port: 5300,
+            server: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 53),
+        };
+        let mut waiting = HashMap::new();
+        waiting.insert(
+            "dead.example".to_owned(),
+            (now - Duration::from_millis(1), vec![asked("dead.example")]),
+        );
+        waiting.insert("live.example".to_owned(), (now + LOOKUP_WAIT, Vec::new()));
+        let released = Worker::expired_waiters(&mut waiting, now);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].query.name, "dead.example");
+        assert_eq!(waiting.keys().collect::<Vec<_>>(), vec!["live.example"]);
     }
 
     #[test]
