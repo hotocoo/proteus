@@ -122,6 +122,15 @@ could have), and `mmio.rs` (register pairs assembled without torn state, feature
 frozen at FEATURES_OK, an invalid queue layout refuses activation into NEEDS_RESET, and no
 device indexes its queue vector by an unchecked guest number).
 
+Seventh pass, `nat.rs` read whole, no findings: every table has its cap and its expiry
+(flows, opening, UDP peers, per-name waiters, queued frames, lookups), the resolver threads
+leave when the worker's sender drops — including when `Worker::new` fails after spawning them,
+because the sender drops then too — frame buffers move through a spare pool bounded by the queue
+cap, a partial host write consumes exactly the bytes it wrote from the stack buffer (no loss,
+no duplication), every deadline a flow can hold is also fed to `sleep_for` so the loop never
+spins on it nor sleeps past it, and a failed connect, a reset mid-stream, and an idle peer each
+end in an abort that the reaper turns into a removed table entry.
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
