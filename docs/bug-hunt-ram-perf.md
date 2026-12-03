@@ -111,6 +111,17 @@ bytes dropped, control answers capped, an unwritable control buffer leaves its m
 `snd.rs` (request and period reads bounded by `take`, so per-queue memory is capped by queue
 depth), and the `input.rs`/`blk.rs` paths pass 1 capped are unchanged.
 
+Sixth-pass coverage, no findings: `disk/sparse.rs` (chunk loop bounded by the file's own size —
+a header claiming billions of chunks fails after reading a few, with a test for it; per-chunk
+host memory is inherent to mapping and linear in real chunks), `disk/gpt.rs` (generation side
+only: 128 entries, 36-unit names, CRCs over fixed buffers), `arch/android/` (LZ4 and cpio are
+write-side; `bootimg.rs` parses only fixed headers, every section range checked against the file
+length with checked arithmetic, page size power-of-two enforced), `aarch64.rs` (ESR decode: SAS
+widths 1..8 with sign extension that never shifts by 64, affinity inverse rejects what no vCPU
+could have), and `mmio.rs` (register pairs assembled without torn state, feature negotiation
+frozen at FEATURES_OK, an invalid queue layout refuses activation into NEEDS_RESET, and no
+device indexes its queue vector by an unchecked guest number).
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
