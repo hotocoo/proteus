@@ -163,20 +163,30 @@ stops, and the dump and motion threads end by the `Weak` upgrade pass 1 recorded
 and refresh serialise on one lock, the refresh stops for good the moment the alias can no
 longer be kept in step, and the refresh thread leaves when the last `Arc` drops).
 
+## Fixed, tenth pass: GPU wake and format bookkeeping (2026-12-03, later)
+
+14. **Kicks arriving while the GPU worker was busy each cost their own drain round**
+    (`crates/devices/src/virtio/gpu.rs`, `serve`; was M2).
+    Every guest `QUEUE_NOTIFY` sends a `Wake::Queue`, and during a command storm hundreds
+    pile up while one drain runs; each was then answered by a full disable/pop/enable round
+    over empty queues. `serve` now takes the wakes that piled up (`coalesce`) as part of the
+    round under way: extra kicks cost nothing, their fences are answered after the drain,
+    and a `Stop` found among them ends the loop once the round is done. Covered by a new
+    test (`wakes_piled_up_while_the_worker_was_busy_join_its_round`).
+
+15. **Every 3D resource kept a format entry despite the map being for 2D ones** (was L4;
+    `crates/devices/src/virtio/gpu3d.rs`).
+    `create_3d` recorded format and size for every resource, so a Vulkan game filled the
+    map with textures and buffers `SET_SCANOUT` will never read — up to `MAX_LIVE_RESOURCES`
+    entries instead of the handful of display buffers. The record now happens in the
+    `CREATE_2D` path, where the comment always said it belonged.
+
 ## Observations, ranked
 
-- **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
-  `QUEUE_NOTIFY` sends a `Wake::Queue`; while one drain runs, hundreds can pile up, and each
-  is answered by a full disable/pop/enable round over empty queues. Rounds are cheap and no
-  memory grows, but coalescing pending `Wake::Queue` messages in `serve` would cut the worker's
-  wakeups under a command storm. Left alone: the comment above `drain_control` already trades
-  kicks for batched processing, and the win is small.
 - **L3 — DNS waiters survive a dead resolver** (`net/src/nat.rs`). `waiting` entries go away
   when a lookup answers; if a resolver thread dies before answering (its waker failed), the
   name's entry stays. Bounded per name by `max_waiting_per_name`; only pathological cases grow
   the map across many names.
-- **L4 — `Gpu3d::formats` tracks every resource, not only 2D ones** (`gpu3d.rs`), despite its
-  comment. Bounded by `MAX_LIVE_RESOURCES`; a few MB worst case.
 - **L5 — the audio stream outlives the machine, not the process** (`vmm/src/audio.rs`). After
   a stop, the cpal stream keeps playing silence until the process exits. Negligible.
 - **L6 — the control socket trusts its client** (`vmm/src/ctl.rs`). One thread per connection
