@@ -928,6 +928,8 @@ mod tests {
         blob: Vec<u8>,
         at: usize,
         len: usize,
+        /// `transfer_read` answers an error instead of pixels, to exercise the failed read.
+        reads_fail: bool,
     }
 
     impl Fake {
@@ -982,6 +984,9 @@ mod tests {
             self.note(format!("write {} {}x{}", t.resource, t.width, t.height))
         }
         fn transfer_read(&mut self, t: Transfer, into: Option<&mut [u8]>) -> Result<(), String> {
+            if self.reads_fail {
+                return Err("the fake cannot read back".into());
+            }
             if let Some(into) = into {
                 into.fill(0x7f);
             }
@@ -1041,6 +1046,11 @@ mod tests {
     const PAGE: u64 = 0x4000;
 
     fn setup(blob_len: usize) -> (Gpu3d, Arc<Log>, Arc<Window>) {
+        setup_with(blob_len, false)
+    }
+
+    /// As `setup`; with `reads_fail` the renderer's every read-back fails.
+    fn setup_with(blob_len: usize, reads_fail: bool) -> (Gpu3d, Arc<Log>, Arc<Window>) {
         let log = Arc::new(Log::default());
         // An over-allocation lets the fake hand out a page-aligned pointer.
         let blob = vec![0u8; blob_len + PAGE as usize];
@@ -1050,6 +1060,7 @@ mod tests {
             blob,
             at,
             len: blob_len,
+            reads_fail,
         };
         let window = Arc::new(Window::default());
         let gpu = Gpu3d::new(
@@ -1296,6 +1307,24 @@ mod tests {
         assert_eq!(gpu.read_back_into(&mut slot), Some(Ok(2)));
         assert!(slot.iter().all(|byte| *byte == 0x7f));
         assert_eq!(gpu.read_back_into(&mut slot), None);
+    }
+
+    #[test]
+    fn a_failed_read_back_keeps_the_buffer_for_the_next_frame() {
+        // The spare buffer is taken for every read and only handed back through `recycle` on
+        // success; a renderer that keeps failing must not cost a fresh allocation per frame.
+        let (mut gpu, _, _) = setup_with(PAGE as usize, true);
+        run(&mut gpu, CMD_CREATE_2D, 0, &words(&[5, 2, 64, 32])).unwrap();
+        run(&mut gpu, CMD_SET_SCANOUT, 0, &words(&[0, 0, 64, 32, 0, 5])).unwrap();
+        assert!(gpu.spare.is_empty());
+        run(&mut gpu, CMD_FLUSH, 0, &words(&[0, 0, 64, 32, 5, 0])).unwrap();
+        assert!(gpu.read_back().unwrap().is_err());
+        // The failed read's buffer is back in the spare, sized for the next one.
+        assert_eq!(gpu.spare.len(), 64 * 32 * BYTES_PER_PIXEL as usize);
+        // A second failed read reuses it: still one buffer, still the same size.
+        run(&mut gpu, CMD_FLUSH, 0, &words(&[0, 0, 64, 32, 5, 0])).unwrap();
+        assert!(gpu.read_back().unwrap().is_err());
+        assert_eq!(gpu.spare.len(), 64 * 32 * BYTES_PER_PIXEL as usize);
     }
 
     #[test]
