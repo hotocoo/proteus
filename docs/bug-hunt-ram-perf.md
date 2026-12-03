@@ -86,6 +86,15 @@ Also second-passed with no findings: the HVF backend (exit handling, WFI, sysreg
 kick, drop order), `sni.rs` (panic-free under byte-flip fuzzing already in its tests), and
 `dns.rs` (bounded parsing, every slice checked, response capped at 512 bytes).
 
+Fourth-pass coverage, no findings: `kvm.rs` (slot bookkeeping pairs map/unmap, the kick target
+is set and cleared under one lock so no late kick touches a freed run area), `whp.rs` (partition
+handle is RAII from creation, exit and register buffers carry the 16-byte alignment the
+hypervisor's SSE moves need, the IOAPIC refuses out-of-range pins and read-only bits, and the
+emulator callbacks bound every access size), `policy.rs` (normalised entries, bounded
+walk-up match, list parsing never trusts a line), the net `frames.rs` (the UDP payload slice is
+shown inside the frame by the checked parsers, fragments dropped with a documented shortcut)
+and `dhcp.rs` (smoltcp-checked, garbage answered with nothing).
+
 ## Observations, ranked
 
 - **M2 — kick backlog costs empty drain rounds** (`gpu.rs`, `serve`). Every guest
