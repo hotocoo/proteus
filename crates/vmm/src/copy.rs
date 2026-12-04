@@ -833,7 +833,8 @@ pub mod gui {
     pub const KEYMAP_NEEDS_PATH: &str =
         "Open the game first (its own map is made), or choose a map file in the Key map panel.";
     pub const KEYMAP_EDIT_HINT: &str =
-        "Add a tap or a stick, click where it goes on the screen, then press its key.";
+        "Add a tap or a stick, click where it goes on the screen, then press its key or mouse \
+         button. Drag any marker to move it.";
     pub const CLICK_PLACE: &str = "Click on the screen where it goes.";
     pub const PRESS_KEY: &str = "Press the key for it.";
     pub const STICK_WAYS: [&str; 4] = ["up", "down", "left", "right"];
