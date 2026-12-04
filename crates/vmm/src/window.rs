@@ -197,6 +197,20 @@ fn linux_key(key: KeyCode) -> Option<u16> {
     crate::input::key_code(&key_name(key))
 }
 
+/// How key maps number a mouse button (see `input::button_code`); `None` for one past the names.
+fn button_index(button: MouseButton) -> Option<usize> {
+    let index = match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 3,
+        MouseButton::Forward => 4,
+        // Gaming mice's extra buttons, numbered on from forward.
+        MouseButton::Other(number) => usize::from(number),
+    };
+    crate::input::button_name(index).map(|_| index)
+}
+
 /// The window system's name for a key, which key maps use too.
 pub fn key_name(key: KeyCode) -> String {
     format!("{key:?}")
@@ -1639,19 +1653,32 @@ impl ApplicationHandler<Notice> for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 let over_picture = self.pointer_pixel().is_some();
-                if self.editor.is_some() {
+                if let Some(editor) = self.editor.as_mut() {
+                    // A button other than the left (which clicks the panel) binds while the
+                    // editor waits for a key.
+                    if let Some(name) = button_index(button)
+                        .filter(|_| pressed && button != MouseButton::Left && editor.wants_key())
+                        .and_then(crate::input::button_name)
+                    {
+                        editor.key(name);
+                        if let Some(shown) = &self.shown {
+                            shown.window.request_redraw();
+                        }
+                    }
                     return;
                 }
-                let index = match button {
-                    MouseButton::Left => Some(0),
-                    MouseButton::Right => Some(1),
-                    MouseButton::Middle => Some(2),
-                    _ => None,
-                };
+                let index = button_index(button);
                 let taken = (over_picture || self.grabbed || !pressed)
                     && index
                         .and_then(button_code)
                         .is_some_and(|code| self.mapped(code, pressed));
+                // The mouse's back button is Android's Back, unless the key map has it.
+                if !taken && button == MouseButton::Back {
+                    self.send(Command::Key {
+                        code: crate::input::KEY_BACK,
+                        down: Some(pressed),
+                    });
+                }
                 // The left button is the finger, unless the key map has the mouse or the button.
                 if !taken && !self.grabbed && button == MouseButton::Left {
                     if pressed && !over_picture {
@@ -2114,8 +2141,48 @@ mod tests {
             KeyCode::Delete,
             KeyCode::SuperRight,
             KeyCode::NumpadEnter,
+            KeyCode::F13,
+            KeyCode::F24,
+            KeyCode::NumLock,
+            KeyCode::ScrollLock,
+            KeyCode::Pause,
+            KeyCode::PrintScreen,
+            KeyCode::NumpadEqual,
+            KeyCode::NumpadComma,
+            KeyCode::ContextMenu,
+            KeyCode::IntlBackslash,
+            KeyCode::IntlRo,
+            KeyCode::IntlYen,
+            KeyCode::KanaMode,
+            KeyCode::Lang1,
+            KeyCode::Lang2,
+            KeyCode::AudioVolumeMute,
+            KeyCode::AudioVolumeUp,
+            KeyCode::AudioVolumeDown,
+            KeyCode::MediaPlayPause,
+            KeyCode::MediaTrackNext,
+            KeyCode::MediaTrackPrevious,
+            KeyCode::MediaStop,
         ] {
             assert!(crate::input::is_key(linux_key(key).unwrap()), "{key:?}");
         }
+    }
+
+    #[test]
+    fn every_mouse_button_has_a_name_and_a_code() {
+        for button in [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Back,
+            MouseButton::Forward,
+            MouseButton::Other(5),
+            MouseButton::Other(7),
+        ] {
+            let index = button_index(button).unwrap();
+            assert!(crate::input::button_name(index).is_some(), "{button:?}");
+            assert!(button_code(index).is_some(), "{button:?}");
+        }
+        assert_eq!(button_index(MouseButton::Other(8)), None);
     }
 }

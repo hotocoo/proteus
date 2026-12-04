@@ -1,8 +1,9 @@
 //! Key maps: which keys and mouse movements stand for which touches on the guest's screen.
 //!
 //! A key map is a TOML file. Positions are pixels of the guest's display, and keys are named as in
-//! `input::KEY_NAMES` ("KeyW", "Space", "ShiftLeft"), with "MouseLeft", "MouseRight" and
-//! "MouseMiddle" for the mouse buttons.
+//! `input::KEY_NAMES` ("KeyW", "Space", "ShiftLeft", "F13", "Numpad5"), with "MouseLeft",
+//! "MouseRight", "MouseMiddle", "MouseBack", "MouseForward" and "Mouse6" to "Mouse8" for the mouse
+//! buttons.
 //!
 //! ```toml
 //! size = [1280, 720]        # optional: the screen it was made for; refused on any other
