@@ -224,7 +224,7 @@ pub fn pad_event(control: PadControl, value: f64) -> [InputEvent; 2] {
 
 /// Keys by name and Linux key code. The names are the ones the W3C gives physical keys ("KeyW",
 /// "Space", "ArrowUp"), which is also what the window system calls them; key maps use them too.
-const KEY_NAMES: [(&str, u16); 99] = [
+const KEY_NAMES: [(&str, u16); 131] = [
     ("Escape", 1),
     ("Digit1", 2),
     ("Digit2", 3),
@@ -324,12 +324,50 @@ const KEY_NAMES: [(&str, u16); 99] = [
     ("Delete", 111),
     ("SuperLeft", 125),
     ("SuperRight", 126),
+    ("NumLock", 69),
+    ("ScrollLock", 70),
+    ("IntlBackslash", 86),
+    ("IntlRo", 89),
+    ("KanaMode", 93),
+    ("PrintScreen", 99),
+    ("AudioVolumeMute", 113),
+    ("AudioVolumeDown", 114),
+    ("AudioVolumeUp", 115),
+    ("NumpadEqual", 117),
+    ("Pause", 119),
+    ("NumpadComma", 121),
+    ("Lang1", 122),
+    ("Lang2", 123),
+    ("IntlYen", 124),
+    ("ContextMenu", 127),
+    ("MediaTrackNext", 163),
+    ("MediaPlayPause", 164),
+    ("MediaTrackPrevious", 165),
+    ("MediaStop", 166),
+    ("F13", 183),
+    ("F14", 184),
+    ("F15", 185),
+    ("F16", 186),
+    ("F17", 187),
+    ("F18", 188),
+    ("F19", 189),
+    ("F20", 190),
+    ("F21", 191),
+    ("F22", 192),
+    ("F23", 193),
+    ("F24", 194),
 ];
-/// Mouse buttons, for key maps. The guest's keyboard does not have these.
-const BUTTON_NAMES: [(&str, u16); 3] = [
+/// Mouse buttons, for key maps, in the window system's order: left, right, middle, back (M4),
+/// forward (M5), then the extra buttons of gaming mice. The guest's keyboard does not have these.
+const BUTTON_NAMES: [(&str, u16); 8] = [
     ("MouseLeft", 0x110),
     ("MouseRight", 0x111),
     ("MouseMiddle", 0x112),
+    ("MouseBack", 0x113),
+    ("MouseForward", 0x114),
+    ("Mouse6", 0x115),
+    ("Mouse7", 0x116),
+    ("Mouse8", 0x117),
 ];
 
 /// The Linux key code of the keyboard key with this name.
@@ -344,9 +382,15 @@ pub fn key_or_button_code(name: &str) -> Option<u16> {
     found.map(|(_, code)| *code).or_else(|| key_code(name))
 }
 
-/// The code a key map knows this mouse button by: 0 is the left button, 1 the right, 2 the middle.
+/// The code a key map knows this mouse button by: 0 is the left button, 1 the right, 2 the middle,
+/// 3 back, 4 forward, and on up.
 pub fn button_code(button: usize) -> Option<u16> {
     BUTTON_NAMES.get(button).map(|(_, code)| *code)
+}
+
+/// The name a key map knows this mouse button by, numbered as for `button_code`.
+pub fn button_name(button: usize) -> Option<&'static str> {
+    BUTTON_NAMES.get(button).map(|(name, _)| *name)
 }
 
 /// Whether the keyboard has this key.
