@@ -281,22 +281,7 @@ impl Editor {
             crate::config::EDITOR_MARKER_RGBA[3],
         );
         let stroke = Stroke::new(crate::config::EDITOR_STROKE, Color32::WHITE);
-        for tap in &self.map.tap {
-            let center = to_screen(tap.at);
-            painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                short_name(&tap.key),
-                egui::FontId::proportional(crate::config::EDITOR_LABEL_SIZE),
-                Color32::WHITE,
-            );
-        }
-        for stick in &self.map.stick {
-            let center = to_screen(stick.center);
-            painter.circle_stroke(center, stick.radius as f32 * scale, stroke);
-            painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
-        }
+        // The picture takes clicks first; markers, made after it, sit on top and take drags.
         let response = ui.interact(rect, egui::Id::unique(OVERLAY_ID), egui::Sense::click());
         if response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
@@ -309,11 +294,94 @@ impl Editor {
                 self.click(at);
             }
         }
+        let label = egui::FontId::proportional(crate::config::EDITOR_LABEL_SIZE);
+        for (index, tap) in self.map.tap.iter_mut().enumerate() {
+            drag_marker(
+                ui,
+                (TAP_MARKER_ID, index),
+                &mut tap.at,
+                rect,
+                scale,
+                picture,
+            );
+            let center = to_screen(tap.at);
+            painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                short_name(&tap.key),
+                label.clone(),
+                Color32::WHITE,
+            );
+        }
+        for (index, stick) in self.map.stick.iter_mut().enumerate() {
+            drag_marker(
+                ui,
+                (STICK_MARKER_ID, index),
+                &mut stick.center,
+                rect,
+                scale,
+                picture,
+            );
+            let center = to_screen(stick.center);
+            let reach = stick.radius as f32 * scale;
+            painter.circle_stroke(center, reach, stroke);
+            painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
+            // The four keys where the finger goes for each: up, down, left, right.
+            let ways = [
+                (&stick.up, egui::vec2(0.0, -reach)),
+                (&stick.down, egui::vec2(0.0, reach)),
+                (&stick.left, egui::vec2(-reach, 0.0)),
+                (&stick.right, egui::vec2(reach, 0.0)),
+            ];
+            for (key, offset) in ways {
+                painter.text(
+                    center + offset,
+                    egui::Align2::CENTER_CENTER,
+                    short_name(key),
+                    label.clone(),
+                    Color32::WHITE,
+                );
+            }
+        }
     }
 }
 
 const DISPLAY_KEY: &str = "keymap editor display";
 const OVERLAY_ID: &str = "keymap editor overlay";
+const TAP_MARKER_ID: &str = "keymap editor tap";
+const STICK_MARKER_ID: &str = "keymap editor stick";
+
+/// Lets a marker at `at` (upright guest pixels) be dragged anywhere on the picture shown in
+/// `rect`, `scale` points a pixel.
+fn drag_marker(
+    ui: &mut Ui,
+    id: (&str, usize),
+    at: &mut [u32; 2],
+    rect: Rect,
+    scale: f32,
+    picture: (u32, u32),
+) {
+    let center = Pos2::new(
+        rect.left() + at[0] as f32 * scale,
+        rect.top() + at[1] as f32 * scale,
+    );
+    let grip = Rect::from_center_size(center, egui::Vec2::splat(2.0 * EDITOR_MARKER_RADIUS));
+    let response = ui
+        .interact(
+            grip,
+            egui::Id::unique(OVERLAY_ID).with(id),
+            egui::Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::Grab);
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let x = ((pointer.x - rect.left()) / scale).clamp(0.0, (picture.0.max(1) - 1) as f32);
+        let y = ((pointer.y - rect.top()) / scale).clamp(0.0, (picture.1.max(1) - 1) as f32);
+        *at = [x as u32, y as u32];
+    }
+}
 /// Key names shown on markers lose these window-system prefixes ("KeyW" shows as "W").
 const NAME_PREFIXES: [&str; 2] = ["Key", "Digit"];
 
@@ -440,5 +508,48 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn markers_drag_to_where_the_pointer_lets_go_and_stay_on_the_picture() {
+        let mut editor = Editor {
+            path: PathBuf::new(),
+            map: MapFile::parse(
+                "[[tap]]\nkey = \"Space\"\nat = [100, 100]\n[[stick]]\nup = \"KeyW\"\n\
+                 down = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\ncenter = [300, 300]\n\
+                 radius = 50\n",
+            )
+            .unwrap(),
+            waiting: Waiting::Nothing,
+            status: String::new(),
+            opened: String::new(),
+        };
+        // A 400 by 400 picture shown at half size: a point is two pixels.
+        let picture = (400, 400);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 200.0))
+            .build_ui_state(
+                |ui, editor: &mut Editor| editor.overlay(ui, rect, picture),
+                editor,
+            );
+        harness.run();
+        let drag = |harness: &mut egui_kittest::Harness<'_, Editor>, from: Pos2, to: Pos2| {
+            harness.hover_at(from);
+            harness.run();
+            harness.drag_at(from);
+            harness.run();
+            harness.hover_at(to);
+            harness.run();
+            harness.drop_at(to);
+            harness.run();
+        };
+        drag(&mut harness, Pos2::new(50.0, 50.0), Pos2::new(120.0, 30.0));
+        assert_eq!(harness.state().map.tap[0].at, [240, 60]);
+        // Dragged off the picture, a marker stops at its edge.
+        drag(&mut harness, Pos2::new(150.0, 150.0), Pos2::new(260.0, 180.0));
+        assert_eq!(harness.state().map.stick[0].center, [399, 360]);
+        // A drag is not a click: nothing new was placed.
+        assert_eq!(harness.state().map.tap.len(), 1);
     }
 }
