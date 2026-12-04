@@ -625,6 +625,8 @@ mod tests {
                 },
                 (form, 0.0, 0.0),
             );
+        // A long blocklist path stays inside the panel too.
+        harness.state_mut().0.blocklists = format!("/{}/list.txt", "folder".repeat(40));
         harness.run();
         let (_, inner, content) = *harness.state();
         assert!(content <= inner, "settings: {content} wider than {inner}");
