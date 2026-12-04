@@ -76,6 +76,12 @@ and `cargo clippy` after the fixes.
    `STREAM_RENDERER_FLAGS_VULKAN_EXTERNAL_SYNC`) or a rebuilt guest driver that makes a fresh
    export fence per submit (`createFence` on a fence added to the submit) instead of waiting.
    Both are large; the per-app log from real games (WuWa, HoK, Endfield) should decide it.
+   Upper bound measured: a test-only host build that answered the wait at once (unsafe, never
+   shipped) left SuperTuxKart's tutorial race at the same rate as the shipped behaviour on a
+   144 Hz display (106.7 fps both, six one-second samples each; the waits went from 1.9 s a
+   minute to 0.1 ms). So for this game the stall costs nothing measurable: its frames overlap
+   enough without it. Not worth the guest driver rebuild unless a real game's log shows waits
+   in the hundreds of ms a minute and the same A/B moves its frame rate.
 
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
 
