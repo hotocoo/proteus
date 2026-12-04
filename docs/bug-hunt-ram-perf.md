@@ -42,7 +42,8 @@ and `cargo clippy` after the fixes.
    Not verified: indexed draws' bounds (read, not measured). The saving is shown on a synthetic
    WebGL page only: in this pass's runs (a 12-minute soak of Settings, Aurora and the page),
    Android's own apps created at most one 8 MB heap, so which of them made the 2 to 6 heaps of
-   the earlier runs is not known, and games were not run (scratch cannot run them).
+   the earlier runs is not known. Of games only SuperTuxKart ran (item 3); it created no
+   geometry heap in that boot.
    Host GPU memory on alpha.59, scratch idle with Settings in front: 671 MB of
    `IOAccelerator (graphics)`, 2.3 GB footprint (not a same-session A/B with the 1553 MB above). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
    each heap's peak when its device goes.
@@ -79,14 +80,19 @@ and `cargo clippy` after the fixes.
    Upper bound measured: a test-only host build that answered the wait at once (unsafe, never
    shipped) left SuperTuxKart's tutorial race at the same rate as the shipped behaviour on a
    144 Hz display (106.7 fps both, six one-second samples each; the waits went from 1.9 s a
-   minute to 0.1 ms). So for this game the stall costs nothing measurable: its frames overlap
-   enough without it. Not worth the guest driver rebuild unless a real game's log shows waits
-   in the hundreds of ms a minute and the same A/B moves its frame rate.
-   What holds SuperTuxKart at about 106 fps on the 144 Hz display: the Mac's GPU (82 % device
-   utilisation in `ioreg` during the race) at 1080x2400; the game's guest thread used 23 % of a
-   CPU and the host process about half of one.
+   minute to 0.1 ms). The 106.7 fps was the game's own limit (`max_fps="120"` in its
+   `config.xml`, overshot by its sleep). With it raised to 1000 the A/B was repeated: at
+   1080x2400 / 144 Hz both ran at 144 fps (p99 frame interval 7.4 to 8.9 ms), the waits taking
+   8.6 s a minute with the shipped behaviour (36640 waits, about 4 a frame); at 1440x3200 /
+   120 Hz both ran at 120 fps (p99 8.7 to 9.0 ms), the waits taking 11.0 s a minute. So a game
+   can spend a sixth of its render thread's time in these waits and still hold the display's
+   rate here; the stall only costs frames when the game's own CPU work plus the GPU frame no
+   longer fits a refresh, which SuperTuxKart never reaches on this Mac.
+   SuperTuxKart reaches the display's rate (144 Hz at 1080x2400, 120 Hz at 1440x3200) once its
+   own limit is raised; the emulator is not what held it at 106.7 fps.
    Harness: SuperTuxKart from F-Droid (`org.supertuxkart.stk_312.apk`) on the scratch instance;
-   the first-run prompts lead into the tutorial race with two taps (privacy "No" at 1542,810,
+   set `max_fps="1000"` in `Android/data/org.supertuxkart.stk/files/supertuxkart/home/
+   supertuxkart/config-0.10/config.xml`; the first-run prompts lead into the tutorial race with two taps (privacy "No" at 1542,810,
    tutorial "Yes" at 958,720), and `dumpsys SurfaceFlinger --latency` on its
    `SurfaceView[...](BLAST)` layer gives the frame rate.
 
