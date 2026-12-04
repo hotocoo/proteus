@@ -5,6 +5,37 @@ the VMM core and HVF backend, the NAT, every virtio device, and the window/GUI. 
 what was fixed, and what is left as observations, below. Verified with `cargo test --workspace`
 and `cargo clippy` after the fixes.
 
+## Fixed, fifteenth pass: the driver releases shipped, and the geometry heap (2026-12-04)
+
+1. **H — alpha.55 to alpha.58 did not ship this repository's KosmicKrisp.** `scripts/pack-local.sh`
+   copied whatever driver it was given, and those releases were given Homebrew's build
+   (`/opt/homebrew/Cellar/mesa/26.3.0` in its strings): none of `packaging/mesa/*.patch` (async
+   pipeline builds, fence polling, residency, zeroed images, ...). From alpha.56 it also came
+   without the six X11 libraries Homebrew's build links (`@loader_path/libxcb.1.dylib` and
+   others), so it could not load at all: the GPU check failed ("Cannot add any library for
+   Vulkan loader") and every start fell back to MoltenVK, which lacks OpenGL ES 3.1. Packing now
+   refuses Homebrew's build, bundles the driver's libraries with `scripts/bundle-dylib.py` as
+   `bundle-macos.sh` does, and refuses any shipped library that does not load as packed.
+   Check a release with `otool -L lib64/vulkan/libvulkan_kosmickrisp.dylib` and the instance
+   log's first lines (`the main GPU driver did not start` means the fallback ran).
+
+2. **M — 128 MB of host RAM per Android app that unrolls a draw.** (Item 2 of the fourteenth
+   pass.) `kosmickrisp-small-geometry-heap.patch`: unrolls of direct draws (triangle fans, 8-bit
+   indices, restart, last-vertex flat shading) know their size when recorded, so their bound is
+   counted on the CPU exactly as `poly_setup_unroll_for_draw` allocates (4-byte indices plus
+   16 bytes of alignment each) and they take an 8 MB heap, at most 4 MB per command buffer so two
+   overlapping command buffers still fit. Tessellation, indirect unrolls and anything over the
+   budget still take the 128 MB heap, created only then. Overflow is not caught on the GPU
+   (`printf_abort` compiles to a bare `return`), so the CPU bound is the only guard: checked on
+   the scratch instance with a WebGL page in `webview_shell` (fan of 2000 vertices plus 8-bit
+   indexed fans): the GPU's peak was 23976 bytes against the CPU's bound of 23992. A 3-million
+   vertex fan (36 MB bound) went to the 128 MB heap and drew correctly. The instance log says
+   which heaps a device made (`kosmickrisp: 8 MB geometry heap created`).
+   Not verified: Settings, SystemUI and the launcher made no heap at all in this run, so which of
+   them unrolled in the earlier runs (2 to 6 heaps) is not known; games were not run (scratch
+   cannot run them). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
+   each heap's peak when its device goes.
+
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
 
 1. **H — every release since 2026-11-18 shipped a kernel without the balloon or vsock driver.**
