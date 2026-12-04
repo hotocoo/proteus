@@ -100,6 +100,15 @@ and `cargo clippy` after the fixes.
    made), so the 8 MB blocks are the apps' own `vkAllocateMemory` (block-sized sub-allocators),
    like the frame-sized ones: not attributed by call stack. Note `vmmap` suspends the process
    while it reads it (a 1.4 s frame in that sample).
+   The user's own games, offline: an APFS clone (`cp -c`, copy-on-write, deleted after) of the
+   user's instance data booted headless with every top-level domain on `--blocklist` and the
+   guest's outbound traffic dropped with iptables before any game started (adb still answered;
+   `--no-net` would have turned adb off too). Each game stopped at its sign-in or network screen,
+   so these are title scenes, not gameplay: WuWa (Unreal) at 29.5 fps (its menu cap, p99 frame
+   interval 50 ms) waited about once a frame, 0.29 to 0.35 s a minute; HoK 1586 waits a minute,
+   0.42 s; Endfield logged none (it stopped before drawing much). So the user's games do take the
+   wait path, about once a frame, costing under 1 % of a thread at title load; gameplay was not
+   reachable offline.
    SuperTuxKart reaches the display's rate (144 Hz at 1080x2400, 120 Hz at 1440x3200) once its
    own limit is raised; the emulator is not what held it at 106.7 fps.
    Harness: SuperTuxKart from F-Droid (`org.supertuxkart.stk_312.apk`) on the scratch instance;
