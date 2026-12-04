@@ -729,7 +729,11 @@ impl App {
                 egui::Panel::right(copy::PANEL_ID)
                     .resizable(false)
                     .exact_size(PANEL_WIDTH)
-                    .show(ui, |ui| editor.panel(ui, &mut effects));
+                    // Scrolls like the other panels, so rows wrap inside it instead of
+                    // pushing it over the toolbar.
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| editor.panel(ui, &mut effects))
+                    });
             } else if gui.open.is_some() {
                 egui::Panel::right(copy::PANEL_ID)
                     .resizable(false)
@@ -894,12 +898,7 @@ impl App {
             Effect::EditKeymap => {
                 let path = self.edit_target();
                 match Editor::open(&path) {
-                    Ok(editor) => {
-                        self.use_keymap(None);
-                        self.editor = Some(editor);
-                        self.toolbar_shown = true;
-                        self.gui.open = Some(Panel::Keys);
-                    }
+                    Ok(editor) => self.open_editor(editor),
                     Err(why) => self.gui.set_status(why),
                 }
             }
@@ -1026,12 +1025,17 @@ impl App {
             return;
         }
         match Editor::open(&path) {
-            Ok(editor) => {
-                self.use_keymap(None);
-                self.editor = Some(editor);
-            }
+            Ok(editor) => self.open_editor(editor),
             Err(why) => self.gui.set_status(why),
         }
+    }
+
+    /// The editor shows as the Key map panel, so the panel and the toolbar holding it open with it.
+    fn open_editor(&mut self, editor: Editor) {
+        self.use_keymap(None);
+        self.editor = Some(editor);
+        self.toolbar_shown = true;
+        self.gui.open = Some(Panel::Keys);
     }
 
     /// Android's keyboard came up or went away: the key map stands aside while it is up.
