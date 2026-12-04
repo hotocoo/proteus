@@ -849,6 +849,17 @@ pub mod gui {
 
     pub const ADD_TAP: &str = "Add tap";
     pub const ADD_STICK: &str = "Add stick";
+    pub const ADD_LOOK: &str = "Add camera";
+    pub const CLICK_LOOK: &str =
+        "Click the middle of the area the mouse should drag to turn the camera.";
+    /// Drawn on the camera's marker.
+    pub const LOOK_MARK: &str = "Cam";
+    pub fn look_line(center: [u32; 2]) -> String {
+        format!(
+            "Camera (mouse) at {}, {}; Left Alt frees the pointer",
+            center[0], center[1]
+        )
+    }
     pub const REBIND: &str = "Key";
     pub const REMOVE: &str = "Remove";
     pub const RADIUS: &str = "radius";
