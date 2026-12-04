@@ -24,7 +24,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::config::{KEYMAP_THEN_WAIT, MIN_REMEMBERED_SIDE, PANEL_WIDTH, TOOLBAR_WIDTH};
 use crate::ctl::{Command, Controller};
 use crate::frames::channel_order;
-use crate::gui::{Effect, Gui};
+use crate::gui::{Effect, Gui, Panel};
 use crate::input::button_code;
 use crate::keyedit::Editor;
 use crate::keymap::{self, Mapper, Scroll, Touch};
@@ -824,7 +824,27 @@ impl App {
         for effect in effects {
             self.effect(effect);
         }
+        self.settle_panels();
         self.fit_side();
+    }
+
+    /// Hiding the toolbar hides its panel too, and the key map editor is the Key map panel: closing
+    /// that (its button, another panel's, or Hide) closes the editor, unless it holds unsaved changes.
+    fn settle_panels(&mut self) {
+        if !self.toolbar_shown {
+            self.gui.open = None;
+        }
+        if self.gui.open == Some(Panel::Keys) {
+            return;
+        }
+        match self.editor.as_mut().map(Editor::keeps_open) {
+            Some(true) => {
+                self.toolbar_shown = true;
+                self.gui.open = Some(Panel::Keys);
+            }
+            Some(false) => self.effect(Effect::CloseEditor(None)),
+            None => {}
+        }
     }
 
     /// How wide the controls beside the picture are now: the toolbar or its handle, and an open
@@ -877,6 +897,8 @@ impl App {
                     Ok(editor) => {
                         self.use_keymap(None);
                         self.editor = Some(editor);
+                        self.toolbar_shown = true;
+                        self.gui.open = Some(Panel::Keys);
                     }
                     Err(why) => self.gui.set_status(why),
                 }
@@ -1218,6 +1240,7 @@ impl App {
             Shortcut::NextLayout => self.next_layout(),
             Shortcut::Toolbar => {
                 self.toolbar_shown = !self.toolbar_shown;
+                self.settle_panels();
                 self.draw();
             }
         }

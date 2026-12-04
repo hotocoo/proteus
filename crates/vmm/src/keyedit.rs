@@ -70,6 +70,8 @@ pub struct Editor {
     map: MapFile,
     waiting: Waiting,
     status: String,
+    /// The map as it was opened, to tell whether closing would lose anything.
+    opened: String,
 }
 
 impl Editor {
@@ -83,12 +85,23 @@ impl Editor {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => MapFile::default(),
             Err(err) => return Err(crate::copy::file(path, &err)),
         };
+        let opened = map.to_text().unwrap_or_default();
         Ok(Self {
             path: path.to_owned(),
             map,
             waiting: Waiting::Nothing,
             status: String::new(),
+            opened,
         })
+    }
+
+    /// Whether closing now would lose a change; if it would, the editor says so and stays.
+    pub fn keeps_open(&mut self) -> bool {
+        let changed = self.map.to_text().unwrap_or_default() != self.opened;
+        if changed {
+            self.status = text::UNSAVED.to_owned();
+        }
+        changed
     }
 
     /// Whether the next key press is for the editor.
@@ -324,7 +337,9 @@ mod tests {
             map: MapFile::default(),
             waiting: Waiting::TapPlace,
             status: String::new(),
+            opened: MapFile::default().to_text().unwrap(),
         };
+        assert!(!editor.keeps_open(), "nothing placed yet: closes");
         editor.click([1100, 600]);
         assert!(editor.wants_key());
         editor.key("Space");
@@ -334,6 +349,10 @@ mod tests {
             editor.key(name);
         }
         assert!(!editor.wants_key());
+        assert!(
+            editor.keeps_open(),
+            "a closing editor keeps what was placed"
+        );
         let text = editor.map.to_text().unwrap();
         crate::keymap::Mapper::parse(&text, DISPLAY).unwrap();
         assert_eq!(editor.map.stick[0].left, "KeyA");

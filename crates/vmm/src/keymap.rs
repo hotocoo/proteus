@@ -22,7 +22,7 @@
 //! radius = 100
 //!
 //! [look]                    # a key hands the mouse to a finger that drags the view around
-//! key = "Backquote"
+//! key = "Backquote"         # optional: Left Alt (Option) when left out, as in every map
 //! center = [900, 300]
 //! radius = 250
 //! sensitivity = 1.0
@@ -180,7 +180,8 @@ struct StickEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LookEntry {
-    key: String,
+    /// Leave out for the emulator's own pointer key (`config::POINTER_KEY`), the same in every map.
+    key: Option<String>,
     center: [u32; 2],
     radius: u32,
     sensitivity: Option<f64>,
@@ -433,7 +434,10 @@ impl Mapper {
                     return Err(copy::KEYMAP_BAD_SENSITIVITY.to_owned());
                 }
                 Some(Look {
-                    key: key(&entry.key, &mut used)?,
+                    key: key(
+                        entry.key.as_deref().unwrap_or(crate::config::POINTER_KEY),
+                        &mut used,
+                    )?,
                     center: circle(entry.center, entry.radius, display)?,
                     radius: entry.radius,
                     sensitivity,
@@ -1037,7 +1041,8 @@ mod tests {
 
     #[test]
     fn a_view_turned_from_the_start_puts_its_finger_down_on_the_first_move_and_hold_frees_it() {
-        let text = "[look]\nkey = \"AltLeft\"\ncenter = [900, 300]\nradius = 250\n\
+        // No key named: the emulator's pointer key (Left Alt), the same in every map.
+        let text = "[look]\ncenter = [900, 300]\nradius = 250\n\
                     start = true\nhold = true\n[[tap]]\nkey = \"MouseLeft\"\nat = [1000, 500]\n";
         let mut map = Mapper::parse(text, DISPLAY).unwrap();
         assert!(map.wants_pointer());
