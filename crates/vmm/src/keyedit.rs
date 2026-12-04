@@ -547,7 +547,11 @@ mod tests {
         drag(&mut harness, Pos2::new(50.0, 50.0), Pos2::new(120.0, 30.0));
         assert_eq!(harness.state().map.tap[0].at, [240, 60]);
         // Dragged off the picture, a marker stops at its edge.
-        drag(&mut harness, Pos2::new(150.0, 150.0), Pos2::new(260.0, 180.0));
+        drag(
+            &mut harness,
+            Pos2::new(150.0, 150.0),
+            Pos2::new(260.0, 180.0),
+        );
         assert_eq!(harness.state().map.stick[0].center, [399, 360]);
         // A drag is not a click: nothing new was placed.
         assert_eq!(harness.state().map.tap.len(), 1);
