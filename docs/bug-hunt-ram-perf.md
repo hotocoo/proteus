@@ -42,6 +42,13 @@ and `cargo clippy` after the fixes.
    for a while. On the scratch instance (Settings, launcher, SystemUI only) rendering was intact
    with it, and the heap was not created at all in one run against 2 to 6 heaps in others: only
    some draws (triangle fans, primitive restart, 8-bit indices) create it.
+   The 10.1 MB (x16) and 20.2 MB (x9) blocks are not KosmicKrisp's own: every `kk_alloc_bo`
+   site in the driver is per pool, per query or per allocation the application asks for
+   (`kk_device_memory.c`). Their sizes match one and two 1080x2400 RGBA frames (10.4 MB each), so
+   they are most likely the host side of Android's window buffers. That is 344 MB on the host
+   against 141 MB of guest dma-bufs in total; whether each guest buffer is held twice
+   (ColorBuffer plus a staging copy) is the next thing to check, with `dmabuf_dump` per process
+   against gfxstream's ColorBuffer count.
 
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
