@@ -59,9 +59,13 @@ and `cargo clippy` after the fixes.
    Not depth-stencil buffers (checked): a log of every KosmicKrisp image over 9 MB on the
    scratch instance showed only color images, `R8G8B8A8_UNORM` with usage `0x97`, at 1080x2400
    and at gfxstream's padded 1088x2432, 1088x2368 and 1088x2240; no depth-stencil image came
-   near that size. So each 20.2 MB block is one `vkAllocateMemory` holding two frames, from
-   whoever suballocates (ANGLE's allocator in the guest, or gfxstream's ColorBuffer memory on the
-   host). Next: log `kk_AllocateMemory` sizes with the image bound to each.
+   near that size. Nor two frames per allocation (checked): every `kk_AllocateMemory` over
+   9 MB was one frame, 10,584,064 bytes (88 of them since boot, none dedicated), and the 20.2 MB
+   regions are `vmmap` showing two adjacent one-frame heaps as one. So the host keeps 22 live
+   full-screen frames (8 + 7 x 2, about 222 MB) for Android's 8: 14 extra frames, 141 MB, made on
+   the host side (gfxstream ColorBuffers, compositor targets, or this program's frame hand-off),
+   and frame-size allocations churn (88 since boot). Next: count gfxstream's live ColorBuffers
+   and the window's shared-frame slots against those 22.
 
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
