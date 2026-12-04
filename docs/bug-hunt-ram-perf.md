@@ -56,6 +56,16 @@ and `cargo clippy` after the fixes.
    host side (compositor targets, a format conversion, a Metal staging image). Finding which
    gfxstream or KosmicKrisp path creates them is the next step; at 7 x 20 MB it is the second
    largest host cost after the geometry heaps.
+   Likely cause: window depth-stencil buffers. KosmicKrisp (mesa-26.3.0 `kk_format.c`) has no
+   `D24_UNORM_S8_UINT`, so a 24/8 depth-stencil falls back to `Z32_FLOAT_S8X24_UINT`, 64 bits a
+   pixel: 1080x2400 is 19.8 MiB, and the same 2.1% alignment that makes a 9.9 MiB frame a
+   10.1 MiB block makes it 20.2 MiB. Android's renderer asks for an 8-bit stencil on every window
+   surface (clipping), which ANGLE builds as depth-stencil. KosmicKrisp also exposes one memory
+   type only, with no `LAZILY_ALLOCATED` (Metal `memoryless`) option for attachments that are
+   cleared and discarded each frame. Ways out, cheapest first: confirm the format with a
+   per-image log in `kk_CreateImage`; then either a memoryless memory type for transient
+   depth-stencil, or (host side, in gfxstream) a stencil-only `S8_UINT` image when the guest's
+   depth bits are unused. Either would save about 20 MB per open window, 141 MB here.
 
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
