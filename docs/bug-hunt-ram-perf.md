@@ -27,13 +27,17 @@ and `cargo clippy` after the fixes.
    overlapping command buffers still fit. Tessellation, indirect unrolls and anything over the
    budget still take the 128 MB heap, created only then. Overflow is not caught on the GPU
    (`printf_abort` compiles to a bare `return`), so the CPU bound is the only guard: checked on
-   the scratch instance with a WebGL page in `webview_shell` (fan of 2000 vertices plus 8-bit
-   indexed fans): the GPU's peak was 23976 bytes against the CPU's bound of 23992. A 3-million
-   vertex fan (36 MB bound) went to the 128 MB heap and drew correctly. The instance log says
-   which heaps a device made (`kosmickrisp: 8 MB geometry heap created`).
-   Not verified: Settings, SystemUI and the launcher made no heap at all in this run, so which of
-   them unrolled in the earlier runs (2 to 6 heaps) is not known; games were not run (scratch
-   cannot run them). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
+   the scratch instance with a WebGL page in `webview_shell`: its one unrolled draw, a
+   non-indexed fan of 2000 vertices, peaked at 23976 bytes on the GPU against a CPU bound of
+   23992 (1998 x 12 + 16). A 3-million vertex fan (36 MB bound) went to the 128 MB heap and drew
+   correctly. The instance log says which heaps a device made and why
+   (`kosmickrisp: 8 MB geometry heap created for a direct draw's unroll`; the 128 MB one names
+   tessellation, an indirect draw's unroll, or an unroll over the small heap's budget).
+   Not verified (read, not measured): indexed draws' bounds, bounds summed over several unrolls
+   in one command buffer, and secondary command buffers (the bound is kept per command buffer,
+   the heap's bottom is reset per command buffer on the device's one heap). Settings, SystemUI
+   and the launcher made no heap at all in this run, so which of them unrolled in the earlier
+   runs (2 to 6 heaps) is not known; games were not run (scratch cannot run them). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
    each heap's peak when its device goes.
 
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)

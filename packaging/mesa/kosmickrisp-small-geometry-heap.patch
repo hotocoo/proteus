@@ -35,10 +35,10 @@ index 5773c1f..c768f3b 100644
  
  void kk_cmd_release_dynamic_ds_state(struct kk_cmd_buffer *cmd);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index e606a3d..4935836 100644
+index e606a3d..a9546be 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1029,34 +1029,57 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1029,34 +1029,63 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
     }
  }
  
@@ -54,9 +54,15 @@ index e606a3d..4935836 100644
 + * GPU share its bottom, so two of them must fit at once. */
 +#define KK_SMALL_HEAP_BUDGET_B (KK_SMALL_HEAP_SIZE_B / 2u)
 +
++/* What a heap is made for, said in the log when it is created. */
++struct kk_heap_init {
++   struct kk_cmd_buffer *cmd;
++   const char *why;
++};
++
  static void
 -kk_init_heap(const void *data)
-+kk_create_heap(struct kk_device *dev, struct kk_bo **heap, uint32_t size)
++kk_create_heap(struct kk_device *dev, struct kk_bo **heap, uint32_t size, const char *why)
  {
 -   struct kk_cmd_buffer *cmd = (struct kk_cmd_buffer *)data;
 -   struct kk_device *dev = kk_cmd_buffer_device(cmd);
@@ -75,7 +81,7 @@ index e606a3d..4935836 100644
 +      .base = (*heap)->gpu + sizeof(struct poly_heap),
        .size = size - sizeof(struct poly_heap),
     };
-+   fprintf(stderr, "kosmickrisp: %u MB geometry heap created\n", size >> 20);
++   fprintf(stderr, "kosmickrisp: %u MB geometry heap created for %s\n", size >> 20, why);
  }
  
 -static uint64_t
@@ -83,18 +89,19 @@ index e606a3d..4935836 100644
 +static void
 +kk_init_heap(const void *data)
  {
-+   struct kk_cmd_buffer *cmd = (struct kk_cmd_buffer *)data;
-    struct kk_device *dev = kk_cmd_buffer_device(cmd);
-+   kk_create_heap(dev, &dev->heap, KK_HEAP_SIZE_B);
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   const struct kk_heap_init *init = data;
++   struct kk_device *dev = kk_cmd_buffer_device(init->cmd);
++   kk_create_heap(dev, &dev->heap, KK_HEAP_SIZE_B, init->why);
 +}
  
 -   util_call_once_data(&dev->heap_init_once, kk_init_heap, cmd);
 +static void
 +kk_init_small_heap(const void *data)
 +{
-+   struct kk_cmd_buffer *cmd = (struct kk_cmd_buffer *)data;
-+   struct kk_device *dev = kk_cmd_buffer_device(cmd);
-+   kk_create_heap(dev, &dev->small_heap, KK_SMALL_HEAP_SIZE_B);
++   const struct kk_heap_init *init = data;
++   struct kk_device *dev = kk_cmd_buffer_device(init->cmd);
++   kk_create_heap(dev, &dev->small_heap, KK_SMALL_HEAP_SIZE_B, init->why);
 +}
  
 +/* Frees everything a heap holds the first time a command buffer uses it. */
@@ -109,7 +116,7 @@ index e606a3d..4935836 100644
  
        /* Zeroing the allocated index frees everything. Force compute encoder
         * since this path is only taken by tessellation and unroll which already
-@@ -1069,12 +1092,40 @@ kk_heap(struct kk_cmd_buffer *cmd)
+@@ -1069,12 +1098,43 @@ kk_heap(struct kk_cmd_buffer *cmd)
        mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
                                         MTL_STAGE_DISPATCH);
  
@@ -119,11 +126,12 @@ index e606a3d..4935836 100644
 +}
 +
 +static uint64_t
-+kk_heap(struct kk_cmd_buffer *cmd)
++kk_heap(struct kk_cmd_buffer *cmd, const char *why)
 +{
 +   struct kk_device *dev = kk_cmd_buffer_device(cmd);
 +
-+   util_call_once_data(&dev->heap_init_once, kk_init_heap, cmd);
++   struct kk_heap_init init = {cmd, why};
++   util_call_once_data(&dev->heap_init_once, kk_init_heap, &init);
 +   kk_heap_begin(cmd, dev->heap, &cmd->uses_heap);
  
     return dev->heap->gpu;
@@ -136,7 +144,8 @@ index e606a3d..4935836 100644
 +   struct kk_device *dev = kk_cmd_buffer_device(cmd);
 +
 +   if (bound_B <= KK_SMALL_HEAP_BUDGET_B - cmd->small_heap_bound_B) {
-+      util_call_once_data(&dev->small_heap_init_once, kk_init_small_heap, cmd);
++      struct kk_heap_init init = {cmd, "a direct draw's unroll"};
++      util_call_once_data(&dev->small_heap_init_once, kk_init_small_heap, &init);
 +      if (dev->small_heap) {
 +         kk_heap_begin(cmd, dev->small_heap, &cmd->uses_small_heap);
 +         cmd->small_heap_bound_B += bound_B;
@@ -144,14 +153,24 @@ index e606a3d..4935836 100644
 +      }
 +   }
 +
-+   kk_heap(cmd);
++   kk_heap(cmd, bound_B == UINT64_MAX ? "an indirect draw's unroll"
++                                      : "an unroll over the small heap's budget");
 +   return dev->heap;
 +}
 +
  enum kk_predicate_op : uint16_t {
     /* value > draw_id */
     KK_PREDICATE_GT_DRAW_ID,
-@@ -1545,12 +1596,40 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -1190,7 +1250,7 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+          : POLY_TESS_PARTITIONING_FRACTIONAL_EVEN;
+ 
+    struct poly_tess_params args = {
+-      .heap = kk_heap(cmd),
++      .heap = kk_heap(cmd, "tessellation"),
+       .tcs_stride_el = tcs->info.tess.tcs_output_stride / 4,
+       .statistic = 0u,
+       .input_patch_size = dyn->ts.patch_control_points,
+@@ -1545,12 +1605,40 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
     return true;
  }
  
@@ -193,7 +212,7 @@ index e606a3d..4935836 100644
  
     if (unlikely(!kk_convert_to_indirect_draw(cmd, data)))
        return false;
-@@ -1563,9 +1642,10 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -1563,9 +1651,10 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
     if (unlikely(!out_draws.gpu))
        return false;
  
@@ -205,7 +224,7 @@ index e606a3d..4935836 100644
        .in_draw = data->indirect_command.addr,
        .out_draw = out_draws.gpu,
        .in_draw_stride_el = data->indirect_command.stride / sizeof(uint32_t),
-@@ -1585,8 +1665,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -1585,8 +1674,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  
     data->prim = u_decomposed_prim(data->prim);
     /* TODO_KOSMICKRISP Self-contained until we have rodata at the device. */
