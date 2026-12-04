@@ -35,7 +35,14 @@ install_name_tool -add_rpath @executable_path "$dir/proteus" 2>/dev/null || true
 cp "$gfx" "$dir/libgfxstream_backend.dylib"
 cp "$repo/scripts/install-google.sh" "$dir/install-google.sh"   # the base tarball carries an older one
 cp "$repo"/assets/keymaps/presets/*.toml "$dir/keymaps/"   # game presets added since the base
-cp "$kk" "$dir/lib64/vulkan/libvulkan_kosmickrisp.dylib"
+# Homebrew's KosmicKrisp lacks this repository's patches and links X11 libraries no release
+# carries: alpha.56 to .58 shipped it, it could not load, and every start fell back to MoltenVK.
+if strings "$kk" | grep -q '/Cellar/mesa/'; then
+    echo "pack-local: $kk is Homebrew's KosmicKrisp; build it with scripts/build-kosmickrisp.sh" >&2
+    exit 1
+fi
+# The driver with every library it needs beside it (bundle-dylib.py), as bundle-macos.sh does.
+python3 "$repo/scripts/bundle-dylib.py" "$kk" "$dir/lib64/vulkan" >/dev/null
 # The guest's data grower (guest/f2fs-resize/build.sh) and its licence/source note.
 if [ -n "$f2fs" ] && [ -f "$f2fs/resize.f2fs" ]; then
     cp "$f2fs/resize.f2fs" "$dir/resize.f2fs"
@@ -51,6 +58,12 @@ cp "$KERNEL_DIR"/kernel-arm64 "$KERNEL_DIR"/kernel-arm64.config \
 echo "$tag" > "$dir/proteus.release"
 find "$dir" -name '*.dylib' -exec codesign --sign - --force {} \;
 codesign --sign - --force --entitlements "$repo/packaging/macos/hv.entitlements" "$dir/proteus"
+# Every shipped library must load as packed: one that cannot is skipped at run time without a word
+# beyond the log (the GPU check falls back to the next driver).
+for lib in "$dir"/*.dylib "$dir"/lib64/vulkan/*.dylib; do
+    python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$lib" || {
+        echo "pack-local: $lib does not load" >&2; exit 1; }
+done
 COPYFILE_DISABLE=1 tar -czf "$dir.tar.gz" "$dir"
 grep -qx 'CONFIG_VIRTIO_BALLOON=y' "$dir/kernel-arm64.config"
 sh "$repo/scripts/make-app.sh" "$dir" "${tag#v}" "$out" >/dev/null
