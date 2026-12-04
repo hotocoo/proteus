@@ -5,6 +5,22 @@ the VMM core and HVF backend, the NAT, every virtio device, and the window/GUI. 
 what was fixed, and what is left as observations, below. Verified with `cargo test --workspace`
 and `cargo clippy` after the fixes.
 
+## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
+
+1. **H — every release since 2026-11-18 shipped a kernel without the balloon or vsock driver.**
+   `guest/kernel/emu.fragment` has built `CONFIG_VIRTIO_BALLOON`, `CONFIG_PAGE_REPORTING` and
+   `CONFIG_VIRTIO_VSOCKETS` in since c7f1c2c, but both kernel workflow runs after it failed (the
+   account's Actions were blocked), and releases take the newest *good* run, 9ccff0a's, where the
+   two drivers are modules. The board loads no modules, so the balloon device sat unbound: free
+   page reporting never ran, `host_ram.rs` was never asked to release anything, and every page
+   Android had ever touched stayed charged to the Mac (the user's instance: 8.1 GB in Activity
+   Monitor, 4.3 GB of it compressed, with Android using about 3 GB). vsock was unbound too, so
+   the radio service's modem link never came up. A rerun of the workflow (run 47260123185) built
+   both in; the measurement is in `measurements.md` (4007 MB held against 2238 MB after freeing
+   1.5 GB). The audit's "RAM accounting: audited clean" below checked the host side only; the
+   check that would have caught this is `readlink /sys/bus/virtio/devices/*/driver` in the guest.
+   Releases must ship the kernel of the newest run on `main`, and that run must be green.
+
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
 21. **The async-pipelines patch left whole scenes out for good** (`gfxstream`,
