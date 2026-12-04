@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn markers_drag_to_where_the_pointer_lets_go_and_stay_on_the_picture() {
-        let mut editor = Editor {
+        let editor = Editor {
             path: PathBuf::new(),
             map: MapFile::parse(
                 "[[tap]]\nkey = \"Space\"\nat = [100, 100]\n[[stick]]\nup = \"KeyW\"\n\
