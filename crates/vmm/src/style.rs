@@ -130,6 +130,68 @@ pub fn path(ui: &mut Ui, name: &str, value: &mut String, pick: Pick, hint_text: 
     changed
 }
 
+/// A list of files, one a line in `value`: each shown with a Remove button, then a field and
+/// Add (or Choose…) for another. True when the list changed.
+pub fn path_list(ui: &mut Ui, name: &str, value: &mut String, pick: Pick, hint_text: &str) -> bool {
+    let mut lines: Vec<String> = value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut changed = false;
+    let mut remove = None;
+    for (index, line) in lines.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if ui.small_button(crate::copy::gui::REMOVE_ITEM).clicked() {
+                remove = Some(index);
+            }
+            ui.label(line);
+        });
+    }
+    if let Some(index) = remove {
+        lines.remove(index);
+        changed = true;
+    }
+    // What is being typed for the next entry, kept by egui between frames.
+    let id = ui.scope_id().with(name);
+    let mut adding: String = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let buttons = 2.0 * tune::CHOOSE_WIDTH + tune::GAP;
+        let field_width = (ui.available_width() - buttons - tune::GAP).max(tune::GAP);
+        ui.add(
+            egui::TextEdit::singleline(&mut adding)
+                .hint_text(hint_text)
+                .desired_width(field_width),
+        )
+        .accessible_name(name);
+        let typed = adding.trim().to_owned();
+        if ui
+            .add_enabled(
+                !typed.is_empty(),
+                egui::Button::new(crate::copy::gui::ADD_ITEM),
+            )
+            .clicked()
+        {
+            lines.push(typed);
+            adding.clear();
+            changed = true;
+        }
+        if chooser_available()
+            && ui.button(crate::copy::gui::CHOOSE).clicked()
+            && let Some(chosen) = choose(pick)
+        {
+            lines.push(chosen.display().to_string());
+            changed = true;
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(id, adding));
+    if changed {
+        *value = lines.join("\n");
+    }
+    changed
+}
+
 fn chooser_available() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
