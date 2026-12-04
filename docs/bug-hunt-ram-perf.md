@@ -33,11 +33,18 @@ and `cargo clippy` after the fixes.
    correctly. The instance log says which heaps a device made and why
    (`kosmickrisp: 8 MB geometry heap created for a direct draw's unroll`; the 128 MB one names
    tessellation, an indirect draw's unroll, or an unroll over the small heap's budget).
-   Not verified (read, not measured): indexed draws' bounds, bounds summed over several unrolls
-   in one command buffer, and secondary command buffers (the bound is kept per command buffer,
-   the heap's bottom is reset per command buffer on the device's one heap). Settings, SystemUI
-   and the launcher made no heap at all in this run, so which of them unrolled in the earlier
-   runs (2 to 6 heaps) is not known; games were not run (scratch cannot run them). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
+   Twenty 20000-vertex fans a frame peaked at 239976 bytes against a bound of 239992: every
+   unroll breaks the encoder, and `kk_cmd_buffer_dirty_all_gfx` then clears the heap's use, so
+   the bottom and the bound both start again at each unroll and bounds never sum in practice.
+   A draw over the 4 MB budget logged `128 MB geometry heap created for an unroll over the small
+   heap's budget`. Secondary command buffers are replayed into the primary
+   (`vk_common_CmdExecuteCommands`), so they share its bound.
+   Not verified: indexed draws' bounds (read, not measured). The saving is shown on a synthetic
+   WebGL page only: in this pass's runs (a 12-minute soak of Settings, Aurora and the page),
+   Android's own apps created at most one 8 MB heap, so which of them made the 2 to 6 heaps of
+   the earlier runs is not known, and games were not run (scratch cannot run them).
+   Host GPU memory on alpha.59, scratch idle with Settings in front: 671 MB of
+   `IOAccelerator (graphics)`, 2.3 GB footprint (not a same-session A/B with the 1553 MB above). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
    each heap's peak when its device goes.
 
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
