@@ -21,6 +21,21 @@ and `cargo clippy` after the fixes.
    check that would have caught this is `readlink /sys/bus/virtio/devices/*/driver` in the guest.
    Releases must ship the kernel of the newest run on `main`, and that run must be green.
 
+2. **Open — 128 MB of host RAM per Android app that draws, for a heap it barely uses.**
+   With the balloon fixed, graphics is the largest host cost: 1.55 GB of `IOAccelerator` on an
+   idle scratch instance whose own graphics buffers total 141 MB (`dmabuf_dump`). Of it,
+   128 MB blocks, one per guest Vulkan device (Settings, SystemUI, the launcher...), are
+   KosmicKrisp's tessellation/unroll heap (`kk_init_heap`, `kk_cmd_draw.c`, mesa-26.3.0). It is
+   created the first time a device needs it (ANGLE's triangle fans and primitive restart unroll
+   through it) and freed only with the device: force-stopping Settings dropped 1553 MB to
+   847 MB. Measured on this Mac (scratchpad `mtltest`): a 128 MB Metal heap or buffer costs
+   nothing until it joins a residency set; `requestResidency` charges all 128 MB at once,
+   touched or not, and KosmicKrisp keeps every allocation in its device's residency set. A
+   smaller heap is the fix, but overflow aborts on the GPU (`poly_heap_alloc_offs`), so the size
+   must come from the peak `heap->bottom` in real games (HoK, WuWa, Endfield) first. The 20 MB
+   (x9) and 10 MB (x16) blocks are the next suspects (per-device descriptor tables:
+   `KK_MAX_DESCRIPTORS` is 1 << 20).
+
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
 21. **The async-pipelines patch left whole scenes out for good** (`gfxstream`,
