@@ -41,6 +41,11 @@ if strings "$kk" | grep -q '/Cellar/mesa/'; then
     echo "pack-local: $kk is Homebrew's KosmicKrisp; build it with scripts/build-kosmickrisp.sh" >&2
     exit 1
 fi
+# A build with packaging/mesa/measure/ patches applied is for measuring, not for release.
+if strings "$kk" | grep -q 'geometry heap peak'; then
+    echo "pack-local: $kk carries a measurement patch; rebuild it without packaging/mesa/measure" >&2
+    exit 1
+fi
 # The driver with every library it needs beside it (bundle-dylib.py), as bundle-macos.sh does.
 python3 "$repo/scripts/bundle-dylib.py" "$kk" "$dir/lib64/vulkan" >/dev/null
 # The guest's data grower (guest/f2fs-resize/build.sh) and its licence/source note.
