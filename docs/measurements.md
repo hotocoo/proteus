@@ -11,6 +11,7 @@ RAM under 400 MB on the project's stripped base image.
 | Process start to Android first-stage `init` | 123-128 ms (3 runs) | Apple M-series Mac, HVF, `--boot-timing --headless`, Google's `aosp_cf_arm64_only_phone` 16644040 with this repository's kernel |
 | Looking for a host gamepad at start, when there is none | +130 ms | Same Mac, plain Linux guest: 102 ms without, 232 ms with |
 | Process start to Android `sys.boot_completed`, GPU | 14.2 s, first boot of a new data folder | Apple M4 Max, macOS 26.5, Proteus.app 0.3.0 with KosmicKrisp, headless, polled every 0.5 s over adb |
+| Process start to Android `sys.boot_completed`, GPU, alpha.60 | 4.3-5.3 s (3 of 4 runs; one 10.7 s), existing data folder | `ps`-free wall clock from launch, `getprop` polled every 0.5 s over the ctl socket, headless, 1080x2400, 4 vCPUs, 4 GiB |
 | Host CPU of a running instance, idle | about 5% headless, about 20% with the window; 50-60% for the first minute after boot (Android's own start-up work) | Same Mac, `top`, home screen |
 | Host CPU of a running instance, idle, alpha.60 | 6.4-7.9% of one core headless, 8.0-12.4% with the window (30-60 s windows, home screen, 4-8 min after boot); the window's main thread waits for events between frames | Same kind of Mac, `ps` CPU time, 1080x2400, 4 vCPUs, 4 GiB guest |
 | Guest RAM in use, GPU, 20 s after boot | 1.27 GB (923 MB PSS + 342 MB kernel) | Same Mac, 4 GiB guest, `dumpsys meminfo` |
