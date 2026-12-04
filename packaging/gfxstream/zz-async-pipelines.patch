@@ -1,22 +1,28 @@
 diff --git a/host/vulkan/async_pipelines.h b/host/vulkan/async_pipelines.h
 new file mode 100644
-index 0000000..dd6ac8c
+index 0000000..4685472
 --- /dev/null
 +++ b/host/vulkan/async_pipelines.h
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,373 @@
 +// Graphics pipelines built off the guest's render thread (GFXSTREAM_ASYNC_PIPELINES=1).
 +//
 +// A game makes a pipeline when it first draws with it, and building one (SPIR-V to the driver's
 +// code, then the GPU's) took 5-20 ms, often several in one frame: the guest's frame waited for all
 +// of them. Here vkCreateGraphicsPipelines hands back a stand-in at once and a worker builds the
-+// real pipeline. Until it is built, a command buffer that binds it leaves out its draws (what it
-+// draws shows a few frames late); then it binds the real one. Destroying the pipeline waits for its
-+// build, and destroying what a build reads (shader modules, layouts, render passes, caches) is put
-+// off until the builds that read it are done, as the guest may destroy those as soon as creation
-+// returns.
++// real pipeline, so the builds of a burst overlap with the commands recorded after each create.
++// A bind of a not-yet-built pipeline waits for its build - short, since it has been building
++// since the create - and then records against the real pipeline, so no draw is ever left out.
++// A worker build that fails is
++// retried once by the thread that first binds the pipeline after the failure - what it draws
++// must not stay black for the life of the game just because a build thread could not make it.
++// Destroying the pipeline waits for its build, and destroying what a build reads (shader
++// modules, layouts, render passes, caches) is put off until the pipeline itself is destroyed,
++// as the guest may destroy those as soon as creation returns and an in-place rebuild must still
++// find them.
 +#pragma once
 +
 +#include <condition_variable>
++#include <cstdio>
 +#include <cstdlib>
 +#include <deque>
 +#include <functional>
@@ -43,6 +49,8 @@ index 0000000..dd6ac8c
 +    std::mutex mutex;
 +    std::condition_variable built;
 +    bool done = false;
++    // A worker build that failed has been retried once on the binding thread.
++    bool syncTried = false;
 +    VkPipeline real = VK_NULL_HANDLE;
 +    gfxstream::base::BumpPool pool;
 +    VkGraphicsPipelineCreateInfo info{};
@@ -89,6 +97,19 @@ index 0000000..dd6ac8c
 +        p->done = true;
 +    }
 +    p->built.notify_all();
++    if (result != VK_SUCCESS) {
++        // The objects this build reads stay alive until the pipeline itself is destroyed, so a
++        // later bind can build it in place: a failed worker build is no reason to leave what
++        // this pipeline draws black for the life of the game.
++        fprintf(stderr, "gfxstream: async pipeline build failed (%d); a bind will build it now\n",
++                (int)result);
++    }
++}
++
++// Lets go of the objects one stand-in's build read - its shader modules, layout, render pass
++// and cache - once the pipeline itself is destroyed. Until then a build of that pipeline,
++// whenever it runs, has everything it was made from.
++inline void releaseUses(Pending* p) {
 +    auto& s = state();
 +    std::vector<std::function<void()>> destroy;
 +    {
@@ -105,6 +126,27 @@ index 0000000..dd6ac8c
 +        }
 +    }
 +    for (auto& d : destroy) d();
++}
++
++// Builds a pipeline whose worker build failed, on the thread binding it, once. A build on the
++// binding thread can succeed where the worker's did not (a driver that leans on the caller's
++// thread state); if it fails too, the pipeline is genuinely broken and its draws are left out
++// knowingly, with the reason logged.
++inline VkPipeline buildFailedNow(Pending* p) {
++    std::lock_guard<std::mutex> lock(p->mutex);
++    if (p->real != VK_NULL_HANDLE) return p->real;  // another bind already won
++    if (p->syncTried) return VK_NULL_HANDLE;
++    p->syncTried = true;
++    VkPipeline real = VK_NULL_HANDLE;
++    VkResult result = state().original.vkCreateGraphicsPipelines(p->device, p->cache, 1, &p->info,
++                                                                 nullptr, &real);
++    if (result == VK_SUCCESS) {
++        p->real = real;
++        return real;
++    }
++    fprintf(stderr, "gfxstream: pipeline build failed in place too (%d); its draws are left out\n",
++            (int)result);
++    return VK_NULL_HANDLE;
 +}
 +
 +inline void worker() {
@@ -127,13 +169,7 @@ index 0000000..dd6ac8c
 +    return p->real;
 +}
 +
-+inline bool isDone(Pending* p, VkPipeline* real) {
-+    std::lock_guard<std::mutex> lock(p->mutex);
-+    *real = p->real;
-+    return p->done;
-+}
-+
-+// Destroys `object` now, or, while a build still reads it, once that build is done (`destroy`).
++// Destroys `object` now, or, while a pipeline made from it lives, once that pipeline dies.
 +inline void destroyWhenUnused(uint64_t object, std::function<void()> destroy) {
 +    auto& s = state();
 +    {
@@ -214,15 +250,20 @@ index 0000000..dd6ac8c
 +                                       VkPipeline pipeline) {
 +    auto& s = state();
 +    if (Pending* p = asPending(pipeline)) {
-+        VkPipeline real;
-+        if (!isDone(p, &real)) {
-+            setSkipping(cb, true);
-+            return;
-+        }
++        // Bind waits for the worker's build instead of leaving this command buffer's draws out:
++        // the build started when the pipeline was made, and the commands recorded before this
++        // bind gave it a head start, so the wait left is short. A game that records its command
++        // buffers once and replays them (Unity, Unreal) would replay skipped draws as missing
++        // for the life of the buffer - a world that stays black after its shaders built.
++        VkPipeline real = waitBuilt(p);
 +        if (real == VK_NULL_HANDLE) {
-+            // Its build failed: what it draws is left out for good.
-+            setSkipping(cb, true);
-+            return;
++            // Its worker build failed: build it here once instead of leaving what it draws
++            // black for the life of the game.
++            real = buildFailedNow(p);
++            if (real == VK_NULL_HANDLE) {
++                setSkipping(cb, true);
++                return;
++            }
 +        }
 +        pipeline = real;
 +    }
@@ -242,6 +283,7 @@ index 0000000..dd6ac8c
 +            s.pending.erase(p);
 +        }
 +        if (real != VK_NULL_HANDLE) s.original.vkDestroyPipeline(device, real, alloc);
++        releaseUses(p);
 +        delete p;
 +        return;
 +    }

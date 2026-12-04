@@ -5,6 +5,42 @@ the VMM core and HVF backend, the NAT, every virtio device, and the window/GUI. 
 what was fixed, and what is left as observations, below. Verified with `cargo test --workspace`
 and `cargo clippy` after the fixes.
 
+## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
+
+21. **The async-pipelines patch left whole scenes out for good** (`gfxstream`,
+    `packaging/gfxstream/zz-async-pipelines.patch`).
+    Arknights: Endfield drew its 3D world black while its HUD drew fine, and the black wallpaper
+    and launcher of the twelfth pass have the same cause - not an early context, the first draws.
+    The patch's stand-in pipelines made the host decoder leave out the draws of a command buffer
+    that binds a still-building pipeline. A game that records its command buffers once and replays
+    them (Unity, Unreal) replays those left-out draws as missing forever, and a worker build that
+    failed left the stand-in bound with nothing ever to build into. Binding a pipeline now waits
+    for its build instead: the build started when the pipeline was made, and the commands recorded
+    before the bind gave it a head start, so the wait left is milliseconds, and no draw is ever
+    left out. A worker build that fails is retried once, in place, by the thread that binds the
+    pipeline; a pipeline's build info and everything it reads are kept alive until the pipeline
+    itself is destroyed, so the retry has what it needs; only a pipeline that fails twice has its
+    draws left out, with the reason logged. Endfield's world, the wallpaper, the launcher and the
+    app drawer all draw from the first frame after the fix (screenshots before and after: 5% of
+    pixels lit, 91% lit).
+
+22. **The 100 ms seqno give-up fired continuously in the same games** (same patch).
+    The instance log of the black-world session carried `seqno ... waited 100 ms; went on without
+    it` dozens of times a minute during Endfield - each one a decoder stall of a tenth of a
+    second, the game's frames behind by that much. The give-up spins waiting for a command whose
+    turn came first while the ring that already holds it waits unread behind the spin, and the
+    guest thread that holds the missing turn is itself waiting on the host for an answer the
+    spinning decoder cannot give. With binds waiting on a condition variable instead of skipping
+    and spinning, the decoder keeps up: 100+ give-ups in five minutes before, one in seven
+    minutes after, the same scene.
+
+23. **A checkout drifted from its patch set.**
+    The optimal-tiling-only ASTC rule (Metal has no linear tiling for compressed formats, so
+    requiring it decompresses every texture of every game) lived in the local checkout but in no
+    `packaging/gfxstream` patch, so CI's shipped renderer was not the one that had been tested.
+    It is folded into `astc-optimal-tiling.patch` and `zz-async-pipelines.patch` regenerated;
+    every patch is verified to apply, in order, to a fresh checkout of the pinned revision.
+
 ## Fixed
 
 1. **A hidden window drew every frame anyway** (`crates/vmm/src/window.rs`).
@@ -281,7 +317,9 @@ returns), and the arch crate's unwraps (all in tests).
    back; a fresh app process always renders, so the layers that draw first at boot are the
    ones that lose. Suspect: GPU contexts created while the host renderer is still coming up
    take a path that never produces pixels; the next session should trace what an early
-   context sees differently from a post-boot one.
+   context sees differently from a post-boot one. Resolved the next day by the thirteenth
+   pass, 21: the early layers' draws were left out by the async-pipelines patch, not lost
+   to an early context.
 
 ## Audited clean (no action)
 
