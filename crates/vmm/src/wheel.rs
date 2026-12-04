@@ -67,9 +67,12 @@ impl WheelDrag {
                 }
                 self.gathered += dy;
                 self.gathered_at = Some(now);
-                let (x, y) = (f64::from(at.0), f64::from(at.1));
-                let target = (y + self.gathered).clamp(0.0, bottom);
-                // Near an edge the room left may be under the slop too: then no drag at all.
+                // Near the top or bottom there may be no room for the drag below the pointer: the
+                // finger then starts further in, in the same column, so the whole turn scrolls.
+                let dy = self.gathered.clamp(-bottom, bottom);
+                let x = f64::from(at.0);
+                let y = f64::from(at.1).clamp((-dy).max(0.0), bottom - dy.max(0.0));
+                let target = y + dy;
                 if (target - y).abs() < WHEEL_MIN_DRAG {
                     return None;
                 }
@@ -81,7 +84,7 @@ impl WheelDrag {
                     target,
                     moved: now,
                 });
-                Some(at)
+                Some((at.0, y as u32))
             }
         }
     }
@@ -176,15 +179,19 @@ mod tests {
             wheel.turn((500, 1000), small, 2400, t0 + WHEEL_LIFT_AFTER),
             None
         );
-        // At the picture's edge, with no room to drag past the slop, nothing goes down.
-        assert_eq!(wheel.turn((500, 2399), 500.0, 2400, t0), None);
+        // At the picture's bottom edge, a drag down starts further up so it fits.
+        let mut wheel = WheelDrag::default();
+        assert_eq!(wheel.turn((500, 2399), 500.0, 2400, t0), Some((500, 1899)));
+        assert!(wheel.lift());
+        // And one up from the top starts further down.
+        assert_eq!(wheel.turn((500, 0), -500.0, 2400, t0), Some((500, 500)));
     }
 
     #[test]
-    fn the_finger_stays_on_the_picture() {
+    fn a_turn_near_the_bottom_drags_its_whole_length_on_the_picture() {
         let t0 = Instant::now();
         let mut wheel = WheelDrag::default();
-        wheel.turn((500, 2300), 500.0, 2400, t0);
+        assert_eq!(wheel.turn((500, 2390), 500.0, 2400, t0), Some((500, 1899)));
         let mut at = t0;
         let mut last = Step::Nothing;
         while let Step::Move(x, y) = {
