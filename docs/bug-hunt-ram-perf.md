@@ -108,6 +108,15 @@ and `cargo clippy` after the fixes.
    tutorial "Yes" at 958,720), and `dumpsys SurfaceFlinger --latency` on its
    `SurfaceView[...](BLAST)` layer gives the frame rate.
 
+4. **Checked, no action — idle host CPU.** alpha.60 headless at the home screen, 7 to 8 minutes
+   after boot: 6.4 to 6.9 % of one core (60 s windows). Most of it is the vCPUs running guest
+   code (`hv_trap` in a host profile). The guest at idle takes about 330 timer and 285
+   function-call IPIs a second; ftrace (`events/ipi` with stack traces) puts the IPIs on ordinary
+   cross-CPU wakeups (binder transactions, epoll, futex, RCU, SensorService), plus the
+   `sh`/`dumpsys` that Proteus's orientation poll (every 0.5 s) and foreground-app poll (every
+   1 s) start through adb. A test build with both polls slowed to once an hour measured 2.7 to
+   7.9 % over six windows (mostly 6.8 to 7.9 %): no saving, so the polls stay as they are.
+
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
 
 1. **H — every release since 2026-11-18 shipped a kernel without the balloon or vsock driver.**
