@@ -1,13 +1,14 @@
 //! Editing a key map on the guest's picture: taps and sticks are shown where they touch, placed by
-//! clicking, and bound by pressing a key. The file is written in the format `keymap` reads; parts
-//! of a map the editor does not show (look, walk, tilt, zoom, toggle) are kept as they were.
+//! clicking, dragged to move, and bound by pressing a key or mouse button; the camera (look) is
+//! placed and moved the same way. The file is written in the format `keymap` reads; parts of a map
+//! the editor does not show (walk, tilt, zoom, toggle, a look's key and sensitivity) are kept.
 
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Pos2, Rect, Stroke, Ui};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{EDITOR_MARKER_RADIUS, EDITOR_STICK_RADIUS};
+use crate::config::{EDITOR_LOOK_RADIUS, EDITOR_MARKER_RADIUS, EDITOR_STICK_RADIUS};
 use crate::copy::gui as text;
 use crate::gui::Effect;
 
@@ -30,6 +31,16 @@ pub struct StickEntry {
     pub radius: u32,
 }
 
+/// The mouse-look area: where its finger drags. The key (Left Alt unless the file names one),
+/// sensitivity and the rest are kept as they were.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LookEntry {
+    pub center: [u32; 2],
+    pub radius: u32,
+    #[serde(flatten)]
+    pub rest: toml::Table,
+}
+
 /// A key map as a file: what the editor shows, and the rest kept as it was.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MapFile {
@@ -37,6 +48,9 @@ pub struct MapFile {
     pub tap: Vec<TapEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stick: Vec<StickEntry>,
+    /// The camera the mouse turns; `None` for a map without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<LookEntry>,
     #[serde(flatten)]
     pub rest: toml::Table,
 }
@@ -63,6 +77,8 @@ enum Waiting {
     StickPlace,
     /// Which key pushes the stick at this index this way: 0 up, 1 down, 2 left, 3 right.
     StickKey(usize, usize),
+    /// Where the camera's finger drags from.
+    LookPlace,
 }
 
 pub struct Editor {
@@ -156,6 +172,17 @@ impl Editor {
                 });
                 self.waiting = Waiting::StickKey(self.map.stick.len() - 1, 0);
             }
+            Waiting::LookPlace => {
+                let mut rest = toml::Table::new();
+                // The mouse turns the view as soon as the map loads, as in PC games.
+                rest.insert("start".to_owned(), toml::Value::Boolean(true));
+                self.map.look = Some(LookEntry {
+                    center: at,
+                    radius: EDITOR_LOOK_RADIUS,
+                    rest,
+                });
+                self.waiting = Waiting::Nothing;
+            }
             _ => {}
         }
     }
@@ -165,6 +192,7 @@ impl Editor {
         match self.waiting {
             Waiting::Nothing => text::KEYMAP_EDIT_HINT.to_owned(),
             Waiting::TapPlace | Waiting::StickPlace => text::CLICK_PLACE.to_owned(),
+            Waiting::LookPlace => text::CLICK_LOOK.to_owned(),
             Waiting::TapKey(_) => text::PRESS_KEY.to_owned(),
             Waiting::StickKey(_, way) => text::press_way(text::STICK_WAYS[way]),
         }
@@ -201,6 +229,9 @@ impl Editor {
             if ui.button(text::ADD_STICK).clicked() {
                 self.waiting = Waiting::StickPlace;
             }
+            if self.map.look.is_none() && ui.button(text::ADD_LOOK).clicked() {
+                self.waiting = Waiting::LookPlace;
+            }
         });
         ui.separator();
         let mut remove_tap = None;
@@ -233,6 +264,20 @@ impl Editor {
                 egui::Slider::new(&mut stick.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
                     .text(text::RADIUS),
             );
+        }
+        let mut remove_look = false;
+        if let Some(look) = self.map.look.as_mut() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(text::look_line(look.center));
+                remove_look = ui.small_button(text::REMOVE).clicked();
+            });
+            ui.add(
+                egui::Slider::new(&mut look.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
+                    .text(text::RADIUS),
+            );
+        }
+        if remove_look {
+            self.map.look = None;
         }
         if let Some(index) = remove_tap {
             self.map.tap.remove(index);
@@ -344,6 +389,26 @@ impl Editor {
                 );
             }
         }
+        if let Some(look) = self.map.look.as_mut() {
+            drag_marker(
+                ui,
+                (LOOK_MARKER_ID, 0),
+                &mut look.center,
+                rect,
+                scale,
+                picture,
+            );
+            let center = to_screen(look.center);
+            painter.circle_stroke(center, look.radius as f32 * scale, stroke);
+            painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                text::LOOK_MARK,
+                label.clone(),
+                Color32::WHITE,
+            );
+        }
     }
 }
 
@@ -351,6 +416,7 @@ const DISPLAY_KEY: &str = "keymap editor display";
 const OVERLAY_ID: &str = "keymap editor overlay";
 const TAP_MARKER_ID: &str = "keymap editor tap";
 const STICK_MARKER_ID: &str = "keymap editor stick";
+const LOOK_MARKER_ID: &str = "keymap editor look";
 
 /// Lets a marker at `at` (upright guest pixels) be dragged anywhere on the picture shown in
 /// `rect`, `scale` points a pixel.
@@ -435,7 +501,9 @@ mod tests {
         let map = MapFile::parse(original).unwrap();
         let again = MapFile::parse(&map.to_text().unwrap()).unwrap();
         assert_eq!(again, map);
-        assert!(again.rest.contains_key("look"));
+        let look = again.look.as_ref().unwrap();
+        assert_eq!((look.center, look.radius), ([900, 300], 250));
+        assert_eq!(look.rest["key"].as_str(), Some("Backquote"));
         assert!(again.rest.contains_key("toggle"));
         assert_eq!(again.tap[0].rest["pointer"].as_bool(), Some(true));
         assert!(again.tap[0].rest.contains_key("then"));
@@ -555,5 +623,32 @@ mod tests {
         assert_eq!(harness.state().map.stick[0].center, [399, 360]);
         // A drag is not a click: nothing new was placed.
         assert_eq!(harness.state().map.tap.len(), 1);
+    }
+
+    #[test]
+    fn a_camera_placed_in_the_editor_turns_with_the_mouse_and_alt_frees_it() {
+        let mut editor = Editor {
+            path: PathBuf::new(),
+            map: MapFile::default(),
+            waiting: Waiting::Nothing,
+            status: String::new(),
+            opened: String::new(),
+        };
+        editor.waiting = Waiting::LookPlace;
+        editor.click([900, 400]);
+        assert_eq!(editor.waiting, Waiting::Nothing);
+        let text = editor.map.to_text().unwrap();
+        let mut map = crate::keymap::Mapper::parse(&text, DISPLAY).unwrap();
+        assert!(map.wants_pointer(), "turns the view from the start: {text}");
+        let alt = crate::input::key_code(crate::config::POINTER_KEY).unwrap();
+        map.key(alt, true);
+        assert!(!map.wants_pointer(), "Left Alt frees the pointer");
+        // A camera the file already had keeps what the editor does not show.
+        let kept = MapFile::parse(
+            "[look]\nkey = \"Backquote\"\ncenter = [1, 2]\nradius = 3\nsensitivity = 2.0\n",
+        )
+        .unwrap();
+        let again = kept.to_text().unwrap();
+        assert!(again.contains("key = \"Backquote\"") && again.contains("sensitivity = 2.0"));
     }
 }

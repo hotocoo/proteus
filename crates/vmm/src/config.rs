@@ -453,6 +453,8 @@ pub const EDITOR_STROKE: f32 = 2.0;
 pub const EDITOR_LABEL_SIZE: f32 = 13.0;
 pub const EDITOR_MARKER_RGBA: [u8; 4] = [30, 110, 220, 190];
 pub const EDITOR_STICK_RADIUS: u32 = 100;
+/// How far a new camera area reaches from its middle, in guest pixels: room for a long drag.
+pub const EDITOR_LOOK_RADIUS: u32 = 300;
 pub const EDITOR_STICK_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 20..=400;
 /// The launcher: its window's size, how often it reads the instance list, a new instance's name.
 pub const LAUNCHER_SIZE: (f64, f64) = (720.0, 760.0);
