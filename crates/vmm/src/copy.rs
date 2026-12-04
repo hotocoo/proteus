@@ -849,6 +849,7 @@ pub mod gui {
     pub const RADIUS: &str = "radius";
     pub const SAVE_AND_USE: &str = "Save and use";
     pub const DISCARD: &str = "Close without saving";
+    pub const UNSAVED: &str = "This map has changes: Save and use, or Close without saving.";
 
     pub fn tap_line(key: &str, at: [u32; 2]) -> String {
         format!("Tap {key} at {}, {}", at[0], at[1])

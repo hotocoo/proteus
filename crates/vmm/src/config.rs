@@ -379,7 +379,7 @@ pub const TOOLBAR_HANDLE_WIDTH: f32 = 28.0;
 /// How big the arrow on that strip is drawn, in points.
 pub const TOOLBAR_HANDLE_ARROW_SIZE: f32 = 40.0;
 /// Whether the toolbar starts out beside the picture (else only its handle).
-pub const TOOLBAR_SHOWN_AT_START: bool = true;
+pub const TOOLBAR_SHOWN_AT_START: bool = false;
 /// Whether a fullscreen window moves its monitor to a refresh rate whole game frames fit (144 Hz
 /// to 120 Hz), for even motion; the user's rate comes back on leaving fullscreen.
 pub const MATCH_REFRESH_IN_FULLSCREEN: bool = true;
@@ -560,6 +560,9 @@ pub const FILL_ASPECT_RANGE: std::ops::RangeInclusive<f32> = (1.0 / 3.0)..=3.0;
 /// Apps a release carries beside the program, installed when a data folder first boots, and the
 /// file in the data folder that notes which were.
 pub const BUNDLED_APPS_DIR: &str = "apps";
+/// The key that frees the mouse from a map's camera and captures it again, in every app whose map
+/// turns the view with the mouse; a map's `[look] key` overrides it.
+pub const POINTER_KEY: &str = "AltLeft";
 /// Key maps for particular games a release carries, copied into an instance's key map folder.
 pub const BUNDLED_KEYMAPS_DIR: &str = "keymaps";
 /// How long a key map waits before each `then` tap: long enough for the menu the key's own tap
