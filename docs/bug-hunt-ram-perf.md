@@ -60,9 +60,22 @@ and `cargo clippy` after the fixes.
    plus GPU). Games that present only through the swapchain may never take this path (their
    frame fence comes from `vkQueueSignalReleaseImageANDROID`, which is already asynchronous), so
    `packaging/gfxstream/zz-queue-wait-idle-log.patch` logs, once a minute per app,
-   `gfxstream: <app> waited for its GPU queue to go idle N times in 60 s, M ms in all`. If a
-   game shows up there with large totals, the fix is fence passing (guest kernel parameter plus
-   host sync objects) or a guest driver that waits on a fence from a worker thread instead.
+   `gfxstream: <app> waited for its GPU queue to go idle N times in 60 s, M ms in all`.
+   Games do take it: SuperTuxKart 1.4 (F-Droid, OpenGL ES through ANGLE) racing on the scratch
+   instance at 60 fps waited 6459 times a minute (about 2 a frame), 1.6 to 1.8 s in all; its GPU
+   load there is light, so each wait is short (0.27 ms), and a GPU-heavy game would wait up to
+   its whole GPU frame each time.
+   Why the host cannot simply answer sooner: the guest driver here is built without goldfish
+   sync (`/dev/goldfish_sync` is not in `com.google.cf.vulkan`'s `vulkan.ranchu.so`) and uses
+   virtio-gpu native sync, where a semaphore's sync fd is made once, at `vkCreateSemaphore`
+   (`GFXSTREAM_CREATE_EXPORT_SYNC_VK`), and the host's `asyncWaitForGpuVulkanWithCb` treats the
+   semaphore as a fence it does not know, so the fd signals at once. The idle wait inside the
+   submit is what makes the work finish before anyone waits on that fd; skipping it would let
+   SurfaceFlinger read half-drawn frames. A real fix needs either fence passing (a guest kernel
+   `VIRTGPU_PARAM_CREATE_FENCE_PASSING`, which mainline lacks, plus the host's
+   `STREAM_RENDERER_FLAGS_VULKAN_EXTERNAL_SYNC`) or a rebuilt guest driver that makes a fresh
+   export fence per submit (`createFence` on a fence added to the submit) instead of waiting.
+   Both are large; the per-app log from real games (WuWa, HoK, Endfield) should decide it.
 
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
 
