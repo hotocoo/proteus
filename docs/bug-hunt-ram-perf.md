@@ -47,6 +47,23 @@ and `cargo clippy` after the fixes.
    `IOAccelerator (graphics)`, 2.3 GB footprint (not a same-session A/B with the 1553 MB above). `packaging/mesa/measure/geometry-heap-peak.patch` is rebased on top and logs
    each heap's peak when its device goes.
 
+3. **Open, measured — every drawing app stalls once a frame until the GPU is idle.** Mesa's guest
+   driver (`ResourceTracker::on_vkQueueSubmitTemplate`) answers a submit that signals a sync-fd
+   semaphore or fence (Android's frame fences) with `vkQueueWaitIdle` on the app's own thread,
+   then signals the fd itself. It only takes the cheap route (`vkGetSemaphoreGOOGLE` and a host
+   sync object) when the host offers fence passing (`kParamFencePassing` plus the capset's
+   `externalSync`), which Proteus does not. An instrumented host on the scratch instance counted
+   one wait per frame for Settings, SystemUI, the launcher and WebView (300 in 5 s while
+   scrolling; 0.2 to 0.35 ms each at UI load, about 30 a second and 0.35 ms each for a WebGL
+   page). Each wait also holds the host queue's lock, so the app's next submit waits too. At UI
+   load that is noise; for a GPU-heavy app it removes CPU/GPU overlap (frame time becomes CPU
+   plus GPU). Games that present only through the swapchain may never take this path (their
+   frame fence comes from `vkQueueSignalReleaseImageANDROID`, which is already asynchronous), so
+   `packaging/gfxstream/zz-queue-wait-idle-log.patch` logs, once a minute per app,
+   `gfxstream: <app> waited for its GPU queue to go idle N times in 60 s, M ms in all`. If a
+   game shows up there with large totals, the fix is fence passing (guest kernel parameter plus
+   host sync objects) or a guest driver that waits on a fence from a worker thread instead.
+
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
 
 1. **H — every release since 2026-11-18 shipped a kernel without the balloon or vsock driver.**
