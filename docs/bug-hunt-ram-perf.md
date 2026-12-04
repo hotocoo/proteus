@@ -62,10 +62,16 @@ and `cargo clippy` after the fixes.
    near that size. Nor two frames per allocation (checked): every `kk_AllocateMemory` over
    9 MB was one frame, 10,584,064 bytes (88 of them since boot, none dedicated), and the 20.2 MB
    regions are `vmmap` showing two adjacent one-frame heaps as one. So the host keeps 22 live
-   full-screen frames (8 + 7 x 2, about 222 MB) for Android's 8: 14 extra frames, 141 MB, made on
-   the host side (gfxstream ColorBuffers, compositor targets, or this program's frame hand-off),
-   and frame-size allocations churn (88 since boot). Next: count gfxstream's live ColorBuffers
-   and the window's shared-frame slots against those 22.
+   full-screen frames (8 + 7 x 2, about 222 MB) for Android's 8 shared buffers. Attributed with a
+   call stack on each frame-size `kk_AllocateMemory` (the shipped gfxstream keeps local symbols):
+   26 are gfxstream ColorBuffers (`createVkColorBuffer`, Android's gralloc buffers), 20 are the
+   guest's own `vkAllocateMemory` (images apps and ANGLE make for themselves; they live only on
+   the host, so `dmabuf_dump` never shows them), and the rest are imports that wrap a
+   ColorBuffer's memory rather than allocate (`AndroidNativeBufferInfo::create`: an instrumented
+   gfxstream showed all 47 window images on the sharing path, tiling and memory type matching).
+   No host-side duplicate was found: the extra frames are what Android apps ask for. Cutting
+   them means changing what ANGLE allocates in the guest (offscreen targets per window), which
+   the next pass should look at with ANGLE's feature overrides on the scratch instance.
 
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
