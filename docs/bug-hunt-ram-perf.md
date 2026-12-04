@@ -82,6 +82,13 @@ and `cargo clippy` after the fixes.
    minute to 0.1 ms). So for this game the stall costs nothing measurable: its frames overlap
    enough without it. Not worth the guest driver rebuild unless a real game's log shows waits
    in the hundreds of ms a minute and the same A/B moves its frame rate.
+   What holds SuperTuxKart at about 106 fps on the 144 Hz display: the Mac's GPU (82 % device
+   utilisation in `ioreg` during the race) at 1080x2400; the game's guest thread used 23 % of a
+   CPU and the host process about half of one.
+   Harness: SuperTuxKart from F-Droid (`org.supertuxkart.stk_312.apk`) on the scratch instance;
+   the first-run prompts lead into the tutorial race with two taps (privacy "No" at 1542,810,
+   tutorial "Yes" at 958,720), and `dumpsys SurfaceFlinger --latency` on its
+   `SurfaceView[...](BLAST)` layer gives the frame rate.
 
 ## Fixed, fourteenth pass: the guest never handed memory back (2026-12-04)
 
