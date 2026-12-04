@@ -205,7 +205,7 @@ impl Editor {
         ui.separator();
         let mut remove_tap = None;
         for (index, tap) in self.map.tap.iter().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(text::tap_line(&tap.key, tap.at));
                 if ui.small_button(text::REBIND).clicked() {
                     self.waiting = Waiting::TapKey(index);
@@ -217,7 +217,7 @@ impl Editor {
         }
         let mut remove_stick = None;
         for (index, stick) in self.map.stick.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(text::stick_line(
                     [&stick.up, &stick.down, &stick.left, &stick.right],
                     stick.center,
@@ -246,7 +246,7 @@ impl Editor {
         if !self.status.is_empty() {
             ui.label(&self.status);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button(text::SAVE_AND_USE).clicked() {
                 let display = ui.data(|data| data.get_temp(egui::Id::unique(DISPLAY_KEY)));
                 match self.save(display.unwrap_or_default()) {
@@ -400,5 +400,45 @@ mod tests {
         assert_eq!(short_name("Digit1"), "1");
         assert_eq!(short_name("Space"), "Space");
         assert_eq!(short_name("Key"), "Key");
+    }
+
+    #[test]
+    fn every_row_of_a_long_map_stays_inside_the_panel() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir().join(format!("keyedit-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("com.levelinfinite.sgameGlobal.toml");
+        std::fs::write(
+            &path,
+            "[[tap]]\nkey = \"Space\"\nat = [1988, 922]\n[[tap]]\nkey = \"KeyQ\"\nat = [1663, 943]\n\
+             [[stick]]\nup = \"KeyW\"\ndown = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\n\
+             center = [468, 858]\nradius = 150\n",
+        )
+        .unwrap();
+        let editor = Editor::open(&path).unwrap();
+        let width = crate::config::PANEL_WIDTH;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(width, 900.0))
+            .build_ui_state(
+                |ui, editor: &mut Editor| {
+                    egui::ScrollArea::vertical().show(ui, |ui| editor.panel(ui, &mut Vec::new()));
+                },
+                editor,
+            );
+        harness.run();
+        let buttons = harness.query_all_by_label(text::REMOVE).count();
+        assert_eq!(buttons, 3);
+        for node in harness
+            .query_all_by_label(text::REMOVE)
+            .chain(harness.query_all_by_label(text::REBIND))
+            .chain(harness.query_all_by_label(text::DISCARD))
+        {
+            let rect = node.rect();
+            assert!(
+                rect.min.x >= 0.0 && rect.max.x <= width,
+                "{rect:?} outside {width}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
