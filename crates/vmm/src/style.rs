@@ -146,7 +146,9 @@ pub fn path_list(ui: &mut Ui, name: &str, value: &mut String, pick: Pick, hint_t
             if ui.small_button(crate::copy::gui::REMOVE_ITEM).clicked() {
                 remove = Some(index);
             }
-            ui.label(line);
+            // A long path is cut to the panel's width; all of it shows on hover.
+            ui.add(egui::Label::new(line).truncate())
+                .on_hover_text(line);
         });
     }
     if let Some(index) = remove {
