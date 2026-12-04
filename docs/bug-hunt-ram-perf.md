@@ -88,6 +88,10 @@ and `cargo clippy` after the fixes.
    can spend a sixth of its render thread's time in these waits and still hold the display's
    rate here; the stall only costs frames when the game's own CPU work plus the GPU frame no
    longer fits a refresh, which SuperTuxKart never reaches on this Mac.
+   Soak, alpha.60 as shipped, SuperTuxKart racing 15 minutes at 1080x2400 / 144 Hz: 144 fps
+   throughout (one-second windows, p99 frame interval 7.3 to 9.3 ms), the game's sync_file fds
+   flat at 52 to 55, host footprint 3.2 GB falling to 2.9 GB, and no device loss, no
+   `virtio-gpu: refused`, no seqno give-ups, no driver fallback. First soak on a real game.
    SuperTuxKart reaches the display's rate (144 Hz at 1080x2400, 120 Hz at 1440x3200) once its
    own limit is raised; the emulator is not what held it at 106.7 fps.
    Harness: SuperTuxKart from F-Droid (`org.supertuxkart.stk_312.apk`) on the scratch instance;
