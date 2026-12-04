@@ -16,6 +16,7 @@ RAM under 400 MB on the project's stripped base image.
 | Guest RAM in use, idle at the home screen | 1.30 GB (960 MB PSS + 344 MB kernel) | Same Mac and image, 4 GiB guest, 2 minutes after `sys.boot_completed`, `dumpsys meminfo` |
 
 | Host RAM (Activity Monitor) handed back after the guest frees 1.5 GB | 20 s later: 4007 MB with the kernel releases shipped until alpha.55 (nothing handed back), 2238 MB with the kernel built from `guest/kernel/emu.fragment` (back to the 2266 MB idle figure) | Apple M4 Max, scratch instance, 4 GiB guest, headless, 2026-12-04: 1500 MB of `/dev/urandom` into a tmpfs, then deleted; `top -stats mem` |
+| What handing memory back costs | Old kernel: idle host CPU 7.7%, 3.0-3.5 s of host CPU per 1.5 GB filled and freed. New kernel: 11.2%, 3.7-4.7 s (about 0.5 s a GB returned). The guest's fill took 2.0-2.1 s either way | Same scratch instance and Mac, headless, 2026-12-04, one run each: 30 s idle `ps -o time`, then five rounds of 1500 MB into a tmpfs, delete, 15 s; the idle gap may be the vsock modem link the old kernel never brought up, unconfirmed |
 
 The RAM figure is for Google's unmodified Cuttlefish image, which draws with the CPU and keeps
 telephony and every other service the stripped image removes. The 400 MB budget applies to that
