@@ -1,0 +1,87 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index e606a3d..7a85e7e 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1054,6 +1054,16 @@ kk_heap(struct kk_cmd_buffer *cmd)
+ 
+    util_call_once_data(&dev->heap_init_once, kk_init_heap, cmd);
+ 
++   /* Measurement: the most any command buffer so far has taken, logged as it grows. */
++   {
++      const struct poly_heap *map = (const struct poly_heap *)dev->heap->cpu;
++      uint32_t peak = p_atomic_read(&map->peak);
++      if (peak > dev->heap_peak_logged) {
++         dev->heap_peak_logged = peak;
++         fprintf(stderr, "kosmickrisp: geometry heap peak %u of %u bytes\n", peak, map->size);
++      }
++   }
++
+    /* We need to free all allocations after each command buffer execution */
+    if (!cmd->uses_heap) {
+       uint64_t addr = dev->heap->gpu;
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 2889ee1..df27416 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -8,6 +8,7 @@
+ #include "kk_device.h"
+ 
+ #include "util/u_debug.h"
++#include "poly/geometry.h"
+ 
+ #include "kk_buffer.h"
+ #include "kk_buffer_view.h"
+@@ -415,8 +416,12 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
+    /* Geometry heap */
+-   if (dev->heap)
++   if (dev->heap) {
++      /* How much of it the device ever needed at once, so its size can follow real use. */
++      const struct poly_heap *map = (const struct poly_heap *)dev->heap->cpu;
++      fprintf(stderr, "kosmickrisp: geometry heap peak %u of %u bytes\n", map->peak, map->size);
+       kk_destroy_bo(dev, dev->heap);
++   }
+ 
+    util_dynarray_foreach(&dev->events.bos, struct kk_bo *, bo)
+       kk_destroy_bo(dev, *bo);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 68975b6..01cb293 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -143,6 +143,8 @@ struct kk_device {
+    /* Geomtry heap */
+    struct kk_bo *heap;
+    util_once_flag heap_init_once;
++   /* The geometry heap's peak last logged (measurement only). */
++   uint32_t heap_peak_logged;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
+diff --git a/src/poly/geometry.h b/src/poly/geometry.h
+index 2d4e596..d77750b 100644
+--- a/src/poly/geometry.h
++++ b/src/poly/geometry.h
+@@ -111,9 +111,12 @@ poly_gs_index_size(enum poly_gs_shape shape)
+ struct poly_heap {
+    DEVICE(uchar) base;
+    uint32_t bottom, size;
++   /* The most any one command buffer has taken (the bottom goes back to 0 for each), for sizing
++    * the heap from real use; padded so what follows stays 16-byte aligned. */
++   uint32_t peak, pad[3];
+ } PACKED;
+-static_assert(sizeof(struct poly_heap) == 4 * 4,
+-              "struct poly_heap must be 4 words");
++static_assert(sizeof(struct poly_heap) == 8 * 4,
++              "struct poly_heap must be 8 words");
+ 
+ #ifdef __OPENCL_VERSION__
+ static inline uint
+@@ -124,6 +127,7 @@ poly_heap_alloc_offs(global struct poly_heap *heap, uint size_B, uint align_B)
+    uint offs = atomic_fetch_add((volatile atomic_uint *)(&heap->bottom),
+                                 size_B + align_B);
+    offs = align(offs, align_B);
++   atomic_fetch_max((volatile atomic_uint *)(&heap->peak), offs + size_B);
+ 
+    /* Use printf+abort because assert is stripped from release builds. */
+    if (heap->bottom >= heap->size) {

@@ -35,6 +35,13 @@ and `cargo clippy` after the fixes.
    must come from the peak `heap->bottom` in real games (HoK, WuWa, Endfield) first. The 20 MB
    (x9) and 10 MB (x16) blocks are the next suspects (per-device descriptor tables:
    `KK_MAX_DESCRIPTORS` is 1 << 20).
+   Measuring it: `packaging/mesa/measure/geometry-heap-peak.patch` (not applied by
+   `scripts/build-kosmickrisp.sh`, which takes only `packaging/mesa/*.patch`) records the most
+   any command buffer took and prints `kosmickrisp: geometry heap peak N of M bytes` to the
+   instance log as it grows. Apply it on top of the shipped patches, build, and play the games
+   for a while. On the scratch instance (Settings, launcher, SystemUI only) rendering was intact
+   with it, and the heap was not created at all in one run against 2 to 6 heaps in others: only
+   some draws (triangle fans, primitive restart, 8-bit indices) create it.
 
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
