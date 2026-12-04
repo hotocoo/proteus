@@ -199,6 +199,22 @@ fn linux_key(key: KeyCode) -> Option<u16> {
     crate::input::key_code(&key_name(key))
 }
 
+/// Whether the toolbar should be out with the pointer `x` points from the window's left edge:
+/// it comes out at the edge and goes back past it, unless pinned. While the mouse is busy (turning
+/// a view, or holding a finger down in a drag) it stays as it is, so a drag that reaches the edge
+/// does not pull it out over the game.
+fn toolbar_wanted(x: f32, shown: bool, pinned: bool, busy: bool) -> bool {
+    if busy {
+        shown
+    } else if x <= crate::config::TOOLBAR_REVEAL_EDGE {
+        true
+    } else if x > TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN {
+        pinned
+    } else {
+        shown
+    }
+}
+
 /// How key maps number a mouse button (see `input::button_code`); `None` for one past the names.
 fn button_index(button: MouseButton) -> Option<usize> {
     let index = match button {
@@ -870,15 +886,12 @@ impl App {
         let Some(point) = self.pointer_points() else {
             return;
         };
-        let shown = if self.grabbed {
-            self.toolbar_pinned
-        } else if point.x <= crate::config::TOOLBAR_REVEAL_EDGE {
-            true
-        } else if point.x > TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN {
-            self.toolbar_pinned
-        } else {
-            self.toolbar_shown
-        };
+        let shown = toolbar_wanted(
+            point.x,
+            self.toolbar_shown,
+            self.toolbar_pinned,
+            self.grabbed || self.touching,
+        );
         if shown != self.toolbar_shown {
             self.toolbar_shown = shown;
             if let Some(shown) = &self.shown {
@@ -2194,6 +2207,30 @@ mod tests {
         ] {
             assert!(crate::input::is_key(linux_key(key).unwrap()), "{key:?}");
         }
+    }
+
+    #[test]
+    fn the_toolbar_comes_out_at_the_left_edge_and_not_during_a_drag() {
+        let edge = crate::config::TOOLBAR_REVEAL_EDGE;
+        let past = TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN + 1.0;
+        assert!(toolbar_wanted(edge, false, false, false), "out at the edge");
+        assert!(
+            toolbar_wanted(TOOLBAR_WIDTH, true, false, false),
+            "stays while over it"
+        );
+        assert!(
+            !toolbar_wanted(past, true, false, false),
+            "goes back past it"
+        );
+        assert!(toolbar_wanted(past, true, true, false), "pinned stays");
+        assert!(
+            !toolbar_wanted(edge, false, false, true),
+            "a drag to the edge leaves it in"
+        );
+        assert!(
+            toolbar_wanted(past, true, false, true),
+            "and does not hide it either"
+        );
     }
 
     #[test]
