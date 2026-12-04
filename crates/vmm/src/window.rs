@@ -418,6 +418,8 @@ struct App {
     toolbar_pinned: bool,
     /// The finger the wheel scrolls with, while there is no key map.
     wheel: crate::wheel::WheelDrag,
+    /// Whether Num Lock is on in Android, as far as the keys sent there say.
+    num_lock: bool,
     #[cfg(target_os = "macos")]
     /// Whether the monitor's refresh rate was changed for fullscreen, to be put back after.
     refresh_matched: bool,
@@ -1490,6 +1492,16 @@ impl App {
             } else {
                 self.held.remove(&code);
             }
+            if down && code == crate::input::KEY_NUMLOCK {
+                self.num_lock = !self.num_lock;
+            } else if down && !self.num_lock && crate::input::needs_num_lock(code) {
+                // Turned on for the first keypad digit, so it types one.
+                self.num_lock = true;
+                self.send(Command::Key {
+                    code: crate::input::KEY_NUMLOCK,
+                    down: None,
+                });
+            }
             self.send(Command::Key {
                 code,
                 down: Some(down),
@@ -1920,6 +1932,7 @@ impl WindowLoop {
             toolbar_shown: false,
             toolbar_pinned: false,
             wheel: crate::wheel::WheelDrag::default(),
+            num_lock: false,
             #[cfg(target_os = "macos")]
             refresh_matched: false,
             focused: true,

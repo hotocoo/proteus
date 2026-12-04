@@ -393,6 +393,15 @@ pub fn button_name(button: usize) -> Option<&'static str> {
     BUTTON_NAMES.get(button).map(|(name, _)| *name)
 }
 
+/// `KEY_NUMLOCK`. Android starts a keyboard with Num Lock off, which turns the keypad's digits
+/// into arrows and paging keys, and a Mac keyboard has no Num Lock key to turn it on.
+pub const KEY_NUMLOCK: u16 = 69;
+
+/// Whether this keypad key types a digit or the decimal point only with Num Lock on.
+pub fn needs_num_lock(code: u16) -> bool {
+    matches!(code, 71..=73 | 75..=77 | 79..=83)
+}
+
 /// Whether the keyboard has this key.
 pub fn is_key(code: u16) -> bool {
     KEYBOARD_CODES.contains(&code) || code == KEY_APPSELECT
@@ -561,6 +570,23 @@ mod tests {
         for code in [0, BTN_MOUSE, BTN_GAMEPAD, BTN_TOUCH] {
             assert!(!codes.contains(&code) && !is_key(code));
         }
+    }
+
+    #[test]
+    fn keypad_digits_and_the_point_need_num_lock_and_its_operators_do_not() {
+        for name in ["Numpad0", "Numpad5", "Numpad9", "NumpadDecimal"] {
+            assert!(needs_num_lock(key_code(name).unwrap()), "{name}");
+        }
+        for name in [
+            "NumpadAdd",
+            "NumpadSubtract",
+            "NumpadEnter",
+            "Digit5",
+            "NumLock",
+        ] {
+            assert!(!needs_num_lock(key_code(name).unwrap()), "{name}");
+        }
+        assert_eq!(key_code("NumLock"), Some(KEY_NUMLOCK));
     }
 
     #[test]
