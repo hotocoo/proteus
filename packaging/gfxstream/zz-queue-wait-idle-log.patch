@@ -1,0 +1,84 @@
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index bf43f90..6304639 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -16,6 +16,8 @@
+ #include "async_pipelines.h"
+ 
+ #ifndef _WIN32
++#include <map>
++#include <chrono>
+ #include <unistd.h>
+ #endif
+ 
+@@ -9271,11 +9273,19 @@ class VkDecoderGlobalState::Impl {
+         if (!queue) return VK_SUCCESS;
+ 
+         std::shared_ptr<std::mutex> queueMutex;
++        std::string application;
+         {
+             std::lock_guard<std::mutex> lock(mMutex);
+             auto* queueInfo = gfxstream::base::find(mQueueInfo, queue);
+             if (!queueInfo) return VK_SUCCESS;
+             queueMutex = queueInfo->queueMutex;
++            auto* deviceInfo = gfxstream::base::find(mDeviceInfo, queueInfo->device);
++            auto* physdevInfo =
++                deviceInfo ? gfxstream::base::find(mPhysdevInfo, deviceInfo->physicalDevice)
++                           : nullptr;
++            auto* instanceInfo =
++                physdevInfo ? gfxstream::base::find(mInstanceInfo, physdevInfo->instance) : nullptr;
++            if (instanceInfo) application = instanceInfo->applicationName;
+         }
+ 
+         // TODO(b/379862480): register and track gpu workload to wait only for the
+@@ -9283,8 +9293,48 @@ class VkDecoderGlobalState::Impl {
+         // other fences/work. It should not hold the queue lock/ql while waiting to allow
+         // submissions and other operations on the virtualized queue
+ 
+-        std::lock_guard<std::mutex> queueLock(*queueMutex);
+-        return vk->vkQueueWaitIdle(queue);
++        const auto start = std::chrono::steady_clock::now();
++        VkResult result;
++        {
++            std::lock_guard<std::mutex> queueLock(*queueMutex);
++            result = vk->vkQueueWaitIdle(queue);
++        }
++        noteQueueWaitIdle(application, std::chrono::steady_clock::now() - start);
++        return result;
++    }
++
++    // The guest's driver waits for its queue to go idle after any submit that signals a sync fd
++    // (Android's frame fences, when the host offers no fence passing), and the app's thread is
++    // stalled until the GPU is done. How often and how long, per app, is logged once a minute so
++    // real games show whether they pay it.
++    void noteQueueWaitIdle(const std::string& application,
++                           std::chrono::steady_clock::duration waited) {
++        static constexpr auto kQueueWaitIdleLogPeriod = std::chrono::seconds(60);
++        struct Waits {
++            uint64_t count = 0;
++            std::chrono::steady_clock::duration total{};
++        };
++        static std::mutex mutex;
++        static std::map<std::string, Waits> waits;
++        static auto periodStart = std::chrono::steady_clock::now();
++
++        std::lock_guard<std::mutex> lock(mutex);
++        auto& app = waits[application];
++        app.count++;
++        app.total += waited;
++        const auto now = std::chrono::steady_clock::now();
++        if (now - periodStart < kQueueWaitIdleLogPeriod) return;
++        for (const auto& [name, w] : waits) {
++            fprintf(stderr,
++                    "gfxstream: %s waited for its GPU queue to go idle %llu times in %lld s, "
++                    "%.1f ms in all\n",
++                    name.c_str(), (unsigned long long)w.count,
++                    (long long)std::chrono::duration_cast<std::chrono::seconds>(now - periodStart)
++                        .count(),
++                    std::chrono::duration<double, std::milli>(w.total).count());
++        }
++        waits.clear();
++        periodStart = now;
+     }
+ 
+     VkResult on_vkResetCommandBuffer(gfxstream::base::BumpPool* pool, VkSnapshotApiCallHandle,
