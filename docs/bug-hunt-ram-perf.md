@@ -92,6 +92,14 @@ and `cargo clippy` after the fixes.
    throughout (one-second windows, p99 frame interval 7.3 to 9.3 ms), the game's sync_file fds
    flat at 52 to 55, host footprint 3.2 GB falling to 2.9 GB, and no device loss, no
    `virtio-gpu: refused`, no seqno give-ups, no driver fallback. First soak on a real game.
+   Host GPU memory with SuperTuxKart racing (alpha.60, 9 Vulkan devices, 1.2 GB of
+   `IOAccelerator (graphics)`, 3.1 GB footprint), ranked by bytes: 14 x 20.2 MB (283 MB, pairs of
+   one-frame heaps, see the fourteenth pass), one 256 MB shared region (128 MB resident), 23 x
+   8 MB (184 MB), 10 x 10.1 MB (101 MB). No geometry heap was created. KosmicKrisp allocates
+   nothing of 8 MB itself (command buffers take 128 KB blocks; the small geometry heap was not
+   made), so the 8 MB blocks are the apps' own `vkAllocateMemory` (block-sized sub-allocators),
+   like the frame-sized ones: not attributed by call stack. Note `vmmap` suspends the process
+   while it reads it (a 1.4 s frame in that sample).
    SuperTuxKart reaches the display's rate (144 Hz at 1080x2400, 120 Hz at 1440x3200) once its
    own limit is raised; the emulator is not what held it at 106.7 fps.
    Harness: SuperTuxKart from F-Droid (`org.supertuxkart.stk_312.apk`) on the scratch instance;
