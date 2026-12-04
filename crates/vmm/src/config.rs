@@ -373,13 +373,10 @@ pub const TOOLBAR_WIDTH: f32 = 112.0;
 /// How long a status message stays up, and how far above the window's bottom edge it sits.
 pub const STATUS_SHOWN: Duration = Duration::from_secs(4);
 pub const STATUS_OFFSET: [f32; 2] = [0.0, -16.0];
-/// How wide the strip beside the picture is while the toolbar is hidden: room for the button
-/// that brings it back, outside the picture so it never covers the game.
-pub const TOOLBAR_HANDLE_WIDTH: f32 = 28.0;
-/// How big the arrow on that strip is drawn, in points.
-pub const TOOLBAR_HANDLE_ARROW_SIZE: f32 = 40.0;
-/// Whether the toolbar starts out beside the picture (else only its handle).
-pub const TOOLBAR_SHOWN_AT_START: bool = false;
+/// How near the window's left edge, in points, the pointer brings the toolbar out, and how far
+/// past the toolbar it must move for the toolbar to go back.
+pub const TOOLBAR_REVEAL_EDGE: f32 = 4.0;
+pub const TOOLBAR_LEAVE_MARGIN: f32 = 24.0;
 /// Whether a fullscreen window moves its monitor to a refresh rate whole game frames fit (144 Hz
 /// to 120 Hz), for even motion; the user's rate comes back on leaving fullscreen.
 pub const MATCH_REFRESH_IN_FULLSCREEN: bool = true;
@@ -549,6 +546,18 @@ pub const WINDOW_CLICK_HOLD: Duration = Duration::from_millis(80);
 pub const WINDOW_SCREEN_SHARE: f64 = 0.85;
 /// How long the window's size must stay still before Android is given its shape: a drag sends
 /// many sizes, and each new logical size makes apps lay themselves out again.
+/// Guest pixels one line of mouse wheel drags a finger with no key map: about three list rows.
+pub const WHEEL_PIXELS_PER_LINE: f64 = 150.0;
+/// How long the wheel rests before its finger lifts. Android counts a finger still for 40 ms as
+/// stopped, so lifting later than that scrolls without a fling.
+pub const WHEEL_LIFT_AFTER: Duration = Duration::from_millis(80);
+/// How often the wheel's finger moves on, and how far at most each time: a drag Android follows,
+/// about a 120 Hz frame apart, rather than one jump.
+pub const WHEEL_STEP: Duration = Duration::from_millis(8);
+pub const WHEEL_STEP_PIXELS: f64 = 60.0;
+/// The least drag, in guest pixels, the wheel's finger goes down for: well past Android's touch
+/// slop (8 dp, 16 px at the default density), since a finger lifted inside it is a tap.
+pub const WHEEL_MIN_DRAG: f64 = 48.0;
 pub const FILL_SETTLE: Duration = Duration::from_millis(400);
 /// How long the window waits to ask again when Android could not take its shape yet (booting).
 pub const FILL_RETRY: Duration = Duration::from_secs(2);

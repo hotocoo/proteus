@@ -38,6 +38,8 @@ const QUARTER_TURNS: u8 = 4;
 const DEGREES_PER_TURN: f64 = 90.0;
 /// The finger the mouse stands for.
 const MOUSE_FINGER: u32 = 0;
+/// The finger the mouse wheel drags when no key map is in use (and so no map's fingers are).
+const WHEEL_FINGER: u32 = 1;
 
 /// News for the window from other threads.
 #[derive(Clone, Debug)]
@@ -269,30 +271,6 @@ fn turned_size(
     (width * scale + chrome, height * scale)
 }
 
-/// The strip beside the picture while the toolbar is hidden: a click anywhere on it brings the
-/// toolbar back. It lights up under the pointer and shows its arrow mid-height.
-fn toolbar_handle(ui: &mut egui::Ui) -> egui::Response {
-    let response = ui
-        .allocate_response(ui.available_size(), egui::Sense::click())
-        .on_hover_text(copy::gui::SHOW_TOOLBAR_HINT)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    // Named for screen readers (and tests) like the button it is.
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, copy::gui::SHOW_TOOLBAR_HINT)
-    });
-    let visuals = ui.style().interact(&response);
-    ui.painter()
-        .rect_filled(response.rect, 0.0, visuals.weak_bg_fill);
-    ui.painter().text(
-        response.rect.center(),
-        egui::Align2::CENTER_CENTER,
-        copy::gui::SHOW_TOOLBAR,
-        egui::FontId::proportional(crate::config::TOOLBAR_HANDLE_ARROW_SIZE),
-        visuals.fg_stroke.color,
-    );
-    response
-}
-
 /// The window's first size, in logical pixels: the guest's picture, made smaller if needed so it
 /// fits a share of the monitor (`None` when the monitor is not known), with `side` points of
 /// controls beside it.
@@ -435,8 +413,11 @@ struct App {
     clock_base: Option<(f64, Instant, std::time::SystemTime)>,
     /// How wide the controls beside the picture were when the window last fit them, in points.
     side_shown: f64,
-    /// Whether the toolbar is out beside the picture; otherwise only its handle is.
+    /// Whether the toolbar is out over the picture's left edge, and whether Cmd+\\ keeps it out.
     toolbar_shown: bool,
+    toolbar_pinned: bool,
+    /// The finger the wheel scrolls with, while there is no key map.
+    wheel: crate::wheel::WheelDrag,
     #[cfg(target_os = "macos")]
     /// Whether the monitor's refresh rate was changed for fullscreen, to be put back after.
     refresh_matched: bool,
@@ -559,10 +540,38 @@ impl App {
         ))
     }
 
+    /// The wheel turned with no key map: a finger drags at the pointer, as a thumb scrolls.
+    fn wheel_scroll(&mut self, scroll: Scroll) {
+        let (Some(at), Some((rect, size)), Some(shown)) =
+            (self.pointer_pixel(), self.picture, self.shown.as_ref())
+        else {
+            return;
+        };
+        // Trackpad deltas come in physical pixels; the picture's rect is in points.
+        let points_per_pixel = 1.0 / shown.window.scale_factor();
+        let guest_per_point = f64::from(size.0) / f64::from(rect.width().max(1.0));
+        let scroll = match scroll {
+            Scroll::Pixels(pixels) => Scroll::Pixels(pixels * points_per_pixel),
+            turns => turns,
+        };
+        let dy = crate::wheel::drag_pixels(scroll, guest_per_point);
+        if let Some((x, y)) = self.wheel.turn(at, dy, size.1, Instant::now()) {
+            self.send(Command::Touch {
+                finger: WHEEL_FINGER,
+                x,
+                y,
+            });
+        }
+    }
+
     /// The upright guest pixel under the pointer, if it is over the picture.
     fn pointer_pixel(&self) -> Option<(u32, u32)> {
         let (rect, size) = self.picture?;
         let point = self.pointer_points()?;
+        // The toolbar, out over the picture, takes the clicks and the wheel there.
+        if self.toolbar_shown && point.x <= TOOLBAR_WIDTH {
+            return None;
+        }
         self.shown_part
             .is_some_and(|part| part.contains(point))
             .then(|| guest_pixel(rect, size, point))?
@@ -756,39 +765,23 @@ impl App {
                         gui.panel(ui, &mut effects);
                     });
             }
-            let width = if *toolbar_shown {
-                TOOLBAR_WIDTH
-            } else {
-                crate::config::TOOLBAR_HANDLE_WIDTH
-            };
-            let mut frame = egui::Frame::side_top_panel(ui.style());
-            if !*toolbar_shown {
-                // The whole strip is the handle: nothing of it is lost to margins.
-                frame = frame.inner_margin(0.0);
+            // The toolbar slides in over the picture's left edge while the pointer is there
+            // (`reveal_toolbar`), and takes no room otherwise.
+            if *toolbar_shown {
+                let height = ui.max_rect().height();
+                egui::Area::new(ui.scope_id().with(copy::TOOLBAR_ID))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(ui.max_rect().left_top())
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
+                            ui.set_width(TOOLBAR_WIDTH - 2.0 * crate::config::TOOLBAR_MARGIN);
+                            ui.set_height(height - 2.0 * crate::config::TOOLBAR_MARGIN);
+                            // Scrolls when the window is shorter than the buttons.
+                            egui::ScrollArea::vertical()
+                                .show(ui, |ui| gui.toolbar(ui, &mut effects));
+                        });
+                    });
             }
-            egui::Panel::right(copy::TOOLBAR_ID)
-                .resizable(false)
-                .exact_size(width)
-                .frame(frame)
-                .show(ui, |ui| {
-                    if !*toolbar_shown {
-                        if toolbar_handle(ui).clicked() {
-                            *toolbar_shown = true;
-                        }
-                        return;
-                    }
-                    let hide = ui
-                        .add_sized(
-                            [ui.available_width(), crate::config::TOOLBAR_BUTTON_HEIGHT],
-                            egui::Button::new(copy::gui::HIDE_TOOLBAR),
-                        )
-                        .on_hover_text(copy::gui::HIDE_TOOLBAR_HINT);
-                    if hide.clicked() {
-                        *toolbar_shown = false;
-                    }
-                    // Scrolls when the window is shorter than the buttons.
-                    egui::ScrollArea::vertical().show(ui, |ui| gui.toolbar(ui, &mut effects));
-                });
             // A pop-up over the bottom of the picture that goes away by itself, so that it never
             // takes room from the game or hides it for long.
             if let Some((status, left)) = gui.status() {
@@ -846,39 +839,50 @@ impl App {
         self.fit_side();
     }
 
-    /// Hiding the toolbar hides its panel too, and the key map editor is the Key map panel: closing
-    /// that (its button, another panel's, or Hide) closes the editor, unless it holds unsaved changes.
+    /// The key map editor is the Key map panel: closing that (its button, or another panel's)
+    /// closes the editor, unless it holds unsaved changes.
     fn settle_panels(&mut self) {
-        if !self.toolbar_shown {
-            self.gui.open = None;
-        }
         if self.gui.open == Some(Panel::Keys) {
             return;
         }
         match self.editor.as_mut().map(Editor::keeps_open) {
-            Some(true) => {
-                self.toolbar_shown = true;
-                self.gui.open = Some(Panel::Keys);
-            }
+            Some(true) => self.gui.open = Some(Panel::Keys),
             Some(false) => self.effect(Effect::CloseEditor(None)),
             None => {}
         }
     }
 
-    /// How wide the controls beside the picture are now: the toolbar or its handle, and an open
-    /// panel.
+    /// How wide the controls beside the picture are now: an open panel, if any (the toolbar
+    /// slides over the picture instead).
     fn side_width(&self) -> f64 {
-        let bar = if self.toolbar_shown {
-            TOOLBAR_WIDTH
-        } else {
-            crate::config::TOOLBAR_HANDLE_WIDTH
-        };
-        let panel = if self.editor.is_some() || self.gui.open.is_some() {
-            PANEL_WIDTH
+        if self.editor.is_some() || self.gui.open.is_some() {
+            f64::from(PANEL_WIDTH)
         } else {
             0.0
+        }
+    }
+
+    /// The toolbar comes out when the pointer reaches the window's left edge, and goes back once
+    /// it moves on past the toolbar, unless Cmd+\\ pinned it. Never while the mouse turns a view.
+    fn reveal_toolbar(&mut self) {
+        let Some(point) = self.pointer_points() else {
+            return;
         };
-        f64::from(bar + panel)
+        let shown = if self.grabbed {
+            self.toolbar_pinned
+        } else if point.x <= crate::config::TOOLBAR_REVEAL_EDGE {
+            true
+        } else if point.x > TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN {
+            self.toolbar_pinned
+        } else {
+            self.toolbar_shown
+        };
+        if shown != self.toolbar_shown {
+            self.toolbar_shown = shown;
+            if let Some(shown) = &self.shown {
+                shown.window.request_redraw();
+            }
+        }
     }
 
     /// Widens the window when controls beside the picture grow, and narrows it when they shrink,
@@ -950,6 +954,8 @@ impl App {
 
     /// Starts using the key map at `path`, or none, lifting the old map's fingers first.
     fn use_keymap(&mut self, path: Option<PathBuf>) {
+        // A map's fingers may include the wheel's.
+        self.lift_wheel();
         let mapper = match &path {
             Some(path) => match keymap::load(path, orientation::any_way_up(self.guest)) {
                 Ok(mapper) => {
@@ -1044,11 +1050,10 @@ impl App {
         }
     }
 
-    /// The editor shows as the Key map panel, so the panel and the toolbar holding it open with it.
+    /// The editor shows as the Key map panel, so that panel opens with it.
     fn open_editor(&mut self, editor: Editor) {
         self.use_keymap(None);
         self.editor = Some(editor);
-        self.toolbar_shown = true;
         self.gui.open = Some(Panel::Keys);
     }
 
@@ -1257,8 +1262,8 @@ impl App {
             }
             Shortcut::NextLayout => self.next_layout(),
             Shortcut::Toolbar => {
-                self.toolbar_shown = !self.toolbar_shown;
-                self.settle_panels();
+                self.toolbar_pinned = !self.toolbar_pinned;
+                self.toolbar_shown = self.toolbar_pinned;
                 self.draw();
             }
         }
@@ -1435,7 +1440,17 @@ impl App {
             self.apply(&touches);
         }
         self.touch(false);
+        self.lift_wheel();
         self.modifiers = ModifiersState::empty();
+    }
+
+    /// The wheel's finger comes up now, if it is down.
+    fn lift_wheel(&mut self) {
+        if self.wheel.lift() {
+            self.send(Command::Lift {
+                finger: WHEEL_FINGER,
+            });
+        }
     }
 
     fn key(&mut self, key: KeyCode, down: bool) {
@@ -1601,6 +1616,20 @@ impl ApplicationHandler<Notice> for App {
             shown.window.request_redraw();
             wake = None;
         }
+        match self.wheel.step(Instant::now()) {
+            crate::wheel::Step::Move(x, y) => self.send(Command::Touch {
+                finger: WHEEL_FINGER,
+                x,
+                y,
+            }),
+            crate::wheel::Step::Lift => self.send(Command::Lift {
+                finger: WHEEL_FINGER,
+            }),
+            crate::wheel::Step::Nothing => {}
+        }
+        if let Some(at) = self.wheel.next_step() {
+            wake = Some(wake.map_or(at, |wake| wake.min(at)));
+        }
         if let Some(resized) = self.resized {
             let settled = resized + crate::config::FILL_SETTLE;
             if settled <= Instant::now() {
@@ -1646,6 +1675,7 @@ impl ApplicationHandler<Notice> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = position;
+                self.reveal_toolbar();
                 if self.touching {
                     self.touch(true);
                 }
@@ -1723,14 +1753,20 @@ impl ApplicationHandler<Notice> for App {
                     log::error!("{}", copy::thread(&err));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if !used => {
+            // egui counts its whole central panel, the picture's too, as using the wheel.
+            WindowEvent::MouseWheel { delta, .. }
+                if !used || self.grabbed || self.pointer_pixel().is_some() =>
+            {
                 let scroll = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => Scroll::Turns(f64::from(lines)),
                     MouseScrollDelta::PixelDelta(moved) => Scroll::Pixels(moved.y),
                 };
-                if let Some(map) = self.mapper.as_mut() {
-                    let touches = map.scroll(scroll);
-                    self.apply(&touches);
+                match self.mapper.as_mut() {
+                    Some(map) => {
+                        let touches = map.scroll(scroll);
+                        self.apply(&touches);
+                    }
+                    None => self.wheel_scroll(scroll),
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -1881,7 +1917,9 @@ impl WindowLoop {
             device_turns: 0,
             exit: crate::Exit::Closed,
             side_shown: 0.0,
-            toolbar_shown: crate::config::TOOLBAR_SHOWN_AT_START,
+            toolbar_shown: false,
+            toolbar_pinned: false,
+            wheel: crate::wheel::WheelDrag::default(),
             #[cfg(target_os = "macos")]
             refresh_matched: false,
             focused: true,
@@ -2027,29 +2065,6 @@ mod tests {
             pixels: &pixels,
         };
         assert!(color_image(&frame, 0).is_none());
-    }
-
-    #[test]
-    fn a_click_anywhere_on_the_handle_strip_brings_the_toolbar_back() {
-        use egui_kittest::kittest::Queryable;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(28.0, 600.0))
-            .build_ui_state(
-                |ui, shown: &mut bool| {
-                    if toolbar_handle(ui).clicked() {
-                        *shown = true;
-                    }
-                },
-                false,
-            );
-        let handle = harness.get_by_label(copy::gui::SHOW_TOOLBAR_HINT);
-        assert!(
-            handle.rect().height() > 500.0,
-            "the whole strip is the handle"
-        );
-        handle.click();
-        harness.run();
-        assert!(*harness.state());
     }
 
     #[test]

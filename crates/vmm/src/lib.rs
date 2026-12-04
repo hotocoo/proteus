@@ -57,6 +57,8 @@ mod style;
 mod update;
 mod usage;
 #[cfg(host_board)]
+mod wheel;
+#[cfg(host_board)]
 pub mod window;
 
 /// Exit status for a command line the program could not understand.
