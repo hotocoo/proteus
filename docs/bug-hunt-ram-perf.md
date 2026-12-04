@@ -49,6 +49,13 @@ and `cargo clippy` after the fixes.
    against 141 MB of guest dma-bufs in total; whether each guest buffer is held twice
    (ColorBuffer plus a staging copy) is the next thing to check, with `dmabuf_dump` per process
    against gfxstream's ColorBuffer count.
+   Counted on the scratch instance with Settings in front (`dmabuf_dump`, unique inodes): Android
+   held 8 full-screen buffers (10128 kB each, 79 MB) of 32 GPU buffers (90 MB). The host held 8
+   blocks of 10.1 MB (one per guest buffer, as expected) and 7 more of 20.2 MB (141 MB) that no
+   guest buffer accounts for: twice a frame each, so per-buffer copies or intermediates on the
+   host side (compositor targets, a format conversion, a Metal staging image). Finding which
+   gfxstream or KosmicKrisp path creates them is the next step; at 7 x 20 MB it is the second
+   largest host cost after the geometry heaps.
 
 ## Fixed, thirteenth pass: the black world and the 100 ms stalls (2026-12-04)
 
