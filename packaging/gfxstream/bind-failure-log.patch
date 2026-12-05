@@ -1,0 +1,54 @@
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index 6304639..ef1e579 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -13215,21 +13215,46 @@ VkResult VkDecoderGlobalState::on_vkBindImageMemory(gfxstream::base::BumpPool* p
+                                                     VkDevice device, VkImage image,
+                                                     VkDeviceMemory memory,
+                                                     VkDeviceSize memoryOffset) {
+-    return mImpl->on_vkBindImageMemory(pool, apiCallHandle, device, image, memory, memoryOffset);
++    VkResult result =
++        mImpl->on_vkBindImageMemory(pool, apiCallHandle, device, image, memory, memoryOffset);
++    // A failed bind is fatal to most games (they abort on it) and every failure path above
++    // returns quietly, so say which bind failed and how.
++    if (result != VK_SUCCESS) {
++        GFXSTREAM_ERROR("vkBindImageMemory failed with %d: image %p, memory %p, offset %llu",
++                        result, image, memory, (unsigned long long)memoryOffset);
++    }
++    return result;
++}
++
++static VkResult logFailedImageBinds(VkResult result, uint32_t bindInfoCount,
++                                    const VkBindImageMemoryInfo* pBindInfos) {
++    if (result != VK_SUCCESS) {
++        for (uint32_t i = 0; i < bindInfoCount; i++) {
++            GFXSTREAM_ERROR(
++                "vkBindImageMemory2 failed with %d: bind %u of %u, image %p, memory %p, offset %llu",
++                result, i, bindInfoCount, pBindInfos[i].image, pBindInfos[i].memory,
++                (unsigned long long)pBindInfos[i].memoryOffset);
++        }
++    }
++    return result;
+ }
+ 
+ VkResult VkDecoderGlobalState::on_vkBindImageMemory2(gfxstream::base::BumpPool* pool,
+                                                      VkSnapshotApiCallHandle apiCallHandle,
+                                                      VkDevice device, uint32_t bindInfoCount,
+                                                      const VkBindImageMemoryInfo* pBindInfos) {
+-    return mImpl->on_vkBindImageMemory2(pool, apiCallHandle, device, bindInfoCount, pBindInfos);
++    return logFailedImageBinds(
++        mImpl->on_vkBindImageMemory2(pool, apiCallHandle, device, bindInfoCount, pBindInfos),
++        bindInfoCount, pBindInfos);
+ }
+ 
+ VkResult VkDecoderGlobalState::on_vkBindImageMemory2KHR(gfxstream::base::BumpPool* pool,
+                                                         VkSnapshotApiCallHandle apiCallHandle,
+                                                         VkDevice device, uint32_t bindInfoCount,
+                                                         const VkBindImageMemoryInfo* pBindInfos) {
+-    return mImpl->on_vkBindImageMemory2(pool, apiCallHandle, device, bindInfoCount, pBindInfos);
++    return logFailedImageBinds(
++        mImpl->on_vkBindImageMemory2(pool, apiCallHandle, device, bindInfoCount, pBindInfos),
++        bindInfoCount, pBindInfos);
+ }
+ 
+ VkResult VkDecoderGlobalState::on_vkCreateImageView(
