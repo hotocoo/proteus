@@ -153,8 +153,8 @@ fn shader_cache() -> String {
 }
 /// The image's Vulkan driver (gfxstream's guest encoder, as AOSP builds it).
 const VULKAN_DRIVER: &str = "/apex/com.google.cf.vulkan/lib64/hw/vulkan.ranchu.so";
-/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH`, `VULKAN_BIND_PATCH` and
-/// `VULKAN_SUBMIT_PATCH` are made for. Another build (an updated image) is left as it is.
+/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH`, `VULKAN_BIND_PATCH`,
+/// `VULKAN_SUBMIT_PATCH` and `VULKAN_EXPORT_PATCH` are made for. Another build (an updated image) is left as it is.
 const VULKAN_DRIVER_SHA256: &str =
     "3910089c6abe5031dc09d846a292e6d0705ee0c29e31dab3262e1e59f1366419";
 /// Where the patched copy of `VULKAN_DRIVER` is kept; mounted over the original every boot.
@@ -226,6 +226,29 @@ const VULKAN_SUBMIT_PATCH: [(u32, u32); 6] = [
     (0x1f5678, 0x9401_2f16), // on_vkQueueSubmit2: bl VkEncoder::vkQueueWaitIdleAsyncGOOGLE
     (0x1f567c, 0x2a1f_03f8), //                    mov w24, wzr   VK_SUCCESS
 ];
+/// Instruction words (file offset, little-endian word) that make `on_vkGetSemaphoreFdKHR` in
+/// `VULKAN_DRIVER` ask the host first, with vkGetSemaphoreCounterValue on the binary semaphore
+/// (which an app never may), and wait for the answer. The driver hands out the one sync fd it made
+/// with the semaphore, which completes with the semaphore's first signal; since
+/// `VULKAN_SUBMIT_PATCH` the submit no longer waits, so a semaphore signalled again (the home
+/// screen and System UI each reuse one) would hand out an fd that is already complete before its
+/// work is done. Proteus's gfxstream answers once the newest submit signalling the semaphore is
+/// done, or at once when the fd completes with it anyway. The call goes down the same stream as
+/// that submit, so the host has seen it. The words run from a few spare bytes at the end of the
+/// driver's code segment (zero in the file), which the segment's size is grown to cover.
+const VULKAN_EXPORT_PATCH: [(u32, u32); 11] = [
+    (0x1f292c, 0x140b_3525), // b   0x4bfdc0         (was add x0, x20, #0x10: lock the tracker)
+    (0x4bfdc0, 0xaa01_03e0), // mov x0, x1           the encoder
+    (0x4bfdc4, 0xaa16_03e1), // mov x1, x22          device
+    (0x4bfdc8, 0xf940_0aa2), // ldr x2, [x21, #0x10] pGetFdInfo->semaphore
+    (0x4bfdcc, 0x9100_43e3), // add x3, sp, #0x10    a spare slot for the value
+    (0x4bfdd0, 0x5280_0024), // mov w4, #1           take the encoder's lock
+    (0x4bfdd4, 0x97f5_ac0f), // bl  VkEncoder::vkGetSemaphoreCounterValue
+    (0x4bfdd8, 0x9100_4280), // add x0, x20, #0x10   the instruction moved here
+    (0x4bfddc, 0x17f4_cad5), // b   0x1f2930         back
+    (0x0000d0, 0x002f_8000), // code segment's size in the file (was 0x2f7dc0)
+    (0x0000d8, 0x002f_8000), // and in memory
+];
 
 /// Writes `VULKAN_FENCE_PATCH` and `VULKAN_BIND_PATCH` into `file` in place.
 fn vulkan_patch_writes(file: &str) -> String {
@@ -233,6 +256,7 @@ fn vulkan_patch_writes(file: &str) -> String {
         .iter()
         .chain(&VULKAN_BIND_PATCH)
         .chain(&VULKAN_SUBMIT_PATCH)
+        .chain(&VULKAN_EXPORT_PATCH)
         .map(|(offset, word)| {
             let bytes: String = word
                 .to_le_bytes()
@@ -712,6 +736,7 @@ mod tests {
             .iter()
             .chain(&VULKAN_BIND_PATCH)
             .chain(&VULKAN_SUBMIT_PATCH)
+            .chain(&VULKAN_EXPORT_PATCH)
             .map(|(offset, _)| offset + 4)
             .max()
             .unwrap();
@@ -732,6 +757,7 @@ mod tests {
             .iter()
             .chain(&VULKAN_BIND_PATCH)
             .chain(&VULKAN_SUBMIT_PATCH)
+            .chain(&VULKAN_EXPORT_PATCH)
         {
             let at = offset as usize;
             assert_eq!(patched[at..at + 4], word.to_le_bytes(), "at {offset:#x}");
