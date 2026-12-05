@@ -153,8 +153,8 @@ fn shader_cache() -> String {
 }
 /// The image's Vulkan driver (gfxstream's guest encoder, as AOSP builds it).
 const VULKAN_DRIVER: &str = "/apex/com.google.cf.vulkan/lib64/hw/vulkan.ranchu.so";
-/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH` is made for. Another
-/// build (an updated image) is left as it is.
+/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH` and `VULKAN_BIND_PATCH`
+/// are made for. Another build (an updated image) is left as it is.
 const VULKAN_DRIVER_SHA256: &str =
     "3910089c6abe5031dc09d846a292e6d0705ee0c29e31dab3262e1e59f1366419";
 /// Where the patched copy of `VULKAN_DRIVER` is kept; mounted over the original every boot.
@@ -184,11 +184,32 @@ const VULKAN_FENCE_PATCH: [(u32, u32); 13] = [
     (0x1ef304, 0x37ff_fd80), // tbnz w0, #31, dup               failed: fresh dup, as before
     (0x1ef308, 0x17ff_fff4), // b    close-imported            the caller's fd is closed as before
 ];
+/// Instruction words (file offset, little-endian word) that fix `on_vkBindImageMemory` and
+/// `on_vkBindImageMemory2` in `VULKAN_DRIVER`. Both looked the image and memory up in the
+/// driver's tables without its lock, while other threads add images to the same tables under
+/// it; an addition that grows a table left the lookup reading a freed or stale bucket array, so
+/// it missed an image that existed and the bind failed with VK_ERROR_OUT_OF_DEVICE_MEMORY.
+/// Arknights: Endfield streams textures from worker threads and aborted on that failure
+/// ("HG_ALWAYS_ASSERT failed on expression: 'ret == VK_SUCCESS'"), three times in three minutes.
+/// Patched, both go straight to the host call they made after the lookup (the host checks the
+/// handles under its own lock); the stack guard is still checked on the way out.
+const VULKAN_BIND_PATCH: [(u32, u32); 7] = [
+    // on_vkBindImageMemory, after its stack guard is stored: set up its encoder call's arguments.
+    (0x1f1b6c, 0xaa01_03f7), // mov x23, x1    context
+    (0x1f1b70, 0xaa03_03f6), // mov x22, x3    device
+    (0x1f1b74, 0xaa04_03f5), // mov x21, x4    image
+    (0x1f1b78, 0xaa05_03f4), // mov x20, x5    memory
+    (0x1f1b7c, 0xaa06_03f3), // mov x19, x6    offset
+    (0x1f1b80, 0x1400_0062), // b   0x1f1d08   stack guard check, then VkEncoder::vkBindImageMemory
+    // on_vkBindImageMemory2, after its zero-count and null-array checks (kept).
+    (0x1f1d98, 0x1400_0073), // b   0x1f1f64   stack guard check, then VkEncoder::vkBindImageMemory2
+];
 
-/// Writes `VULKAN_FENCE_PATCH` into `file` in place.
+/// Writes `VULKAN_FENCE_PATCH` and `VULKAN_BIND_PATCH` into `file` in place.
 fn vulkan_patch_writes(file: &str) -> String {
     VULKAN_FENCE_PATCH
         .iter()
+        .chain(&VULKAN_BIND_PATCH)
         .map(|(offset, word)| {
             let bytes: String = word
                 .to_le_bytes()
@@ -666,6 +687,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("vk-patch-{}", std::process::id()));
         let end = VULKAN_FENCE_PATCH
             .iter()
+            .chain(&VULKAN_BIND_PATCH)
             .map(|(offset, _)| offset + 4)
             .max()
             .unwrap();
@@ -682,7 +704,7 @@ mod tests {
             end as usize + 8,
             "written in place, not truncated"
         );
-        for (offset, word) in VULKAN_FENCE_PATCH {
+        for &(offset, word) in VULKAN_FENCE_PATCH.iter().chain(&VULKAN_BIND_PATCH) {
             let at = offset as usize;
             assert_eq!(patched[at..at + 4], word.to_le_bytes(), "at {offset:#x}");
         }
