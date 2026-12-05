@@ -12,8 +12,23 @@ index cb989a6..17df8a2 100644
      SyncThread::get()->triggerWaitVkWithCompletionCallback(
          vk::Boxed<VkFence>::fromRaw(fenceHandle), std::move(cb));
  }
+diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
+index d1f8ef7..8a16e97 100644
+--- a/host/vulkan/vk_decoder.cpp
++++ b/host/vulkan/vk_decoder.cpp
+@@ -10054,8 +10054,8 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                 }
+                 VkResult vkGetSemaphoreCounterValue_VkResult_return = VK_ERROR_OUT_OF_HOST_MEMORY;
+                 if (CC_LIKELY(vk)) {
+-                    vkGetSemaphoreCounterValue_VkResult_return =
+-                        vk->vkGetSemaphoreCounterValue(unboxed_device, semaphore, pValue);
++                    vkGetSemaphoreCounterValue_VkResult_return = m_state->getSemaphoreCounterValue(
++                        vk, unboxed_device, semaphore, pValue);
+                 }
+                 if ((vkGetSemaphoreCounterValue_VkResult_return) == VK_ERROR_DEVICE_LOST)
+                     m_state->on_DeviceLost();
 diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
-index ef1e579..a193e7d 100644
+index ef1e579..d417e17 100644
 --- a/host/vulkan/vk_decoder_global_state.cpp
 +++ b/host/vulkan/vk_decoder_global_state.cpp
 @@ -36,6 +36,9 @@
@@ -26,7 +41,7 @@ index ef1e579..a193e7d 100644
  #include <list>
  #include <memory>
  #include <mutex>
-@@ -383,7 +386,91 @@ class VkDecoderGlobalState::Impl {
+@@ -383,7 +386,132 @@ class VkDecoderGlobalState::Impl {
          };
      }
  
@@ -48,7 +63,18 @@ index ef1e579..a193e7d 100644
 +        VulkanDispatch* vk = nullptr;
 +        VkFence fence = VK_NULL_HANDLE;  // none: complete at once
 +        std::vector<std::function<void()>> callbacks;
++        std::vector<std::shared_ptr<SemaphoreInfo::SignalDone>> signals;
 +    };
++
++    static void markDone(const std::vector<std::shared_ptr<SemaphoreInfo::SignalDone>>& signals) {
++        for (const auto& signal : signals) {
++            {
++                std::lock_guard<std::mutex> lock(signal->mutex);
++                signal->done = true;
++            }
++            signal->cv.notify_all();
++        }
++    }
 +
 +    void queueExportWaitJob(ExportWaitJob job) {
 +        std::lock_guard<std::mutex> lock(mExportMutex);
@@ -78,6 +104,7 @@ index ef1e579..a193e7d 100644
 +                job.vk->vkDestroyFence(job.device, job.fence, nullptr);
 +            }
 +            for (auto& callback : job.callbacks) callback();
++            markDone(job.signals);
 +            lock.lock();
 +            if (job.fence != VK_NULL_HANDLE && --mExportPending[job.device] == 0) {
 +                mExportPending.erase(job.device);
@@ -110,6 +137,35 @@ index ef1e579..a193e7d 100644
 +        return true;
 +    }
 +
++    // Proteus's guest driver calls vkGetSemaphoreCounterValue on a binary semaphore (invalid for
++    // an app) right before it hands out the semaphore's sync fd: answered once the newest submit
++    // signalling it is done, unless the fd it holds already completes with that submit. It comes
++    // down the same stream as that submit, so the submit has been seen.
++    VkResult getSemaphoreCounterValue(VulkanDispatch* vk, VkDevice device, VkSemaphore semaphore,
++                                      uint64_t* pValue) {
++        std::shared_ptr<SemaphoreInfo::SignalDone> signal;
++        {
++            std::lock_guard<std::mutex> lock(mMutex);
++            auto* info = gfxstream::base::find(mSemaphoreInfo, semaphore);
++            if (!info || info->isTimelineSemaphore) {
++                return vk->vkGetSemaphoreCounterValue(device, semaphore, pValue);
++            }
++            signal = info->lastSignal;
++        }
++        *pValue = 0;
++        if (signal && !signal->fdArmed) {
++            std::unique_lock<std::mutex> lock(signal->mutex);
++            if (!signal->cv.wait_for(lock, kSignalDoneTimeout, [&] { return signal->done; })) {
++                GFXSTREAM_WARNING("a semaphore's submit took over %lld ms; its sync fd goes out",
++                                  (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
++                                      kSignalDoneTimeout)
++                                      .count());
++            }
++        }
++        return VK_SUCCESS;
++    }
++    static constexpr auto kSignalDoneTimeout = std::chrono::seconds(5);
++
 +    std::mutex mExportMutex;
 +    std::condition_variable mExportCv;
 +    std::deque<ExportWaitJob> mExportJobs;
@@ -119,7 +175,7 @@ index ef1e579..a193e7d 100644
  
      // Resets all internal tracking info.
      // Assumes that the heavyweight cleanup operations have already happened.
-@@ -3509,6 +3596,7 @@ class VkDecoderGlobalState::Impl {
+@@ -3509,6 +3637,7 @@ class VkDecoderGlobalState::Impl {
      }
  
      void destroyDeviceLocked(VkDevice device) REQUIRES(mMutex) {
@@ -127,7 +183,7 @@ index ef1e579..a193e7d 100644
          auto deviceInfoIt = mDeviceInfo.find(device);
          if (deviceInfoIt == mDeviceInfo.end()) {
              GFXSTREAM_WARNING("Could not find device:%p to destroy", device);
-@@ -5169,6 +5257,11 @@ class VkDecoderGlobalState::Impl {
+@@ -5169,6 +5298,11 @@ class VkDecoderGlobalState::Impl {
      void destroySemaphoreWithExclusiveInfo(VkDevice device, VulkanDispatch* deviceDispatch,
                                             VkSemaphore semaphore, DeviceInfo& deviceInfo,
                                             SemaphoreInfo& semaphoreInfo) {
@@ -139,7 +195,7 @@ index ef1e579..a193e7d 100644
  #ifndef _WIN32
          if (semaphoreInfo.externalHandle != VK_EXT_SYNC_HANDLE_INVALID) {
              close(semaphoreInfo.externalHandle);
-@@ -9058,6 +9151,35 @@ class VkDecoderGlobalState::Impl {
+@@ -9058,6 +9192,40 @@ class VkDecoderGlobalState::Impl {
              }
          }
  
@@ -147,6 +203,7 @@ index ef1e579..a193e7d 100644
 +        // them; see registerSemaphoreExport): their fds complete once this submit is done on the
 +        // GPU, since the guest hands them out without waiting for it.
 +        std::vector<std::function<void()>> exportCallbacks;
++        std::vector<std::shared_ptr<SemaphoreInfo::SignalDone>> exportSignals;
 +        {
 +            std::lock_guard<std::mutex> lock(mMutex);
 +            for (uint32_t i = 0; i < submitCount; i++) {
@@ -157,6 +214,10 @@ index ef1e579..a193e7d 100644
 +                    if (auto* deviceInfo = gfxstream::base::find(mDeviceInfo, device)) {
 +                        deviceInfo->guestSubmitsExportedSemaphores = true;
 +                    }
++                    auto signal = std::make_shared<SemaphoreInfo::SignalDone>();
++                    signal->fdArmed = !semaphoreInfo->exportWaiters.empty();
++                    semaphoreInfo->lastSignal = signal;
++                    exportSignals.push_back(std::move(signal));
 +                    for (auto& callback : semaphoreInfo->exportWaiters) {
 +                        exportCallbacks.push_back(std::move(callback));
 +                    }
@@ -165,7 +226,7 @@ index ef1e579..a193e7d 100644
 +            }
 +        }
 +        VkFence exportFence = VK_NULL_HANDLE;
-+        if (!exportCallbacks.empty()) {
++        if (!exportSignals.empty()) {
 +            const VkFenceCreateInfo fenceInfo = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
 +            if (vk->vkCreateFence(device, &fenceInfo, nullptr, &exportFence) != VK_SUCCESS) {
 +                exportFence = VK_NULL_HANDLE;
@@ -175,15 +236,16 @@ index ef1e579..a193e7d 100644
          VkFence usedFence = fence;
          DeviceOpBuilder builder(*deviceOpTracker);
          if (VK_NULL_HANDLE == usedFence) {
-@@ -9078,8 +9200,23 @@ class VkDecoderGlobalState::Impl {
+@@ -9078,8 +9246,26 @@ class VkDecoderGlobalState::Impl {
                      GFXSTREAM_WARNING("dispatchVkQueueSubmit failed: %s [%d]", string_VkResult(result),
                                      result);
                      builder.OnQueueSubmissionAborted(usedFence);
 +                    if (exportFence != VK_NULL_HANDLE) {
 +                        vk->vkDestroyFence(device, exportFence, nullptr);
 +                    }
-+                    if (!exportCallbacks.empty()) {
-+                        queueExportWaitJob({.callbacks = std::move(exportCallbacks)});
++                    if (!exportSignals.empty()) {
++                        queueExportWaitJob({.callbacks = std::move(exportCallbacks),
++                                            .signals = std::move(exportSignals)});
 +                    }
                      return result;
                  }
@@ -192,28 +254,31 @@ index ef1e579..a193e7d 100644
 +                    queueExportWaitJob({.device = device,
 +                                        .vk = vk,
 +                                        .fence = exportFence,
-+                                        .callbacks = std::move(exportCallbacks)});
++                                        .callbacks = std::move(exportCallbacks),
++                                        .signals = std::move(exportSignals)});
 +                    exportFence = VK_NULL_HANDLE;
 +                    exportCallbacks.clear();
++                    exportSignals.clear();
 +                }
              } else {
                  // Special handling of submissions where the signalling will be done later.
                  // (E.g. dEQP-VK.synchronization2.timeline_semaphore.wait_before_signal.*)
-@@ -9121,6 +9258,13 @@ class VkDecoderGlobalState::Impl {
+@@ -9121,6 +9307,14 @@ class VkDecoderGlobalState::Impl {
              }
          }
  
 +        // Not followed by our fence (deferred submit, or no fence): the fds complete now, as
 +        // before. Rare; the queue is waited for right after anyway.
-+        if (!exportCallbacks.empty()) {
++        if (!exportSignals.empty()) {
 +            if (exportFence != VK_NULL_HANDLE) vk->vkDestroyFence(device, exportFence, nullptr);
-+            queueExportWaitJob({.callbacks = std::move(exportCallbacks)});
++            queueExportWaitJob(
++                {.callbacks = std::move(exportCallbacks), .signals = std::move(exportSignals)});
 +        }
 +
          DeviceOpWaitable queueCompletedWaitable = builder.OnQueueSubmittedWithFence(usedFence);
  
          {
-@@ -9299,7 +9443,8 @@ class VkDecoderGlobalState::Impl {
+@@ -9299,7 +9493,8 @@ class VkDecoderGlobalState::Impl {
              std::lock_guard<std::mutex> queueLock(*queueMutex);
              result = vk->vkQueueWaitIdle(queue);
          }
@@ -223,7 +288,7 @@ index ef1e579..a193e7d 100644
          return result;
      }
  
-@@ -9307,6 +9452,9 @@ class VkDecoderGlobalState::Impl {
+@@ -9307,6 +9502,9 @@ class VkDecoderGlobalState::Impl {
      // (Android's frame fences, when the host offers no fence passing), and the app's thread is
      // stalled until the GPU is done. How often and how long, per app, is logged once a minute so
      // real games show whether they pay it.
@@ -233,7 +298,7 @@ index ef1e579..a193e7d 100644
      void noteQueueWaitIdle(const std::string& application,
                             std::chrono::steady_clock::duration waited) {
          static constexpr auto kQueueWaitIdleLogPeriod = std::chrono::seconds(60);
-@@ -14238,10 +14386,17 @@ void VkDecoderGlobalState::on_vkQueueSubmitAsync2GOOGLE(gfxstream::base::BumpPoo
+@@ -14238,10 +14436,17 @@ void VkDecoderGlobalState::on_vkQueueSubmitAsync2GOOGLE(gfxstream::base::BumpPoo
      mImpl->on_vkQueueSubmit(pool, apiCallHandle, queue, submitCount, pSubmits, fence);
  }
  
@@ -251,10 +316,15 @@ index ef1e579..a193e7d 100644
  }
  
  void VkDecoderGlobalState::on_vkQueueBindSparseAsyncGOOGLE(gfxstream::base::BumpPool* pool,
-@@ -14477,6 +14632,11 @@ VkResult VkDecoderGlobalState::waitForFence(Boxed<VkFence> boxed_fence, uint64_t
+@@ -14477,6 +14682,16 @@ VkResult VkDecoderGlobalState::waitForFence(Boxed<VkFence> boxed_fence, uint64_t
      return mImpl->waitForFence(fence, timeout);
  }
  
++VkResult VkDecoderGlobalState::getSemaphoreCounterValue(VulkanDispatch* vk, VkDevice device,
++                                                       VkSemaphore semaphore, uint64_t* pValue) {
++    return mImpl->getSemaphoreCounterValue(vk, device, semaphore, pValue);
++}
++
 +bool VkDecoderGlobalState::registerSemaphoreExport(uint64_t boxedHandle,
 +                                                   std::function<void()>& callback) {
 +    return mImpl->registerSemaphoreExport(boxedHandle, callback);
@@ -264,10 +334,10 @@ index ef1e579..a193e7d 100644
                                                         VkQsriTimeline::Callback callback) {
      return mImpl->registerQsriCallback(image, std::move(callback));
 diff --git a/host/vulkan/vk_decoder_global_state.h b/host/vulkan/vk_decoder_global_state.h
-index 5a79fa9..c110843 100644
+index 5a79fa9..0d9270a 100644
 --- a/host/vulkan/vk_decoder_global_state.h
 +++ b/host/vulkan/vk_decoder_global_state.h
-@@ -1055,6 +1055,11 @@ class VkDecoderGlobalState {
+@@ -1055,6 +1055,15 @@ class VkDecoderGlobalState {
      // that many times.
      AsyncResult registerQsriCallback(Boxed<VkImage> boxed_image, VkQsriTimeline::Callback callback);
  
@@ -276,11 +346,15 @@ index 5a79fa9..c110843 100644
 +    // GPU. Returns false (|callback| untouched) for any other handle.
 +    bool registerSemaphoreExport(uint64_t boxedHandle, std::function<void()>& callback);
 +
++    // vkGetSemaphoreCounterValue as decoded: see Impl::getSemaphoreCounterValue.
++    VkResult getSemaphoreCounterValue(VulkanDispatch* vk, VkDevice device, VkSemaphore semaphore,
++                                      uint64_t* pValue);
++
      // Transformations
      void deviceMemoryTransform_tohost(VkDeviceMemory* memory, uint32_t memoryCount,
                                        VkDeviceSize* offset, uint32_t offsetCount,
 diff --git a/host/vulkan/vk_decoder_internal_structs.h b/host/vulkan/vk_decoder_internal_structs.h
-index 75326a1..3d76809 100644
+index 75326a1..ea69922 100644
 --- a/host/vulkan/vk_decoder_internal_structs.h
 +++ b/host/vulkan/vk_decoder_internal_structs.h
 @@ -23,6 +23,7 @@
@@ -302,7 +376,7 @@ index 75326a1..3d76809 100644
      std::unordered_map<uint32_t, std::vector<VkQueue>> queues;
      std::vector<std::string> enabledExtensionNames;
      bool emulateTextureEtc2 = false;
-@@ -516,6 +521,12 @@ struct SemaphoreInfo {
+@@ -516,6 +521,22 @@ struct SemaphoreInfo {
      uint64_t lastSignalValue = 0;  // Only valid when the virtual queue feature is enabled
      bool isTimelineSemaphore = false;
  
@@ -311,6 +385,16 @@ index 75326a1..3d76809 100644
 +    // semaphore is done on the GPU.
 +    std::vector<std::function<void()>> exportWaiters;
 +    bool exportRegistered = false;
++    // The newest submit that signalled it, once the guest exported its sync fd: done once that
++    // submit is done on the GPU. Proteus's guest driver asks for it (vkGetSemaphoreCounterValue
++    // on this binary semaphore) before it hands out the fd again.
++    struct SignalDone {
++        std::mutex mutex;
++        std::condition_variable cv;
++        bool done = false;
++        bool fdArmed = false;  // the fd the guest holds completes with this signal
++    };
++    std::shared_ptr<SignalDone> lastSignal;
 +
      void onQueueSubmissionSignal() {
          // From
