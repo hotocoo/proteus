@@ -353,6 +353,7 @@ pub fn window_touch(window_x: f64, window_y: f64, x: u32, y: u32) -> String {
 pub const LAUNCHER_TITLE: &str = "Proteus";
 pub const LAUNCHER_HEADER_ID: &str = "launcher header";
 pub const TOOLBAR_ID: &str = "toolbar";
+pub const TOOLBAR_HANDLE_ID: &str = "toolbar handle";
 pub const PANEL_ID: &str = "panel";
 pub const STATUS_ID: &str = "status";
 
@@ -628,6 +629,9 @@ pub const CTL_BAD_SYNC: &str = "only input commands can be synced";
 /// What the window's controls say.
 pub mod gui {
     use std::path::Path;
+
+    pub const TOOLBAR_HANDLE: &str = "»";
+    pub const TOOLBAR_HANDLE_HINT: &str = "Show the toolbar (Cmd+\\ keeps it out)";
 
     pub const BACK: &str = "Back";
     pub const BACK_HINT: &str = "Android's Back button (Cmd+Backspace)";
