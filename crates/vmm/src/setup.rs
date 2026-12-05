@@ -153,8 +153,8 @@ fn shader_cache() -> String {
 }
 /// The image's Vulkan driver (gfxstream's guest encoder, as AOSP builds it).
 const VULKAN_DRIVER: &str = "/apex/com.google.cf.vulkan/lib64/hw/vulkan.ranchu.so";
-/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH` and `VULKAN_BIND_PATCH`
-/// are made for. Another build (an updated image) is left as it is.
+/// SHA-256 of the one build of `VULKAN_DRIVER` that `VULKAN_FENCE_PATCH`, `VULKAN_BIND_PATCH` and
+/// `VULKAN_SUBMIT_PATCH` are made for. Another build (an updated image) is left as it is.
 const VULKAN_DRIVER_SHA256: &str =
     "3910089c6abe5031dc09d846a292e6d0705ee0c29e31dab3262e1e59f1366419";
 /// Where the patched copy of `VULKAN_DRIVER` is kept; mounted over the original every boot.
@@ -204,12 +204,35 @@ const VULKAN_BIND_PATCH: [(u32, u32); 7] = [
     // on_vkBindImageMemory2, after its zero-count and null-array checks (kept).
     (0x1f1d98, 0x1400_0073), // b   0x1f1f64   stack guard check, then VkEncoder::vkBindImageMemory2
 ];
+/// Instruction words (file offset, little-endian word) that stop `on_vkQueueSubmit` and
+/// `on_vkQueueSubmit2` in `VULKAN_DRIVER` from waiting for the whole queue to go idle, on the
+/// app's thread and holding the driver's lock, after every submit that signals a semaphore with a
+/// sync fd. Most such semaphores only hold a stale fd from an earlier import, which the driver
+/// never drops (ANGLE reuses them), so SuperTuxKart waited 46 000 times and 8 s a minute and
+/// Arknights: Endfield 5 s a minute. Patched, the submit sends those semaphores to the host
+/// instead of dropping them, and asks the host to wait for the queue on its own decoding thread
+/// (vkQueueWaitIdleAsyncGOOGLE, which the host already runs as a full wait), so what the app sends
+/// next still runs after it. Proteus's gfxstream completes an exported semaphore's fd when the
+/// submit signalling it is done on the GPU (the driver hands the fd out without waiting now); it
+/// does so only for devices that send those semaphores, so an app still on the old driver keeps
+/// the old behaviour.
+const VULKAN_SUBMIT_PATCH: [(u32, u32); 6] = [
+    // Each skips the push onto the list of signalled semaphores to drop: next semaphore.
+    (0x1f42d0, 0x17ff_ff98), // on_vkQueueSubmit:  b  0x1f4130
+    (0x1f5390, 0x17ff_ff99), // on_vkQueueSubmit2: b  0x1f51f4
+    // The idle wait becomes a request to the host that is not waited for, and the submit succeeds.
+    (0x1f45a4, 0x9401_334b), // on_vkQueueSubmit:  bl VkEncoder::vkQueueWaitIdleAsyncGOOGLE
+    (0x1f45a8, 0x2a1f_03f4), //                    mov w20, wzr   VK_SUCCESS
+    (0x1f5678, 0x9401_2f16), // on_vkQueueSubmit2: bl VkEncoder::vkQueueWaitIdleAsyncGOOGLE
+    (0x1f567c, 0x2a1f_03f8), //                    mov w24, wzr   VK_SUCCESS
+];
 
 /// Writes `VULKAN_FENCE_PATCH` and `VULKAN_BIND_PATCH` into `file` in place.
 fn vulkan_patch_writes(file: &str) -> String {
     VULKAN_FENCE_PATCH
         .iter()
         .chain(&VULKAN_BIND_PATCH)
+        .chain(&VULKAN_SUBMIT_PATCH)
         .map(|(offset, word)| {
             let bytes: String = word
                 .to_le_bytes()
@@ -688,6 +711,7 @@ mod tests {
         let end = VULKAN_FENCE_PATCH
             .iter()
             .chain(&VULKAN_BIND_PATCH)
+            .chain(&VULKAN_SUBMIT_PATCH)
             .map(|(offset, _)| offset + 4)
             .max()
             .unwrap();
@@ -704,7 +728,11 @@ mod tests {
             end as usize + 8,
             "written in place, not truncated"
         );
-        for &(offset, word) in VULKAN_FENCE_PATCH.iter().chain(&VULKAN_BIND_PATCH) {
+        for &(offset, word) in VULKAN_FENCE_PATCH
+            .iter()
+            .chain(&VULKAN_BIND_PATCH)
+            .chain(&VULKAN_SUBMIT_PATCH)
+        {
             let at = offset as usize;
             assert_eq!(patched[at..at + 4], word.to_le_bytes(), "at {offset:#x}");
         }
