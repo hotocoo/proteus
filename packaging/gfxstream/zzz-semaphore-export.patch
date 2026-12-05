@@ -13,7 +13,7 @@ index cb989a6..17df8a2 100644
          vk::Boxed<VkFence>::fromRaw(fenceHandle), std::move(cb));
  }
 diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
-index d1f8ef7..8a16e97 100644
+index d1f8ef7..2493dc3 100644
 --- a/host/vulkan/vk_decoder.cpp
 +++ b/host/vulkan/vk_decoder.cpp
 @@ -10054,8 +10054,8 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
@@ -27,6 +27,27 @@ index d1f8ef7..8a16e97 100644
                  }
                  if ((vkGetSemaphoreCounterValue_VkResult_return) == VK_ERROR_DEVICE_LOST)
                      m_state->on_DeviceLost();
+@@ -22242,6 +22242,11 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                     GFXSTREAM_INFO("stream %p: call vkQueueWaitIdleAsyncGOOGLE 0x%llx ", ioStream,
+                                    (unsigned long long)queue);
+                 }
++                // Proteus: the next command of every other guest thread waits for this
++                // sequence number, and the wait below can take a whole GPU frame; count it
++                // first, as vkQueueWaitIdle does.
++                if (m_queueSubmitWithCommandsEnabled)
++                    seqnoPtr->fetch_add(1, std::memory_order_seq_cst);
+                 if (CC_LIKELY(vk)) {
+                     m_state->on_vkQueueWaitIdleAsyncGOOGLE(&m_pool, snapshotApiCallHandle, queue);
+                 }
+@@ -22251,8 +22256,6 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                                                                     packet, packetLen, queue);
+                 }
+                 vkReadStream->clearPool();
+-                if (m_queueSubmitWithCommandsEnabled)
+-                    seqnoPtr->fetch_add(1, std::memory_order_seq_cst);
+                 break;
+             }
+             case OP_vkQueueBindSparseAsyncGOOGLE: {
 diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
 index ef1e579..d417e17 100644
 --- a/host/vulkan/vk_decoder_global_state.cpp
