@@ -199,17 +199,30 @@ fn linux_key(key: KeyCode) -> Option<u16> {
     crate::input::key_code(&key_name(key))
 }
 
-/// Whether the toolbar should be out with the pointer `x` points from the window's left edge:
-/// it comes out at the edge and goes back past it, unless pinned. While the mouse is busy (turning
-/// a view, or holding a finger down in a drag) it stays as it is, so a drag that reaches the edge
-/// does not pull it out over the game.
+/// Whether the toolbar should stay out with the pointer `x` points from the window's left edge.
+/// The pointer never brings it out (only a click on its handle, or Cmd+\\, does); it goes back
+/// once the pointer moves on past it, unless pinned. While the mouse is busy (turning a view, or
+/// holding a finger down in a drag) it stays as it is.
 fn toolbar_wanted(x: f32, shown: bool, pinned: bool, busy: bool) -> bool {
+    if busy {
+        shown
+    } else if x > TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN {
+        pinned
+    } else {
+        shown
+    }
+}
+
+/// Whether the toolbar's small handle should be out with the pointer `x` points from the window's
+/// left edge: it comes out at the edge and goes back past it. While the mouse is busy it stays as
+/// it is, so a drag that reaches the edge does not bring it out over the game.
+fn handle_wanted(x: f32, shown: bool, busy: bool) -> bool {
     if busy {
         shown
     } else if x <= crate::config::TOOLBAR_REVEAL_EDGE {
         true
-    } else if x > TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN {
-        pinned
+    } else if x > crate::config::TOOLBAR_HANDLE_SIZE[0] + crate::config::TOOLBAR_LEAVE_MARGIN {
+        false
     } else {
         shown
     }
@@ -432,6 +445,9 @@ struct App {
     /// Whether the toolbar is out over the picture's left edge, and whether Cmd+\\ keeps it out.
     toolbar_shown: bool,
     toolbar_pinned: bool,
+    /// Whether the toolbar's handle is out at the window's left edge, and where it was drawn.
+    toolbar_handle: bool,
+    handle_rect: Option<egui::Rect>,
     /// The finger the wheel scrolls with, while there is no key map.
     wheel: crate::wheel::WheelDrag,
     /// Whether Num Lock is on in Android, as far as the keys sent there say.
@@ -587,7 +603,11 @@ impl App {
         let (rect, size) = self.picture?;
         let point = self.pointer_points()?;
         // The toolbar, out over the picture, takes the clicks and the wheel there.
-        if self.toolbar_shown && point.x <= TOOLBAR_WIDTH {
+        if self.toolbar_shown && point.x <= TOOLBAR_WIDTH
+            || self
+                .handle_rect
+                .is_some_and(|handle| handle.contains(point))
+        {
             return None;
         }
         self.shown_part
@@ -755,6 +775,8 @@ impl App {
         };
         let mut effects = Vec::new();
         let toolbar_shown = &mut self.toolbar_shown;
+        let toolbar_handle = self.toolbar_handle;
+        let mut handle_rect = None;
         let gui = &mut self.gui;
         let texture = &self.picture_texture;
         let editor = &mut self.editor;
@@ -783,8 +805,29 @@ impl App {
                         gui.panel(ui, &mut effects);
                     });
             }
-            // The toolbar slides in over the picture's left edge while the pointer is there
-            // (`reveal_toolbar`), and takes no room otherwise.
+            // The pointer at the window's left edge brings out only a small handle
+            // (`reveal_toolbar`); a click on it brings out the toolbar, so the toolbar never
+            // covers the game by itself.
+            if toolbar_handle && !*toolbar_shown {
+                let [width, height] = crate::config::TOOLBAR_HANDLE_SIZE;
+                let response = egui::Area::new(ui.scope_id().with(copy::TOOLBAR_HANDLE_ID))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::LEFT_CENTER, egui::Vec2::ZERO)
+                    .show(ui.ctx(), |ui| {
+                        ui.add_sized(
+                            [width, height],
+                            egui::Button::new(copy::gui::TOOLBAR_HANDLE),
+                        )
+                        .on_hover_text(copy::gui::TOOLBAR_HANDLE_HINT)
+                        .clicked()
+                    });
+                handle_rect = Some(response.response.rect);
+                if response.inner {
+                    *toolbar_shown = true;
+                }
+            }
+            // The toolbar slides in over the picture's left edge once asked for, and takes no
+            // room otherwise.
             if *toolbar_shown {
                 let height = ui.max_rect().height();
                 egui::Area::new(ui.scope_id().with(copy::TOOLBAR_ID))
@@ -849,6 +892,7 @@ impl App {
         }
         self.picture = picture;
         self.shown_part = shown_part;
+        self.handle_rect = handle_rect;
         self.space = seen_space;
         for effect in effects {
             self.effect(effect);
@@ -880,20 +924,19 @@ impl App {
         }
     }
 
-    /// The toolbar comes out when the pointer reaches the window's left edge, and goes back once
-    /// it moves on past the toolbar, unless Cmd+\\ pinned it. Never while the mouse turns a view.
+    /// The toolbar's handle comes out when the pointer reaches the window's left edge; the
+    /// toolbar (opened from the handle) goes back once the pointer moves on past it, unless
+    /// Cmd+\\ pinned it. Neither changes while the mouse turns a view or drags.
     fn reveal_toolbar(&mut self) {
         let Some(point) = self.pointer_points() else {
             return;
         };
-        let shown = toolbar_wanted(
-            point.x,
-            self.toolbar_shown,
-            self.toolbar_pinned,
-            self.grabbed || self.touching,
-        );
-        if shown != self.toolbar_shown {
+        let busy = self.grabbed || self.touching;
+        let shown = toolbar_wanted(point.x, self.toolbar_shown, self.toolbar_pinned, busy);
+        let handle = handle_wanted(point.x, self.toolbar_handle, busy);
+        if shown != self.toolbar_shown || handle != self.toolbar_handle {
             self.toolbar_shown = shown;
+            self.toolbar_handle = handle;
             if let Some(shown) = &self.shown {
                 shown.window.request_redraw();
             }
@@ -1944,6 +1987,8 @@ impl WindowLoop {
             side_shown: 0.0,
             toolbar_shown: false,
             toolbar_pinned: false,
+            toolbar_handle: false,
+            handle_rect: None,
             wheel: crate::wheel::WheelDrag::default(),
             num_lock: false,
             #[cfg(target_os = "macos")]
@@ -2210,10 +2255,32 @@ mod tests {
     }
 
     #[test]
-    fn the_toolbar_comes_out_at_the_left_edge_and_not_during_a_drag() {
+    fn the_edge_brings_out_a_handle_and_only_a_click_the_toolbar() {
         let edge = crate::config::TOOLBAR_REVEAL_EDGE;
         let past = TOOLBAR_WIDTH + crate::config::TOOLBAR_LEAVE_MARGIN + 1.0;
-        assert!(toolbar_wanted(edge, false, false, false), "out at the edge");
+        let past_handle =
+            crate::config::TOOLBAR_HANDLE_SIZE[0] + crate::config::TOOLBAR_LEAVE_MARGIN + 1.0;
+        assert!(
+            !toolbar_wanted(edge, false, false, false),
+            "the edge alone opens nothing"
+        );
+        assert!(
+            toolbar_wanted(edge, true, false, false),
+            "opened, it stays at the edge"
+        );
+        assert!(
+            handle_wanted(edge, false, false),
+            "the handle comes out at the edge"
+        );
+        assert!(
+            handle_wanted(crate::config::TOOLBAR_HANDLE_SIZE[0], true, false),
+            "and stays while over it"
+        );
+        assert!(
+            !handle_wanted(past_handle, true, false),
+            "and goes back past it"
+        );
+        assert!(!handle_wanted(edge, false, true), "not during a drag");
         assert!(
             toolbar_wanted(TOOLBAR_WIDTH, true, false, false),
             "stays while over it"
