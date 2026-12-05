@@ -185,10 +185,10 @@ const VULKAN_FENCE_PATCH: [(u32, u32); 13] = [
     (0x1ef308, 0x17ff_fff4), // b    close-imported            the caller's fd is closed as before
 ];
 /// Instruction words (file offset, little-endian word) that fix `on_vkBindImageMemory` and
-/// `on_vkBindImageMemory2` in `VULKAN_DRIVER`. Both looked the image and memory up in the
+/// `on_vkBindImageMemory2` in `VULKAN_DRIVER`. Both look the image and memory up in the
 /// driver's tables without its lock, while other threads add images to the same tables under
-/// it; an addition that grows a table left the lookup reading a freed or stale bucket array, so
-/// it missed an image that existed and the bind failed with VK_ERROR_OUT_OF_DEVICE_MEMORY.
+/// it; the suspected failure (not confirmed in a trace) is a lookup during a table's growth that
+/// misses an image that exists, so the bind fails with VK_ERROR_OUT_OF_DEVICE_MEMORY.
 /// Arknights: Endfield streams textures from worker threads and aborted on that failure
 /// ("HG_ALWAYS_ASSERT failed on expression: 'ret == VK_SUCCESS'"), three times in three minutes.
 /// Patched, both go straight to the host call they made after the lookup (the host checks the
