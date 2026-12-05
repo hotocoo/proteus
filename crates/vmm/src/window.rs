@@ -228,6 +228,24 @@ fn handle_wanted(x: f32, shown: bool, busy: bool) -> bool {
     }
 }
 
+/// The small handle at the window's left edge that brings the toolbar out: where it is drawn, and
+/// whether it was clicked.
+fn toolbar_handle_ui(ui: &egui::Ui) -> (egui::Rect, bool) {
+    let [width, height] = crate::config::TOOLBAR_HANDLE_SIZE;
+    let response = egui::Area::new(ui.scope_id().with(copy::TOOLBAR_HANDLE_ID))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::LEFT_CENTER, egui::Vec2::ZERO)
+        .show(ui.ctx(), |ui| {
+            ui.add_sized(
+                [width, height],
+                egui::Button::new(copy::gui::TOOLBAR_HANDLE),
+            )
+            .on_hover_text(copy::gui::TOOLBAR_HANDLE_HINT)
+            .clicked()
+        });
+    (response.response.rect, response.inner)
+}
+
 /// How key maps number a mouse button (see `input::button_code`); `None` for one past the names.
 fn button_index(button: MouseButton) -> Option<usize> {
     let index = match button {
@@ -809,20 +827,9 @@ impl App {
             // (`reveal_toolbar`); a click on it brings out the toolbar, so the toolbar never
             // covers the game by itself.
             if toolbar_handle && !*toolbar_shown {
-                let [width, height] = crate::config::TOOLBAR_HANDLE_SIZE;
-                let response = egui::Area::new(ui.scope_id().with(copy::TOOLBAR_HANDLE_ID))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::LEFT_CENTER, egui::Vec2::ZERO)
-                    .show(ui.ctx(), |ui| {
-                        ui.add_sized(
-                            [width, height],
-                            egui::Button::new(copy::gui::TOOLBAR_HANDLE),
-                        )
-                        .on_hover_text(copy::gui::TOOLBAR_HANDLE_HINT)
-                        .clicked()
-                    });
-                handle_rect = Some(response.response.rect);
-                if response.inner {
+                let (rect, clicked) = toolbar_handle_ui(ui);
+                handle_rect = Some(rect);
+                if clicked {
                     *toolbar_shown = true;
                 }
             }
@@ -2252,6 +2259,39 @@ mod tests {
         ] {
             assert!(crate::input::is_key(linux_key(key).unwrap()), "{key:?}");
         }
+    }
+
+    #[test]
+    fn the_handle_sits_small_at_the_left_edge_and_a_click_on_it_is_seen() {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, seen: &mut (Option<egui::Rect>, bool)| {
+                    let (rect, clicked) = toolbar_handle_ui(ui);
+                    seen.0 = Some(rect);
+                    seen.1 |= clicked;
+                },
+                (None, false),
+            );
+        harness.run();
+        let rect = harness.state().0.unwrap();
+        let [width, height] = crate::config::TOOLBAR_HANDLE_SIZE;
+        assert!(rect.left() <= 1.0, "at the left edge: {rect:?}");
+        assert!(
+            (rect.center().y - 300.0).abs() < 1.0,
+            "centred down the side: {rect:?}"
+        );
+        assert!(
+            // Its button may pad the width a little; it stays far narrower than the toolbar.
+            rect.width() < TOOLBAR_WIDTH / 4.0
+                && rect.width() >= width
+                && (rect.height() - height).abs() < 1.0,
+            "small: {rect:?}"
+        );
+        assert!(!harness.state().1, "nothing clicked yet");
+        egui_kittest::kittest::Queryable::get_by_label(&harness, copy::gui::TOOLBAR_HANDLE).click();
+        harness.run();
+        assert!(harness.state().1, "the click opens the toolbar");
     }
 
     #[test]
