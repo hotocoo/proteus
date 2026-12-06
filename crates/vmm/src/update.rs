@@ -204,6 +204,10 @@ fn update_bundle(program: &Path, suffix: &str) -> Result<Outcome, String> {
             .map(|entry| entry.path())
             .find(|path| path.extension().is_some_and(|ext| ext == BUNDLE_EXTENSION))
             .ok_or(copy::UPDATE_NO_ASSET)?;
+        newer_than_installed(
+            installed(&new.join(BUNDLE_RESOURCES)).as_deref(),
+            installed(&bundle.join(BUNDLE_RESOURCES)).as_deref(),
+        )?;
         swap_bundle(&new, &bundle)
     });
     let _ = std::fs::remove_dir_all(&work);
@@ -261,6 +265,7 @@ fn download_and_install(tag: &str, archive: &Path, work: &Path, dir: &Path) -> R
         .map(|entry| entry.path())
         .find(|path| path.is_dir())
         .ok_or(copy::UPDATE_NO_ASSET)?;
+    newer_than_installed(installed(&folder).as_deref(), installed(dir).as_deref())?;
     install(&folder, dir)?;
     std::fs::write(dir.join(RELEASE_FILE), tag).map_err(|err| err.to_string())
 }
@@ -316,6 +321,38 @@ fn moved_aside(path: &Path) -> PathBuf {
     name.push(".");
     name.push(OLD_EXTENSION);
     PathBuf::from(name)
+}
+
+/// A release tag ("v0.5.0-alpha.65") as numbers that order as releases do: a release after all
+/// its alphas. `None` for a tag of another shape.
+fn release_order(tag: &str) -> Option<[u64; 4]> {
+    let tag = tag.trim().strip_prefix('v')?;
+    let (version, alpha) = match tag.split_once("-alpha.") {
+        Some((version, alpha)) => (version, alpha.parse().ok()?),
+        None => (tag, u64::MAX),
+    };
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    let order = [
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        alpha,
+    ];
+    parts.next().is_none().then_some(order)
+}
+
+/// Refuses a package whose own tag (inside it, so covered by its signature, unlike the release
+/// listing's) is not newer than the installed one: a forged listing could otherwise offer an
+/// older signed release as the newest. An install that does not say its tag allows any.
+fn newer_than_installed(offered: Option<&str>, installed: Option<&str>) -> Result<(), String> {
+    let Some(installed) = installed.filter(|tag| release_order(tag).is_some()) else {
+        return Ok(());
+    };
+    let offered = offered.unwrap_or_default();
+    match (release_order(offered), release_order(installed)) {
+        (Some(new), Some(old)) if new > old => Ok(()),
+        _ => Err(copy::update_not_newer(offered, installed)),
+    }
 }
 
 /// The tag the program's folder was installed from, if it says.
@@ -379,6 +416,27 @@ fn fetch(args: &[&str]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_package_that_says_it_is_newer_replaces_the_install() {
+        assert!(release_order("v0.5.0-alpha.9") < release_order("v0.5.0-alpha.13"));
+        assert!(release_order("v0.5.0-alpha.65") < release_order("v0.5.0"));
+        assert!(release_order("v0.5.0") < release_order("v0.6.0-alpha.1"));
+        assert_eq!(release_order("nonsense"), None);
+        assert_eq!(release_order("v1.2"), None);
+        assert!(newer_than_installed(Some("v0.5.0-alpha.66"), Some("v0.5.0-alpha.65")).is_ok());
+        assert!(newer_than_installed(Some("v0.5.0-alpha.60"), Some("v0.5.0-alpha.65")).is_err());
+        assert!(newer_than_installed(Some("v0.5.0-alpha.65"), Some("v0.5.0-alpha.65")).is_err());
+        assert!(
+            newer_than_installed(None, Some("v0.5.0-alpha.65")).is_err(),
+            "says nothing"
+        );
+        assert!(
+            newer_than_installed(Some("v0.5.0-alpha.1"), None).is_ok(),
+            "fresh install"
+        );
+        assert!(newer_than_installed(Some("v0.5.0-alpha.1"), Some("dev\n")).is_ok());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("proteus-update-test-{name}"));

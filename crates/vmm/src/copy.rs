@@ -592,6 +592,12 @@ pub const UPDATE_UNSIGNED: &str =
 pub const UPDATE_BAD_SIGNATURE: &str =
     "the downloaded package does not match its signature; it was not installed";
 
+pub fn update_not_newer(offered: &str, installed: &str) -> String {
+    format!(
+        "the package offered as newest is {offered}, not newer than {installed}; it was not installed"
+    )
+}
+
 pub fn update_bad_listing(why: &str) -> String {
     format!("GitHub's list of releases could not be read: {why}")
 }
