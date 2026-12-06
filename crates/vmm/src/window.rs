@@ -246,6 +246,12 @@ fn toolbar_handle_ui(ui: &egui::Ui) -> (egui::Rect, bool) {
     (response.response.rect, response.inner)
 }
 
+/// Whether a press or release of the mouse's back button goes to Android as Back: when the key
+/// map does not take it, and always for the release of a Back Android has down.
+fn back_goes_to_android(taken: bool, pressed: bool, back_down: bool) -> bool {
+    !taken || (!pressed && back_down)
+}
+
 /// How key maps number a mouse button (see `input::button_code`); `None` for one past the names.
 fn button_index(button: MouseButton) -> Option<usize> {
     let index = match button {
@@ -1777,8 +1783,16 @@ impl ApplicationHandler<Notice> for App {
                     && index
                         .and_then(button_code)
                         .is_some_and(|code| self.mapped(code, pressed));
-                // The mouse's back button is Android's Back, unless the key map has it.
-                if !taken && button == MouseButton::Back {
+                // The mouse's back button is Android's Back, unless the key map has it. A Back
+                // Android has down gets its release even if a map took the button meanwhile (one
+                // loads when the app in front changes, as Back itself can make it).
+                let back_down = self.held.contains(&crate::input::KEY_BACK);
+                if button == MouseButton::Back && back_goes_to_android(taken, pressed, back_down) {
+                    if pressed {
+                        self.held.insert(crate::input::KEY_BACK);
+                    } else {
+                        self.held.remove(&crate::input::KEY_BACK);
+                    }
                     self.send(Command::Key {
                         code: crate::input::KEY_BACK,
                         down: Some(pressed),
@@ -2259,6 +2273,23 @@ mod tests {
         ] {
             assert!(crate::input::is_key(linux_key(key).unwrap()), "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_back_android_has_down_is_released_even_when_a_map_takes_the_button() {
+        assert!(back_goes_to_android(false, true, false), "press, no map");
+        assert!(
+            !back_goes_to_android(true, true, false),
+            "press the map takes"
+        );
+        assert!(
+            back_goes_to_android(true, false, true),
+            "release owed to Android"
+        );
+        assert!(
+            !back_goes_to_android(true, false, false),
+            "release the map pressed"
+        );
     }
 
     #[test]
