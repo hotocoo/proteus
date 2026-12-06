@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use hv::{Prot, Vm};
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
-use crate::config::{HOST_RAM_REFRESH_CHUNK, HOST_RAM_REFRESH_PERIOD};
+use crate::config::{HOST_RAM_REFRESH_CHUNK, HOST_RAM_REFRESH_PERIOD, HOST_RAM_REFRESH_SPACING};
 use crate::copy;
 
 type KernReturn = libc::c_int;
@@ -151,7 +151,8 @@ impl<V: Vm> HostRam<V> {
         }
     }
 
-    /// Refreshes every `HOST_RAM_REFRESH_PERIOD` on a thread of its own, until `ram` is dropped.
+    /// Refreshes every `HOST_RAM_REFRESH_PERIOD` (later when refreshing has grown slow, see
+    /// `refresh_delay`) on a thread of its own, until `ram` is dropped.
     pub fn keep_refreshing(ram: &Arc<Self>) -> std::io::Result<()>
     where
         V: 'static,
@@ -160,16 +161,25 @@ impl<V: Vm> HostRam<V> {
         std::thread::Builder::new()
             .name(copy::HOST_RAM_THREAD.into())
             .spawn(move || {
+                let mut delay = HOST_RAM_REFRESH_PERIOD;
                 loop {
-                    std::thread::sleep(HOST_RAM_REFRESH_PERIOD);
-                    match weak.upgrade() {
-                        Some(ram) => ram.refresh(),
-                        None => return,
-                    }
+                    std::thread::sleep(delay);
+                    let Some(ram) = weak.upgrade() else {
+                        return;
+                    };
+                    let started = std::time::Instant::now();
+                    ram.refresh();
+                    delay = refresh_delay(started.elapsed());
                 }
             })
             .map(drop)
     }
+}
+
+/// How long to wait after a refresh that took `took`: the usual period, or long enough that
+/// refreshing keeps to its share of a core (`HOST_RAM_REFRESH_SPACING`).
+fn refresh_delay(took: std::time::Duration) -> std::time::Duration {
+    HOST_RAM_REFRESH_PERIOD.max(took.saturating_mul(HOST_RAM_REFRESH_SPACING))
 }
 
 impl<V: Vm> devices::virtio::balloon::RamReleaser for HostRam<V> {
@@ -231,6 +241,18 @@ mod tests {
     use super::*;
 
     const LEN: usize = 4 << 20;
+
+    #[test]
+    fn a_slow_refresh_waits_longer_and_a_quick_one_keeps_the_period() {
+        use std::time::Duration;
+        assert_eq!(
+            refresh_delay(Duration::from_millis(3)),
+            HOST_RAM_REFRESH_PERIOD
+        );
+        let slow = Duration::from_millis(400);
+        assert_eq!(refresh_delay(slow), slow * HOST_RAM_REFRESH_SPACING);
+        assert!(refresh_delay(slow) > HOST_RAM_REFRESH_PERIOD);
+    }
 
     #[test]
     fn a_refreshed_view_keeps_the_memory_and_shares_it_with_the_alias() {
