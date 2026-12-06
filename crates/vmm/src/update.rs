@@ -18,6 +18,9 @@ const MOVED_LIST: &str = "proteus.moved";
 const OLD_EXTENSION: &str = "old";
 /// Scratch folder beside the program for the download.
 const WORK_DIR: &str = ".proteus-update";
+/// Held while an update runs, beside `WORK_DIR`: two at once shared that folder, and one
+/// emptied it under the other (whose download then failed its signature check).
+const LOCK_FILE: &str = ".proteus-update.lock";
 /// Releases looked at to find the newest one; GitHub's most per page.
 const RELEASES_LISTED: u32 = 100;
 const GITHUB_API: &str = "https://api.github.com";
@@ -156,6 +159,22 @@ fn download(package: &Package, suffix: &str, work: &Path) -> Result<PathBuf, Str
     Ok(file)
 }
 
+/// Takes the update lock in `dir`, released when the returned file is dropped; an update already
+/// running there is an error, not a second download into its folder.
+fn lock_updates(dir: &Path) -> Result<std::fs::File, String> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(LOCK_FILE))
+        .map_err(|err| err.to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(copy::UPDATE_BUSY.to_owned()),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.to_string()),
+    }
+}
+
 /// Whether `signature` (64 raw bytes) is `key`'s Ed25519 signature of `bytes`.
 fn signed_by(bytes: &[u8], signature: &[u8], key: &[u8; 32]) -> bool {
     let Ok(signature) = ed25519_dalek::Signature::from_slice(signature) else {
@@ -179,12 +198,13 @@ fn bundle_of(program: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 fn update_bundle(program: &Path, suffix: &str) -> Result<Outcome, String> {
     let bundle = bundle_of(program).ok_or(copy::UPDATE_UNSUPPORTED)?;
+    let parent = bundle.parent().ok_or(copy::UPDATE_UNSUPPORTED)?;
+    let _lock = lock_updates(parent)?;
     let package = newest(suffix)?;
     let tag = package.tag.clone();
     if installed(&bundle.join(BUNDLE_RESOURCES)).as_deref() == Some(tag.as_str()) {
         return Ok(Outcome::UpToDate(tag));
     }
-    let parent = bundle.parent().ok_or(copy::UPDATE_UNSUPPORTED)?;
     let work = parent.join(WORK_DIR);
     let done = download(&package, suffix, &work).and_then(|archive| {
         // `ditto` keeps the bundle's signature and links as they were packed.
@@ -234,6 +254,7 @@ fn update_folder(program: &Path, suffix: &str) -> Result<Outcome, String> {
         .parent()
         .ok_or(copy::UPDATE_UNSUPPORTED)?
         .to_path_buf();
+    let _lock = lock_updates(&dir)?;
     let package = newest(suffix)?;
     let tag = package.tag.clone();
     if installed(&dir).as_deref() == Some(tag.as_str()) {
@@ -416,6 +437,20 @@ fn fetch(args: &[&str]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_update_at_the_same_time_is_turned_away() {
+        let dir = std::env::temp_dir().join(format!("proteus-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = lock_updates(&dir).unwrap();
+        assert_eq!(lock_updates(&dir).unwrap_err(), copy::UPDATE_BUSY);
+        drop(first);
+        assert!(
+            lock_updates(&dir).is_ok(),
+            "free again once the first is done"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_a_package_that_says_it_is_newer_replaces_the_install() {

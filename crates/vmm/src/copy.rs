@@ -584,6 +584,8 @@ pub const UPDATE_UNSUPPORTED: &str =
 pub const UPDATE_NEEDS_CURL: &str =
     "updating needs curl, which comes with this system; it was not found";
 pub const UPDATE_STOPPED: &str = "the update stopped unexpectedly";
+pub const UPDATE_BUSY: &str =
+    "another update of this copy of Proteus is running; try again when it is done";
 pub const UPDATE_NO_RELEASE: &str = "the repository has no release yet";
 pub const UPDATE_NO_ASSET: &str = "the newest release has no package for this system";
 pub const UPDATE_UNPACK_FAILED: &str = "the downloaded package could not be unpacked";
