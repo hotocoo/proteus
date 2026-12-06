@@ -329,7 +329,12 @@ pub fn push(port: u16, target: &str, size: u64, reader: &mut dyn Read) -> io::Re
             length: size,
         }),
     )?;
-    succeeded(&said)
+    // The caller says the copy failed; Android's own words say why (not "refused the app").
+    if said.trim_start().starts_with(SUCCESS) {
+        Ok(())
+    } else {
+        Err(io::Error::other(said.trim().to_owned()))
+    }
 }
 
 /// Installs the app at `path` into the guest whose `adb` is on loopback `port`.
