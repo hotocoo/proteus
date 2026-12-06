@@ -121,6 +121,10 @@ impl NetLink {
                 room -= take;
                 written += take;
             }
+            // A buffer that ends exactly with the frame leaves its last part empty, not passed.
+            while parts.get(at).is_some_and(|part| part.is_empty()) {
+                at += 1;
+            }
             if failed || at == parts.len() {
                 break;
             }
@@ -438,6 +442,21 @@ mod tests {
 
         // No second buffer was posted.
         assert!(!link.send_to_guest(&frame));
+    }
+
+    #[test]
+    fn frame_that_exactly_fills_the_guest_buffer_is_delivered() {
+        let rig = Rig::new();
+        let (rx, tx) = rig.queues();
+        let frame = [5u8; 60];
+        let exact = HEADER_LEN + frame.len();
+        rx.add_desc_chains(&[desc(BUFFERS_AT, exact, WRITE, 0)], 0)
+            .unwrap();
+        let mut link = rig.link(&rx, &tx);
+
+        assert!(link.send_to_guest(&frame));
+        assert_eq!(used_len(&rx, &rig.mem, 0) as usize, exact);
+        assert_eq!(rig.get(BUFFERS_AT + HEADER_LEN as u64, frame.len()), frame);
     }
 
     #[test]
