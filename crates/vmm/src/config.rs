@@ -621,6 +621,11 @@ pub const ANON_TRIM_MIN_KIB: u64 = 16 * 1024;
 /// stop counting twice in Activity Monitor (see `host_ram`). Each refresh costs a few ms; the
 /// emulator's next touch of a page costs a soft page fault.
 pub const HOST_RAM_REFRESH_PERIOD: Duration = Duration::from_secs(5);
+/// At most this share of one core goes to refreshing: a refresh that took long waits this many
+/// times as long before the next. Each piece of memory the guest gives back stays a separate
+/// mapping, so a refresh grows slower the longer the machine runs (a few ms after boot, about
+/// 400 ms after a day of play, 8% of a core at the plain period).
+pub const HOST_RAM_REFRESH_SPACING: u32 = 100;
 /// Guest RAM is remapped this much at a time, so a release never waits long for a refresh.
 pub const HOST_RAM_REFRESH_CHUNK: usize = 32 << 20;
 /// Metal's GPU priority for the window's drawing: 0 is high (Metal's default is 1). The guest's
