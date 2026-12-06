@@ -504,7 +504,7 @@ const SAME: &str = "same";
 
 /// Writes `bytes` to `path` in the guest, as root.
 fn put(port: u16, path: &str, mode: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.rsplit_once('/').map_or("/", |(dir, _)| dir);
+    let dir = crate::install::guest_parent(path);
     let command = format!(
         "mkdir -p {dir} && head -c {len} > {path} && chmod {mode} {path} && restorecon {path}",
         len = bytes.len(),

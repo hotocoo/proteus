@@ -304,9 +304,17 @@ fn push_obb(port: u16, name: &str, size: u64, reader: &mut dyn Read) -> io::Resu
     )
 }
 
+/// The folder a guest path is in; `/` for a file at the top (which `rsplit_once` gives as "").
+pub fn guest_parent(path: &str) -> &str {
+    path.rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or("/")
+}
+
 /// Copies `size` bytes from `reader` into the guest at `target`, making its folder if missing.
 pub fn push(port: u16, target: &str, size: u64, reader: &mut dyn Read) -> io::Result<()> {
-    let directory = target.rsplit_once('/').map_or("/", |(dir, _)| dir);
+    let directory = guest_parent(target);
     // `head -c` stops after the file's length, because an exec stream has no end-of-input signal.
     let command = format!(
         "mkdir -p {dir} && head -c {size} > {file} && echo {SUCCESS}",
@@ -398,6 +406,16 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn a_guest_path_is_in_its_folder_and_a_top_level_one_in_the_root() {
+        assert_eq!(
+            guest_parent("/sdcard/Android/obb/a.obb"),
+            "/sdcard/Android/obb"
+        );
+        assert_eq!(guest_parent("/x"), "/");
+        assert_eq!(guest_parent("x"), "/");
+    }
 
     /// A zip archive with these entries, each stored or deflated as asked.
     fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
