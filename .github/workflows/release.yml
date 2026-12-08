@@ -73,6 +73,22 @@ jobs:
           scripts/make-app.sh "$name" "$version" .
           ditto -c -k --keepParent Proteus.app "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip"
           shasum -a 256 "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip" > "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip.sha256"
+      # `proteus update` installs only a package with its signature beside it. The key is the
+      # PROTEUS_SIGNING_KEY secret (the PEM file's text); without it the publish job refuses.
+      - name: Sign for proteus update
+        env:
+          SIGNING_KEY: ${{ secrets.PROTEUS_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::warning::no PROTEUS_SIGNING_KEY secret: the packages are not signed"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/proteus-signing-key.pem"
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          PROTEUS_SIGNING_KEY="$key" OPENSSL="$(brew --prefix openssl@3)/bin/openssl" \
+            scripts/sign-release.sh "proteus-${GITHUB_REF_NAME}-macos-arm64.tar.gz" \
+            "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip"
+          rm -f "$key"
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -176,8 +192,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Unsigned, a release could not be installed by any copy's `proteus update`.
+          for signature in proteus-*-macos-arm64.tar.gz.sig proteus-*-macos-arm64-app.zip.sig; do
+            [ -f "$signature" ] || { echo "::error::$signature is missing: not publishing an unsigned release"; exit 1; }
+          done
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag $prerelease \
             --title "proteus ${GITHUB_REF_NAME#v}" proteus-*.tar.gz proteus-*.tar.gz.sha256 proteus-*-app.zip \
-            proteus-*-app.zip.sha256 proteus-*-windows-x86_64.zip proteus-*-windows-x86_64.zip.sha256
+            proteus-*-app.zip.sha256 proteus-*.sig proteus-*-windows-x86_64.zip proteus-*-windows-x86_64.zip.sha256
