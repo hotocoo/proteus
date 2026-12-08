@@ -639,6 +639,8 @@ pub struct Controller {
     pub recording: Mutex<Option<Recording>>,
     /// Set to stop the macro that is playing.
     pub cancel: AtomicBool,
+    /// How many `run`s are playing now, one inside another included.
+    pub playing: std::sync::atomic::AtomicUsize,
     /// Instances that get this one's input as well.
     pub followers: Followers,
     /// Held for the length of a tap or swipe, so that two of them do not share the gesture finger.
@@ -961,19 +963,27 @@ impl Controller {
                 self.shut_down();
                 Ok(())
             }
-            Command::Wait(duration) => self.wait(duration),
+            Command::Wait(duration) => {
+                // A `cancel` sent while nothing played is not left to stop this wait.
+                if self.playing.load(Ordering::SeqCst) == 0 {
+                    self.cancel.store(false, Ordering::SeqCst);
+                }
+                self.wait(duration)
+            }
             Command::Run { ref path, times } => {
                 let commands = read_macro(path)?;
                 self.cancel.store(false, Ordering::SeqCst);
-                for _ in 0..times {
-                    for command in &commands {
+                self.playing.fetch_add(1, Ordering::SeqCst);
+                let played = (0..times).try_for_each(|_| {
+                    commands.iter().try_for_each(|command| {
                         if self.cancel.load(Ordering::SeqCst) {
                             return Err(copy::CTL_MACRO_CANCELLED.to_owned());
                         }
-                        self.execute(command)?;
-                    }
-                }
-                Ok(())
+                        self.execute(command)
+                    })
+                });
+                self.playing.fetch_sub(1, Ordering::SeqCst);
+                played
             }
             Command::Record(ref path) => {
                 let mut recording = self
@@ -1691,6 +1701,10 @@ mod tests {
         });
         std::fs::remove_file(&path).unwrap();
         assert!(read_macro(&path).is_err());
+
+        // The cancel that ended it, or one sent when nothing played, does not stop a later wait.
+        let ok = copy::CTL_OK.to_owned();
+        assert_eq!(replies(&controller, "cancel\nwait 1\n"), [ok.clone(), ok]);
     }
 
     #[test]
