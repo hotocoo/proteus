@@ -303,7 +303,12 @@ fn own_copy(original: &Path, copy: &Path) -> Result<Disk, VmmError> {
     })?;
     let current = std::fs::read_to_string(&marker).ok();
     if !copy.is_file() || current.as_deref() != Some(wanted.as_str()) {
-        log::info!("{}", copy::system_copy_made(copy));
+        if copy.is_file() {
+            // Said aloud: what was written into the old copy (a writable system) goes with it.
+            log::warn!("{}", copy::system_copy_replaced(copy));
+        } else {
+            log::info!("{}", copy::system_copy_made(copy));
+        }
         let (source, _) =
             devices::disk::open_image(original, false).map_err(file_error(original))?;
         // Made under another name, so a stopped copy is never taken for a whole one.

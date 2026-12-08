@@ -157,6 +157,8 @@ const VULKAN_DRIVER: &str = "/apex/com.google.cf.vulkan/lib64/hw/vulkan.ranchu.s
 /// `VULKAN_SUBMIT_PATCH` and `VULKAN_EXPORT_PATCH` are made for. Another build (an updated image) is left as it is.
 const VULKAN_DRIVER_SHA256: &str =
     "3910089c6abe5031dc09d846a292e6d0705ee0c29e31dab3262e1e59f1366419";
+/// What the guest prints when its driver is another build, so the host can say the fixes are off.
+const VULKAN_DRIVER_OTHER: &str = "proteus-other-vulkan-driver";
 /// Where the patched copy of `VULKAN_DRIVER` is kept; mounted over the original every boot.
 const VULKAN_DRIVER_PATCHED: &str = "/data/proteus/vulkan.ranchu.so";
 /// SELinux label of `VULKAN_DRIVER`, which every app must be allowed to load the copy under.
@@ -284,7 +286,8 @@ fn vulkan_fence_fix() -> String {
     format!(
         "su 0 sh -c 'z=$(pidof zygote64) || exit 0; \
          nsenter -t $z -m -- grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0; \
-         set -- $(sha256sum {VULKAN_DRIVER}); [ \"$1\" = {VULKAN_DRIVER_SHA256} ] || exit 0; \
+         set -- $(sha256sum {VULKAN_DRIVER}); \
+         [ \"$1\" = {VULKAN_DRIVER_SHA256} ] || {{ echo {VULKAN_DRIVER_OTHER}; exit 0; }}; \
          old=; for m in /proc/[0-9]*/maps; do p=${{m#/proc/}}; p=${{p%/maps}}; \
          read -r _ _ _ pp _ < /proc/$p/stat 2>/dev/null || continue; [ \"$pp\" = \"$z\" ] || continue; \
          read -r c < /proc/$p/comm; [ \"$c\" = system_server ] && continue; \
@@ -636,8 +639,12 @@ fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Pat
         steps.push(STOP_LOG_STREAM);
     }
     for step in steps {
-        if let Err(err) = adb::output(port, step) {
-            log::warn!("{}", copy::setup_failed(&err));
+        match adb::output(port, step) {
+            Ok(printed) if printed.contains(VULKAN_DRIVER_OTHER) => {
+                log::warn!("{}", copy::DRIVER_NOT_FIXED);
+            }
+            Ok(_) => {}
+            Err(err) => log::warn!("{}", copy::setup_failed(&err)),
         }
     }
     if let (Some(apps), Some(data)) = (apps_dir(), data) {
@@ -769,7 +776,10 @@ mod tests {
     fn vulkan_fence_fix_checks_the_build_and_mounts_once_where_apps_start() {
         let fix = vulkan_fence_fix();
         println!("{fix}");
-        assert!(fix.contains(&format!("[ \"$1\" = {VULKAN_DRIVER_SHA256} ] || exit 0")));
+        // Another build is left alone, and says so for the host to warn about.
+        assert!(fix.contains(&format!(
+            "[ \"$1\" = {VULKAN_DRIVER_SHA256} ] || {{ echo {VULKAN_DRIVER_OTHER}; exit 0; }}"
+        )));
         assert!(fix.contains(&format!(
             "grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0"
         )));
