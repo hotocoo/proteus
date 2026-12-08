@@ -105,6 +105,7 @@ const WORD_WINDOW_CLICK: &str = "window-click";
 const WORD_WINDOW_SCROLL: &str = "window-scroll";
 const WORD_WINDOW_RESIZE: &str = "window-resize";
 const WORD_WINDOW_FULLSCREEN: &str = "window-fullscreen";
+const WORD_WINDOW_QUIT: &str = "window-quit";
 /// Starts each line of what a `shell` command printed, so the answer line after them stands out.
 pub const SHELL_LINE: &str = "| ";
 /// What one command line may hold at most. The protocol is one short line per command, so a
@@ -204,6 +205,8 @@ pub enum Command {
     },
     /// Put the window in full screen, or take it out.
     WindowFullscreen,
+    /// Quits the program the way the system's own Quit does (on a Mac: Cmd+Q, the Dock).
+    WindowQuit,
     /// Turn the machine off without asking the guest.
     Stop,
     /// Shut Android down, then turn the machine off.
@@ -291,6 +294,7 @@ impl std::fmt::Display for Command {
                 write!(f, "{WORD_WINDOW_RESIZE} {width} {height}")
             }
             Self::WindowFullscreen => f.write_str(WORD_WINDOW_FULLSCREEN),
+            Self::WindowQuit => f.write_str(WORD_WINDOW_QUIT),
             Self::Stop => f.write_str(WORD_STOP),
             Self::Shutdown => f.write_str(WORD_SHUTDOWN),
             Self::Wait(duration) => write!(f, "{WORD_WAIT} {}", duration.as_millis()),
@@ -354,6 +358,7 @@ pub fn parse(line: &str) -> Option<Command> {
         }
         (WORD_SHAKE, Some(&[])) => return Some(Command::Shake),
         (WORD_WINDOW_FULLSCREEN, Some(&[])) => return Some(Command::WindowFullscreen),
+        (WORD_WINDOW_QUIT, Some(&[])) => return Some(Command::WindowQuit),
         (WORD_STOP, Some(&[])) => return Some(Command::Stop),
         (WORD_SHUTDOWN, Some(&[])) => return Some(Command::Shutdown),
         (WORD_WALK, None) if rest == WORD_STOP => return Some(Command::Walk(None)),
@@ -615,6 +620,9 @@ pub enum WindowRequest {
         reply: mpsc::Sender<Result<(), String>>,
     },
     Fullscreen {
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    Quit {
         reply: mpsc::Sender<Result<(), String>>,
     },
 }
@@ -890,6 +898,7 @@ impl Controller {
                     reply,
                 })
             }
+            Command::WindowQuit => self.ask_window(|reply| WindowRequest::Quit { reply }),
             Command::WindowFullscreen => {
                 self.ask_window(|reply| WindowRequest::Fullscreen { reply })
             }
@@ -1543,6 +1552,7 @@ mod tests {
             Command::WindowShot("w.png".into()),
             Command::WindowClick { x: 1.5, y: 2.0 },
             Command::WindowFullscreen,
+            Command::WindowQuit,
             Command::WindowResize {
                 width: 800.0,
                 height: 450.5,
