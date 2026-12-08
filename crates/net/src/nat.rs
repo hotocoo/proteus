@@ -164,6 +164,9 @@ struct TcpFlow {
     /// The host side reported end-of-stream or an error; noticed even while the guest side cannot
     /// take data yet.
     host_read_closed: bool,
+    /// The host side ended with an error, not a clean close: the guest is sent a reset, once
+    /// the bytes that came before the error have gone out to it.
+    host_failed: bool,
     /// When bytes last moved in either direction (or the flow was created); drives the reaping of
     /// dead flows.
     last_active: Instant,
@@ -827,6 +830,7 @@ impl Worker {
                 host_eof: false,
                 guest_eof: false,
                 host_read_closed: false,
+                host_failed: false,
                 last_active: Instant::now(),
                 late: Late::Judged,
             },
@@ -867,6 +871,7 @@ impl Worker {
                             host_eof: false,
                             guest_eof: false,
                             host_read_closed: false,
+                            host_failed: false,
                             last_active: now,
                             late: Late::Judged,
                         },
@@ -1066,9 +1071,12 @@ impl Worker {
                     (0, 0)
                 }
                 Err(err) if err.kind() == ErrorKind::Interrupted => (0, 1),
-                // A reset still leaves earlier bytes to deliver: end the stream, do not abort.
+                // A reset still leaves earlier bytes to deliver: they go out first, then the
+                // guest is told the stream broke, not that it ended whole.
                 Err(_) => {
                     flow.host_eof = true;
+                    flow.host_failed = true;
+                    flow.last_active = now;
                     (0, 0)
                 }
             });
@@ -1081,7 +1089,12 @@ impl Worker {
             socket.abort();
             return false;
         }
-        if flow.host_eof && socket.may_send() {
+        if flow.host_failed {
+            if socket.send_queue() == 0 {
+                socket.abort();
+                return false;
+            }
+        } else if flow.host_eof && socket.may_send() {
             socket.close();
         }
         // States in which the guest has sent its FIN and everything before it has been received.

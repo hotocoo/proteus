@@ -254,6 +254,20 @@ fn plain_bytes_flow_both_ways_and_the_guests_close_reaches_the_host_as_end_of_st
 }
 
 #[test]
+fn a_host_connection_that_breaks_reaches_the_guest_as_a_reset_not_a_clean_end() {
+    let mut rig = Rig::new();
+    let guest = rig.connect();
+    rig.send(guest, b"never read");
+    let host = rig.accept();
+    rig.run_for(SETTLE);
+    // Closed with the guest's bytes unread, the host's side resets rather than ends cleanly.
+    drop(host);
+    rig.until("the reset", |rig| {
+        rig.socket(guest).state() == tcp::State::Closed
+    });
+}
+
+#[test]
 fn a_hello_naming_a_blocked_domain_is_reset_and_never_reaches_the_host() {
     let mut rig = Rig::new();
     let guest = rig.connect();
