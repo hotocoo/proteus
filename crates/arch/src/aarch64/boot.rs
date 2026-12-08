@@ -112,8 +112,9 @@ where
     )
 }
 
-/// As `load_ramdisk`, for a ramdisk that is one whole file.
-pub fn load_initrd<M, F>(
+/// As `load_ramdisk`, for a ramdisk that is one whole file. Only the tests load one that way.
+#[cfg(test)]
+fn load_initrd<M, F>(
     mem: &M,
     initrd: &mut F,
     bootconfig: &[(String, String)],
