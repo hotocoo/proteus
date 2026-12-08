@@ -218,6 +218,11 @@ fn update_bundle(program: &Path, suffix: &str) -> Result<Outcome, String> {
     if installed(&bundle.join(BUNDLE_RESOURCES)).as_deref() == Some(tag.as_str()) {
         return Ok(Outcome::UpToDate(tag));
     }
+    // The listing is not signed, so this only saves the download; the package's own tag decides.
+    newer_than_installed(
+        Some(&tag),
+        installed(&bundle.join(BUNDLE_RESOURCES)).as_deref(),
+    )?;
     let work = parent.join(WORK_DIR);
     let done = download(&package, suffix, &work).and_then(|archive| {
         // `ditto` keeps the bundle's signature and links as they were packed.
@@ -273,6 +278,8 @@ fn update_folder(program: &Path, suffix: &str) -> Result<Outcome, String> {
     if installed(&dir).as_deref() == Some(tag.as_str()) {
         return Ok(Outcome::UpToDate(tag));
     }
+    // The listing is not signed, so this only saves the download; the package's own tag decides.
+    newer_than_installed(Some(&tag), installed(&dir).as_deref())?;
     let work = dir.join(WORK_DIR);
     let done = download(&package, suffix, &work)
         .and_then(|archive| download_and_install(&archive, &work, &dir));
