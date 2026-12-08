@@ -85,6 +85,9 @@ pub fn gpu_too_many(resource: u32, live: usize) -> String {
     format!("virtio-gpu: refused resource {resource}: {live} are alive already")
 }
 
+pub fn gpu_too_many_contexts(ctx: u32, live: usize) -> String {
+    format!("virtio-gpu: refused context {ctx}: {live} are alive already")
+}
 pub fn gpu_too_many_bytes(resource: u32, bytes: u64, held: u64) -> String {
     format!(
         "virtio-gpu: refused resource {resource} of {bytes} bytes: the renderer holds {held} already (past the device's limit)"

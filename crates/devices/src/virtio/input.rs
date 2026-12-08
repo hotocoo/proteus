@@ -38,6 +38,9 @@ const EVENT_LEN: usize = 8;
 /// Events waiting for the guest to post buffers. Beyond this the newest batch is dropped whole,
 /// so the guest never sees half of a multi-event report.
 const MAX_PENDING_EVENTS: usize = 4096;
+/// Releases are let past `MAX_PENDING_EVENTS`, so a key is never left down; this bounds even
+/// those, for a guest that has stopped taking input altogether.
+const MAX_PENDING_WITH_RELEASES: usize = 16 * MAX_PENDING_EVENTS;
 /// evdev numbers of what marks a release: a key or button going to zero, a touch slot's tracking id to -1.
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
@@ -183,7 +186,10 @@ impl InputHandle {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if pending.len() + events.len() > MAX_PENDING_EVENTS && !events.iter().any(is_release) {
+        let queued = pending.len() + events.len();
+        if queued > MAX_PENDING_WITH_RELEASES
+            || (queued > MAX_PENDING_EVENTS && !events.iter().any(is_release))
+        {
             return false;
         }
         pending.extend(events);
@@ -590,6 +596,11 @@ mod tests {
             value: 1,
         };
         assert!(!handle.send(&[press]));
-        assert!(handle.send(&[InputEvent { value: 0, ..press }]));
+        let release = InputEvent { value: 0, ..press };
+        assert!(handle.send(&[release]));
+        // But not without end: a guest that takes nothing at all is not owed every release.
+        let room = MAX_PENDING_WITH_RELEASES - MAX_PENDING_EVENTS - 1;
+        assert!(handle.send(&vec![release; room]));
+        assert!(!handle.send(&[release]));
     }
 }
