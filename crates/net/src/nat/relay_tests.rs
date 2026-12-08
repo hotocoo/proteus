@@ -278,6 +278,15 @@ fn a_blocked_hello_sent_in_two_pieces_is_still_blocked() {
 }
 
 #[test]
+fn a_hello_begun_and_never_finished_does_not_pass_a_block_list() {
+    let mut rig = Rig::new();
+    let guest = rig.connect();
+    // The name it would have given is allowed: it is the missing rest that refuses it.
+    rig.send(guest, &client_hello_for(ALLOWED)[..HELLO_FIRST_PIECE_LEN]);
+    rig.assert_refused(guest);
+}
+
+#[test]
 fn a_hello_naming_an_allowed_domain_connects_and_arrives_whole() {
     let mut rig = Rig::new();
     let guest = rig.connect();
