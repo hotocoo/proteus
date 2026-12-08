@@ -1184,38 +1184,12 @@ impl App {
             WindowRequest::Fullscreen { reply } => {
                 let _ = reply.send(self.toggle_fullscreen());
             }
+            // Where the system has no Quit of its own, a quit is the window being closed.
             WindowRequest::Quit { reply } => {
                 let _ = reply.send(Ok(()));
-                self.quit();
+                self.shut_down();
             }
         }
-    }
-
-    /// Quits as the system's own Quit does. On a Mac that is the application's `terminate:`,
-    /// which Cmd+Q and the Dock call too; it is queued for the main thread's next turn, since
-    /// the system never calls it from inside one of the window's own events. Elsewhere a quit
-    /// is the window being closed.
-    fn quit(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2::runtime::AnyObject;
-            use objc2::{class, msg_send, sel};
-            // SAFETY: `+[NSApplication sharedApplication]` is the running application, never
-            // nil here (the window exists), and `performSelectorOnMainThread:withObject:
-            // waitUntilDone:` with `terminate:` and a nil sender is what the Quit menu sends.
-            unsafe {
-                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-                let nobody: *mut AnyObject = std::ptr::null_mut();
-                let _: () = msg_send![
-                    app,
-                    performSelectorOnMainThread: sel!(terminate:),
-                    withObject: nobody,
-                    waitUntilDone: false
-                ];
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        self.shut_down();
     }
 
     /// Puts the window in the system's own full screen (on a Mac its own Space, where Game Mode
