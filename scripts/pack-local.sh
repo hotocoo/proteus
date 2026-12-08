@@ -33,7 +33,9 @@ top=$(ls base); dir="proteus-$tag-macos-arm64"; mv "base/$top" "$dir"
 cp "$repo/target/rel/release/proteus" "$dir/proteus"
 install_name_tool -add_rpath @executable_path "$dir/proteus" 2>/dev/null || true
 cp "$gfx" "$dir/libgfxstream_backend.dylib"
-cp "$repo/scripts/install-google.sh" "$dir/install-google.sh"   # the base tarball carries an older one
+# The base tarball carries older ones.
+cp "$repo/scripts/install-google.sh" "$repo/README.md" "$repo/packaging/macos/hv.entitlements" "$dir/"
+cp "$repo/guest/kernel/README.md" "$dir/KERNEL.md"
 cp "$repo"/assets/keymaps/presets/*.toml "$dir/keymaps/"   # game presets added since the base
 # Homebrew's KosmicKrisp lacks this repository's patches and links X11 libraries no release
 # carries: alpha.56 to .58 shipped it, it could not load, and every start fell back to MoltenVK.
