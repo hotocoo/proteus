@@ -18,6 +18,9 @@ const MOVED_LIST: &str = "proteus.moved";
 const OLD_EXTENSION: &str = "old";
 /// Scratch folder beside the program for the download.
 const WORK_DIR: &str = ".proteus-update";
+/// The work folder's permissions: its owner only.
+#[cfg(unix)]
+const WORK_DIR_MODE: u32 = 0o700;
 /// Held while an update runs, beside `WORK_DIR`: two at once shared that folder, and one
 /// emptied it under the other (whose download then failed its signature check).
 const LOCK_FILE: &str = ".proteus-update.lock";
@@ -147,7 +150,17 @@ fn pick(releases: Vec<Release>, suffix: &str) -> Result<Package, String> {
 /// `RELEASE_PUBLIC_KEY`; a package that does not match is deleted, not returned.
 fn download(package: &Package, suffix: &str, work: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(work);
-    std::fs::create_dir_all(work).map_err(|err| err.to_string())?;
+    // Made new and for this user alone: the package is read from it again to be unpacked, after
+    // its signature was checked, so nobody else may have put the folder there or write into it.
+    #[cfg(unix)]
+    let made = {
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, WORK_DIR_MODE);
+        made
+    };
+    #[cfg(not(unix))]
+    let made = std::fs::DirBuilder::new();
+    made.create(work).map_err(|err| err.to_string())?;
     let file = work.join(format!("{DOWNLOAD_NAME}{suffix}"));
     fetch(&["-o", &file.to_string_lossy(), &package.url])?;
     let signature = fetch(&[&package.signature_url])?;
@@ -313,6 +326,8 @@ fn install_noting(from: &Path, to: &Path, moved_names: &mut String) -> Result<()
         let Some(name) = source.file_name() else {
             continue;
         };
+        // shortcut: only the files beside the program are replaced, not folders (keymaps/);
+        // copy those too once a Linux or Windows release has users.
         if !source.is_file() {
             continue;
         }
@@ -441,15 +456,21 @@ mod tests {
 
     #[test]
     fn a_second_update_at_the_same_time_is_turned_away() {
+        const LOCK_FREE_TRIES: u32 = 1000;
         let dir = std::env::temp_dir().join(format!("proteus-lock-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = lock_updates(&dir).unwrap();
         assert_eq!(lock_updates(&dir).unwrap_err(), copy::UPDATE_BUSY);
         drop(first);
-        assert!(
-            lock_updates(&dir).is_ok(),
-            "free again once the first is done"
-        );
+        // A child process another test is starting holds a copy of the lock's handle for a
+        // moment (from its fork to its exec), so the lock may take that moment to come free.
+        let free = (0..LOCK_FREE_TRIES).any(|_| {
+            lock_updates(&dir).is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                false
+            }
+        });
+        assert!(free, "free again once the first is done");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -155,12 +155,13 @@ pub fn seed(dir: &Path, presets: &Path) -> std::io::Result<usize> {
         let copy = std::fs::read(&to).ok();
         let unchanged = copy.is_some() && copy == std::fs::read(&record).ok();
         if copy.is_none() || (unchanged && copy.as_ref() != Some(&preset)) {
-            std::fs::write(&to, &preset)?;
+            // Whole or not at all: a half-written map would pass for the user's own edit for good.
+            crate::instance::write_atomic(&to, &preset)?;
             copied += 1;
         } else if copy.as_ref() != Some(&preset) {
             continue;
         }
-        std::fs::write(&record, &preset)?;
+        crate::instance::write_atomic(&record, &preset)?;
     }
     Ok(copied)
 }
