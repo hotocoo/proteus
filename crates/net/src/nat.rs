@@ -30,7 +30,7 @@ use smoltcp::wire::{
     EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint,
 };
 
-use crate::config::{ADB_PORT_ATTEMPTS, AdbForward, NetConfig};
+use crate::config::{ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, NetConfig};
 use crate::dns::{self, Answer};
 use crate::frames::{self, Ingress, UdpDatagram};
 use crate::policy::{FlowPolicy, Proto, Verdict};
@@ -241,17 +241,17 @@ fn reachable(cfg: &NetConfig, dst: SocketAddrV4) -> bool {
         && (cfg.host_loopback || (*ip != cfg.gateway_ip && !cfg.host_addrs.contains(ip)))
 }
 
-/// The IPv4 addresses of the host's interfaces now.
-/// shortcut: read once when the network starts; an address the host gets later (a new Wi-Fi, a
-/// VPN) stays reachable until the guest restarts. Windows reads none; upgrade with
-/// GetAdaptersAddresses if the Windows build matters.
-fn host_ipv4s() -> Vec<Ipv4Addr> {
+/// The IPv4 addresses of the host's interfaces now, or `None` if they could not be read. Read
+/// again every `HOST_ADDRS_REFRESH`, so an address the host gets later (a new Wi-Fi, a VPN) is
+/// closed to the guest too.
+/// shortcut: Windows reads none; upgrade with GetAdaptersAddresses if the Windows build matters.
+fn host_ipv4s() -> Option<Vec<Ipv4Addr>> {
     #[cfg(unix)]
     {
         let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
         // SAFETY: `getifaddrs` fills `list` with a list it allocates, freed below.
         if unsafe { libc::getifaddrs(&mut list) } != 0 {
-            return Vec::new();
+            return None;
         }
         let mut found = Vec::new();
         let mut at = list;
@@ -269,10 +269,10 @@ fn host_ipv4s() -> Vec<Ipv4Addr> {
         }
         // SAFETY: `list` came from `getifaddrs` and is not used after this.
         unsafe { libc::freeifaddrs(list) };
-        found
+        Some(found)
     }
     #[cfg(not(unix))]
-    Vec::new()
+    Some(Vec::new())
 }
 
 fn v4(endpoint: IpEndpoint) -> SocketAddrV4 {
@@ -283,6 +283,8 @@ fn v4(endpoint: IpEndpoint) -> SocketAddrV4 {
 struct Worker {
     link: NetLink,
     cfg: NetConfig,
+    /// When `cfg.host_addrs` was last read from the host.
+    host_addrs_read: Instant,
     policy: Arc<dyn FlowPolicy>,
     stop: Arc<AtomicBool>,
     poll: Poll,
@@ -420,6 +422,7 @@ impl Worker {
         }
         Ok(Self {
             link,
+            host_addrs_read: Instant::now(),
             policy,
             stop,
             poll,
@@ -1030,6 +1033,8 @@ impl Worker {
             let moved = socket.send(|space| match host.read(space) {
                 Ok(0) => {
                     flow.host_eof = true;
+                    // The half-closed limit counts from the close, not from the last byte.
+                    flow.last_active = now;
                     (0, 0)
                 }
                 Ok(read) => (read, read),
@@ -1066,6 +1071,7 @@ impl Worker {
         );
         if guest_done && !flow.guest_eof && !socket.can_recv() {
             flow.guest_eof = true;
+            flow.last_active = now;
             let _ = host.shutdown(Shutdown::Write);
         }
         true
@@ -1108,6 +1114,13 @@ impl Worker {
 
     fn turn(&mut self) {
         let now = Instant::now();
+        if now.duration_since(self.host_addrs_read) >= HOST_ADDRS_REFRESH {
+            self.host_addrs_read = now;
+            // A list that cannot be read leaves the last one standing, not an open door.
+            if let Some(addrs) = host_ipv4s() {
+                self.cfg.host_addrs = addrs;
+            }
+        }
         for handle in self.graveyard.drain(..) {
             self.sockets.remove(handle);
         }
@@ -1229,7 +1242,7 @@ impl Network {
         let worker = Worker::new(
             link,
             NetConfig {
-                host_addrs: host_ipv4s(),
+                host_addrs: host_ipv4s().unwrap_or_default(),
                 ..self.cfg.clone()
             },
             policy,
@@ -1339,7 +1352,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_host_has_a_loopback_address_among_its_own() {
-        assert!(host_ipv4s().contains(&Ipv4Addr::LOCALHOST));
+        assert!(host_ipv4s().unwrap().contains(&Ipv4Addr::LOCALHOST));
     }
 
     #[test]
