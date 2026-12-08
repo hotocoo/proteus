@@ -409,7 +409,12 @@ pub const DEGREES_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 pub const MACRO_TIMES_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000;
 pub const CAPTURE_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 1..=180;
 pub const CAPTURE_DEFAULT_SECONDS: u32 = 30;
-pub const RAM_MIB_RANGE: std::ops::RangeInclusive<u64> = 1024..=32_768;
+/// The most guest memory Settings offers: what the board's memory map has room for.
+#[cfg(target_arch = "aarch64")]
+const RAM_MAX_MIB: u64 = arch::aarch64::layout::RAM_MAX_SIZE / MIB;
+#[cfg(not(target_arch = "aarch64"))]
+const RAM_MAX_MIB: u64 = 32_768;
+pub const RAM_MIB_RANGE: std::ops::RangeInclusive<u64> = 1024..=RAM_MAX_MIB;
 /// How fast a drag changes the memory field, in MiB per point.
 pub const RAM_MIB_STEP: f64 = 64.0;
 pub const VCPUS_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
