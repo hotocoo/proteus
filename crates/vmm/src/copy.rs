@@ -284,6 +284,9 @@ pub const KEYMAP_TOO_MANY: &str =
 pub fn keymap_bad_tilt(max: i16) -> String {
     format!("key map: a tilt angle is from 1 to {max} degrees")
 }
+pub fn keymap_bad_speed(max: f64) -> String {
+    format!("key map: a walk speed is from 1 to {max} km/h")
+}
 pub const KEYMAP_BAD_ZOOM: &str =
     "key map: zoom needs a step above zero and smaller than its spread";
 pub const KEYMAP_BAD_SENSITIVITY: &str = "key map: sensitivity has to be a number above zero";

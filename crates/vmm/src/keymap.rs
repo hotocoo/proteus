@@ -56,6 +56,7 @@
 
 use serde::Deserialize;
 
+use crate::config::MAX_KMH;
 use crate::copy;
 use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
 
@@ -471,6 +472,11 @@ impl Mapper {
         };
         let walk = match &file.walk {
             Some(entry) => {
+                // The same rule the control socket's `walk` has, said when the map is read:
+                // a speed it refuses would leave the keys doing nothing.
+                if entry.speed == 0 || f64::from(entry.speed) > MAX_KMH {
+                    return Err(copy::keymap_bad_speed(MAX_KMH));
+                }
                 let names = [&entry.up, &entry.down, &entry.left, &entry.right];
                 Some(Walk {
                     keys: four_keys(names, &mut used)?,
@@ -1242,6 +1248,17 @@ mod tests {
             Mapper::parse(bad, DISPLAY).err(),
             Some(copy::keymap_bad_tilt(MAX_TILT_DEGREES))
         );
+    }
+
+    #[test]
+    fn a_walk_speed_the_walk_command_would_refuse_is_refused_with_the_map() {
+        let walk = |speed: u32| {
+            let keys = "up=\"KeyI\"\ndown=\"KeyK\"\nleft=\"KeyJ\"\nright=\"KeyL\"";
+            Mapper::parse(&format!("[walk]\n{keys}\nspeed={speed}"), DISPLAY).err()
+        };
+        assert_eq!(walk(5), None);
+        assert_eq!(walk(0), Some(copy::keymap_bad_speed(MAX_KMH)));
+        assert_eq!(walk(3000), Some(copy::keymap_bad_speed(MAX_KMH)));
     }
 
     #[test]
