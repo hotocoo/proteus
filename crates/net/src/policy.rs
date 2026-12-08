@@ -14,7 +14,7 @@ const HTTPS_PORT: u16 = 443;
 /// Port of DNS over TLS and of DNS over QUIC.
 const DNS_OVER_TLS_PORT: u16 = 853;
 /// Port of plain DNS. Over UDP the NAT answers it itself; over TCP it would go past the check.
-const DNS_PORT: u16 = 53;
+pub(crate) const DNS_PORT: u16 = 53;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proto {

@@ -24,6 +24,9 @@ pub enum Sni<'a> {
     Incomplete,
     /// A ClientHello that names no server.
     Absent,
+    /// A ClientHello that runs on into a later record, with no name in the first: whether it
+    /// names a server cannot be told from here.
+    Split,
     Name(&'a str),
 }
 
@@ -125,8 +128,15 @@ pub fn client_hello_sni(stream: &[u8]) -> Sni<'_> {
         return Sni::NotClientHello;
     }
     // A ClientHello larger than one record is not reassembled; what the first record holds is parsed.
-    let hello = record.u24().map(|len| &record.0[..len.min(record.0.len())]);
-    hello.and_then(server_name).map_or(Sni::Absent, Sni::Name)
+    let Some(len) = record.u24() else {
+        return Sni::Absent;
+    };
+    let whole = len <= record.0.len();
+    match server_name(&record.0[..len.min(record.0.len())]) {
+        Some(name) => Sni::Name(name),
+        None if whole => Sni::Absent,
+        None => Sni::Split,
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +248,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_hello_cut_off_by_its_record_before_any_name_is_split_not_absent() {
+        // The record ends inside the hello, before the extensions: the name, if any, is in the
+        // next record. A block list must not take that for "names no server".
+        let whole = client_hello_for("blocked.example");
+        let cut = RECORD_HEADER_LEN + 4 + 40;
+        let mut split = whole[..cut].to_vec();
+        split[3..RECORD_HEADER_LEN]
+            .copy_from_slice(&((cut - RECORD_HEADER_LEN) as u16).to_be_bytes());
+        assert_eq!(client_hello_sni(&split), Sni::Split);
+        assert_eq!(client_hello_sni(&whole), Sni::Name("blocked.example"));
+    }
+
+    #[test]
     fn padding_around_a_name_is_shed_so_it_still_meets_its_block() {
         for padded in [
             &b"tracker.example "[..],
@@ -269,7 +292,7 @@ pub(crate) mod tests {
         truncated[len - 20] = 0xff;
         assert!(matches!(
             client_hello_sni(&truncated),
-            Sni::Absent | Sni::Name(_) | Sni::NotClientHello
+            Sni::Absent | Sni::Name(_) | Sni::NotClientHello | Sni::Split
         ));
     }
 }

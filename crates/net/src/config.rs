@@ -19,6 +19,9 @@ const GATEWAY_MAC: [u8; MAC_LEN] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x02];
 pub const ADB_PORT: u16 = 5555;
 /// How many ports above the requested one are tried when it is taken.
 pub const ADB_PORT_ATTEMPTS: u16 = 16;
+/// Most connections to the adb port held at once. The emulator's own polling keeps a few dozen
+/// (each lingers some seconds after it closes); the rest of the flow table stays the guest's.
+pub const MAX_ADB_FLOWS: usize = 128;
 /// How often the host's own addresses, which the guest may not reach, are read again: a VPN or
 /// Wi-Fi joined later stays open to the guest for at most this long.
 pub const HOST_ADDRS_REFRESH: Duration = Duration::from_secs(30);
@@ -55,8 +58,10 @@ const MAX_PENDING_LOOKUPS: usize = 256;
 /// Guest queries for a name already being looked up, held for that answer instead of each taking
 /// a resolver thread: a guest retrying a slow name would otherwise tie up every thread with it.
 const MAX_WAITING_PER_NAME: usize = 16;
-/// Concurrent host name lookups.
-const RESOLVER_THREADS: usize = 4;
+/// Concurrent host name lookups. Each blocks in the host's resolver, which takes its own time
+/// (tens of seconds) to give up on a name behind a dead VPN or DNS server: that many such names
+/// at once hold up every other lookup, so there are far more threads than a healthy host needs.
+const RESOLVER_THREADS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdbForward {
