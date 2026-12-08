@@ -262,13 +262,13 @@ fn update_folder(program: &Path, suffix: &str) -> Result<Outcome, String> {
     }
     let work = dir.join(WORK_DIR);
     let done = download(&package, suffix, &work)
-        .and_then(|archive| download_and_install(&tag, &archive, &work, &dir));
+        .and_then(|archive| download_and_install(&archive, &work, &dir));
     let _ = std::fs::remove_dir_all(&work);
     done.map(|()| Outcome::Updated(tag))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn download_and_install(tag: &str, archive: &Path, work: &Path, dir: &Path) -> Result<(), String> {
+fn download_and_install(archive: &Path, work: &Path, dir: &Path) -> Result<(), String> {
     // `tar` ships with Windows 10 and later and reads zip archives too.
     let unpacked = crate::no_console_window(&mut Command::new("tar"))
         .arg("-xf")
@@ -287,8 +287,9 @@ fn download_and_install(tag: &str, archive: &Path, work: &Path, dir: &Path) -> R
         .find(|path| path.is_dir())
         .ok_or(copy::UPDATE_NO_ASSET)?;
     newer_than_installed(installed(&folder).as_deref(), installed(dir).as_deref())?;
-    install(&folder, dir)?;
-    std::fs::write(dir.join(RELEASE_FILE), tag).map_err(|err| err.to_string())
+    // The package's own `proteus.release` is copied with the rest: the tag the signature covers,
+    // not the one the listing gave.
+    install(&folder, dir)
 }
 
 #[cfg(not(target_os = "macos"))]
