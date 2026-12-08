@@ -68,6 +68,9 @@ const MAX_BUFFER_BYTES: u32 = 1 << 30;
 const MAX_BLOB_BYTES: u64 = 4 << 30;
 /// Most resources alive at once; far above what Android keeps, so only a runaway guest meets it.
 const MAX_LIVE_RESOURCES: usize = 1 << 16;
+/// Most rendering contexts alive at once. Each process that draws holds one or two, so a phone
+/// has a few hundred; the renderer keeps state for every one, and nothing else bounds them.
+const MAX_CONTEXTS: usize = 4096;
 /// Most bytes the renderer may hold for all resources together. The per-resource limits above
 /// still let a guest keep thousands of large ones, and every renderer allocation is host memory
 /// outside the guest's: the total is held to the size of a large guest.
@@ -284,6 +287,8 @@ pub struct Gpu3d {
     live: HashMap<u32, u64>,
     /// Bytes charged across `live`, kept in step with it.
     live_bytes: u64,
+    /// The contexts the guest made and has not destroyed.
+    contexts: std::collections::HashSet<u32>,
     scanout: Option<Scanout>,
     /// Frames read back since `since`, and the time the reads took.
     readback: (u32, std::time::Duration, std::time::Instant),
@@ -361,6 +366,7 @@ impl Gpu3d {
             formats: HashMap::new(),
             live: HashMap::new(),
             live_bytes: 0,
+            contexts: std::collections::HashSet::new(),
             scanout: None,
             readback: (0, std::time::Duration::ZERO, std::time::Instant::now()),
             spare: Vec::new(),
@@ -402,13 +408,19 @@ impl Gpu3d {
                 let (len, init) = (body.u32()?, body.u32()?);
                 let name = body.bytes(DEBUG_NAME_LEN)?;
                 let len = (len as usize).min(DEBUG_NAME_LEN);
+                if self.contexts.len() >= MAX_CONTEXTS && !self.contexts.contains(&ctx) {
+                    log::warn!("{}", copy::gpu_too_many_contexts(ctx, self.contexts.len()));
+                    return Err(RESP_ERR_OUT_OF_MEMORY);
+                }
                 let created = self.renderer.context_create(ctx, init, &name[..len]);
                 created.map_err(renderer_failed("context"))?;
+                self.contexts.insert(ctx);
                 Ok(Answer::NoData)
             }
             CMD_CTX_DESTROY => {
                 let destroyed = self.renderer.context_destroy(ctx);
                 destroyed.map_err(renderer_failed("context"))?;
+                self.contexts.remove(&ctx);
                 Ok(Answer::NoData)
             }
             CMD_CTX_ATTACH | CMD_CTX_DETACH => {
@@ -1166,6 +1178,34 @@ mod tests {
         assert!(log.0.lock().unwrap().is_empty());
         let fits = create(4, PIPE_TEXTURE_2D, 1024, 1024, 1, 1);
         assert_eq!(run(&mut gpu, CMD_CREATE_3D, 0, &fits), Ok(Answer::NoData));
+    }
+
+    #[test]
+    fn contexts_past_the_cap_are_refused_until_one_is_destroyed() {
+        let (mut gpu, _, _) = setup(PAGE as usize);
+        let mut create = words(&[0, 0]);
+        create.extend([0u8; DEBUG_NAME_LEN]);
+        for ctx in 1..=MAX_CONTEXTS as u32 {
+            assert_eq!(
+                run(&mut gpu, CMD_CTX_CREATE, ctx, &create),
+                Ok(Answer::NoData)
+            );
+        }
+        let one_more = MAX_CONTEXTS as u32 + 1;
+        assert_eq!(
+            run(&mut gpu, CMD_CTX_CREATE, one_more, &create),
+            Err(RESP_ERR_OUT_OF_MEMORY)
+        );
+        // An id already alive is not a new context, and a destroyed one makes room.
+        assert_eq!(
+            run(&mut gpu, CMD_CTX_CREATE, 1, &create),
+            Ok(Answer::NoData)
+        );
+        assert_eq!(run(&mut gpu, CMD_CTX_DESTROY, 1, &[]), Ok(Answer::NoData));
+        assert_eq!(
+            run(&mut gpu, CMD_CTX_CREATE, one_more, &create),
+            Ok(Answer::NoData)
+        );
     }
 
     #[test]

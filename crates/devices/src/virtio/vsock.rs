@@ -31,6 +31,9 @@ const OP_REQUEST: u16 = 1;
 const OP_RESPONSE: u16 = 2;
 const OP_RST: u16 = 3;
 const OP_SHUTDOWN: u16 = 4;
+/// `OP_SHUTDOWN` flag: the guest will not receive any more. Without it the guest has only
+/// finished sending, and still wants the answers on their way to it.
+const SHUTDOWN_RCV: u32 = 1;
 const OP_RW: u16 = 5;
 const OP_CREDIT_UPDATE: u16 = 6;
 const OP_CREDIT_REQUEST: u16 = 7;
@@ -42,7 +45,7 @@ const HOST_BUFFER: u32 = 256 << 10;
 const MAX_PAYLOAD: usize = 64 << 10;
 /// Most bytes one connection may have waiting for the guest; past it the guest is not reading
 /// and the connection is reset.
-const MAX_PENDING: usize = 4 << 20;
+const MAX_PENDING: usize = 256 << 10;
 /// Most packets waiting for the guest's receive buffers; a guest that stops taking them gets no
 /// more replies until it does.
 const MAX_QUEUED_PACKETS: usize = 1024;
@@ -125,6 +128,8 @@ struct Conn {
     peer_buf: u32,
     peer_fwd: u32,
     pending: VecDeque<u8>,
+    /// The guest finished sending: the connection ends once `pending` has gone out.
+    closing: bool,
 }
 
 impl Conn {
@@ -196,6 +201,7 @@ impl Sockets {
                 peer_buf: header.buf_alloc,
                 peer_fwd: header.fwd_cnt,
                 pending: VecDeque::new(),
+                closing: false,
             };
             self.conns.insert(key, conn);
             self.reply(key, OP_RESPONSE);
@@ -220,6 +226,9 @@ impl Sockets {
                 } else if behind > HOST_BUFFER / 2 {
                     self.reply(key, OP_CREDIT_UPDATE);
                 }
+            }
+            OP_SHUTDOWN if header.flags & SHUTDOWN_RCV == 0 && !conn.pending.is_empty() => {
+                conn.closing = true;
             }
             OP_SHUTDOWN => self.reset(key),
             OP_RST => {
@@ -248,6 +257,10 @@ impl Sockets {
                 let conn = self.conns.get(&key);
                 let header = self.header(key, OP_RW, take, conn);
                 self.out.push_back((header, payload));
+            }
+            let done = |conn: &Conn| conn.closing && conn.pending.is_empty();
+            if self.conns.get(&key).is_some_and(done) {
+                self.reset(key);
             }
         }
     }
@@ -510,6 +523,30 @@ mod tests {
 
         sockets.handle(from_guest(OP_REQUEST, PORT + 1, 0, 1024), &[]);
         assert_eq!(sockets.out.pop_front().unwrap().0.op, OP_RST);
+    }
+
+    #[test]
+    fn a_guest_that_only_finished_sending_still_gets_its_answer() {
+        let mut sockets = sockets();
+        sockets.handle(from_guest(OP_REQUEST, PORT, 0, 1024), &[]);
+        sockets.out.clear();
+        // The request and the half-close arrive together, before anything is packed.
+        sockets.handle(from_guest(OP_RW, PORT, 3, 1024), b"AT\r");
+        sockets.handle(from_guest(OP_SHUTDOWN, PORT, 0, 1024), &[]);
+        sockets.pack();
+        let sent: Vec<u16> = sockets.out.iter().map(|(header, _)| header.op).collect();
+        assert_eq!(sent, [OP_RW, OP_RST]);
+        assert!(sockets.conns.is_empty());
+
+        // A guest that will not receive either is cut off at once.
+        sockets.out.clear();
+        sockets.handle(from_guest(OP_REQUEST, PORT, 0, 1024), &[]);
+        sockets.handle(from_guest(OP_RW, PORT, 3, 1024), b"AT\r");
+        let mut both = from_guest(OP_SHUTDOWN, PORT, 0, 1024);
+        both.flags = SHUTDOWN_RCV;
+        sockets.handle(both, &[]);
+        assert_eq!(sockets.out.back().unwrap().0.op, OP_RST);
+        assert!(sockets.conns.is_empty());
     }
 
     #[test]
