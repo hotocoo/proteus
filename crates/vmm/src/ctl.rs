@@ -684,9 +684,6 @@ impl Controller {
         send(keyboard, &input::key(code, down))
     }
 
-    /// Shuts Android down the way its power menu does, so everything is written to disk, then
-    /// switches the machine off. If Android cannot be asked, or has not finished within
-    /// `SHUTDOWN_TIMEOUT`, the power is cut anyway. Blocks until then.
     /// Writes everything the guest still holds to its disks, if Android is up.
     pub fn sync_guest(&self) {
         let port = self.adb_port.load(Ordering::SeqCst);
@@ -698,16 +695,14 @@ impl Controller {
         }
     }
 
+    /// Shuts Android down the way its power menu does, so everything is written to disk, then
+    /// switches the machine off. If Android cannot be asked, or has not finished within
+    /// `SHUTDOWN_TIMEOUT`, the power is cut anyway. Blocks until then.
     pub fn shut_down(&self) {
         let boot = self.power.boot();
         let port = self.adb_port.load(Ordering::SeqCst);
         // Written out first, so that nothing is lost if Android then takes too long to stop.
-        if port != 0
-            && let Err(err) =
-                crate::adb::output_within(port, SYNC_COMMAND, crate::config::SHUTDOWN_SYNC)
-        {
-            log::warn!("{}", copy::setup_failed(&err));
-        }
+        self.sync_guest();
         let asked = port != 0
             && crate::adb::output_within(port, SHUTDOWN_COMMAND, crate::config::SHUTDOWN_ASK)
                 .is_ok();
@@ -791,7 +786,8 @@ impl Controller {
 
     /// As `execute`; `forward` says whether input goes on to the followers.
     fn run(&self, command: &Command, forward: bool) -> Result<(), String> {
-        // The pause before a command is measured to when it starts, not to when it has finished.
+        // The pause before a command runs from when the one before it finished (a swipe takes
+        // its time, and playing it back takes that time again) to when this one starts.
         let started = Instant::now();
         self.perform(command)?;
         if forward && command.is_input() {
@@ -809,7 +805,7 @@ impl Controller {
             if let Some(last) = recording.last {
                 added.push(Command::Wait(started.saturating_duration_since(last)).to_string());
             }
-            recording.last = Some(started);
+            recording.last = Some(Instant::now());
             added.push(command.to_string());
             let bytes: u64 = added.iter().map(|line| line.len() as u64 + 1).sum();
             if recording.bytes + bytes > MACRO_MAX_BYTES {
@@ -1008,11 +1004,14 @@ impl Controller {
                     .recording
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                let done = recording.take().ok_or(copy::CTL_NOT_RECORDING)?;
+                let done = recording.as_ref().ok_or(copy::CTL_NOT_RECORDING)?;
                 let text = done.lines.join("\n") + "\n";
+                // Kept until it is on disk: a failed write can be tried again.
                 crate::instance::write_atomic(&done.path, text)
                     .map_err(|err| copy::file(&done.path, &err))?;
-                if done.full {
+                let full = done.full;
+                *recording = None;
+                if full {
                     return Err(copy::CTL_RECORDING_FULL.to_owned());
                 }
                 Ok(())
@@ -1620,6 +1619,44 @@ mod tests {
         assert_eq!(replies(&controller, &run), [ok]);
         assert_eq!(read_macro(&path).unwrap().len(), 5);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_recorded_pause_leaves_out_the_time_the_command_before_it_took() {
+        let controller = controller(None);
+        let path =
+            std::env::temp_dir().join(format!("proteus-macro-pause-{}.txt", std::process::id()));
+        let swipe_ms = 300;
+        let played = format!(
+            "record {}\nswipe 0 0 5 5 {swipe_ms}\nkey 30\nrecord-stop\n",
+            path.display()
+        );
+        assert!(
+            replies(&controller, &played)
+                .iter()
+                .all(|answer| answer == copy::CTL_OK)
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        let pause = text.lines().nth(2).unwrap().strip_prefix("wait ").unwrap();
+        // Played back, the swipe takes its time again before this pause starts.
+        assert!(pause.parse::<u64>().unwrap() < swipe_ms, "{pause}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_recording_that_could_not_be_saved_is_kept_for_another_try() {
+        let controller = controller(None);
+        let dir = std::env::temp_dir().join(format!("proteus-macro-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("macro.txt");
+        let ok = [copy::CTL_OK.to_owned()];
+        replies(&controller, &format!("record {}\nkey 30\n", path.display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(replies(&controller, "record-stop\n"), ok);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(replies(&controller, "record-stop\n"), ok);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("key 30"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
