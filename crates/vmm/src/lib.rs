@@ -435,7 +435,10 @@ fn gpu_works() -> Result<(), String> {
     let deadline = Instant::now() + config::GPU_CHECK_TIMEOUT;
     let failed = loop {
         match child.try_wait().map_err(|err| err.to_string())? {
-            Some(status) if status.success() => return Ok(()),
+            Some(status) if status.success() => {
+                let _ = std::fs::remove_file(&log);
+                return Ok(());
+            }
             Some(status) => break status.to_string(),
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
