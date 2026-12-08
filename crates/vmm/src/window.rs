@@ -1620,6 +1620,14 @@ impl ApplicationHandler<Notice> for App {
         }
     }
 
+    /// macOS tells the window it is about to quit (⌘Q, the Dock, logging out) before `exit` runs.
+    /// A loop the window ended itself (the machine stopped) is an ordinary end, not a quit.
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        if !event_loop.exiting() {
+            quit_guarded();
+        }
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, notice: Notice) {
         match notice {
             Notice::Frame => {
@@ -1886,17 +1894,24 @@ static QUITTING: std::sync::Mutex<Option<Arc<Controller>>> = std::sync::Mutex::n
 static GUARDED: std::sync::Once = std::sync::Once::new();
 
 /// A quit from macOS ends the process with `exit` without passing through the window: the guest
-/// is not shut down, and gfxstream's threads crash on its locks as they are torn down. This runs
-/// first among the exit handlers (it is registered after gfxstream's): it writes out what Android
-/// holds, then ends the process before anything is torn down under the running machine.
+/// is not shut down, and gfxstream's threads crash on its locks as they are torn down. This writes
+/// out what Android holds, then ends the process before anything is torn down under the running
+/// machine. Does nothing once the window has shut the machine down itself.
+fn quit_guarded() {
+    let controller = QUITTING.lock().ok().and_then(|mut held| held.take());
+    if let Some(controller) = controller {
+        controller.sync_guest();
+        // SAFETY: ends the process at once; nothing after this needs to run.
+        unsafe { libc::_exit(0) };
+    }
+}
+
+/// The window's `exiting` runs [`quit_guarded`] before `exit` is called at all. The exit handler
+/// is the net under it, and alone is too late: a lock gfxstream first uses after the window
+/// opened is torn down before a handler registered here gets its turn.
 fn guard_quit(controller: &Arc<Controller>) {
     extern "C" fn on_exit() {
-        let controller = QUITTING.lock().ok().and_then(|mut held| held.take());
-        if let Some(controller) = controller {
-            controller.sync_guest();
-            // SAFETY: ends the process at once; nothing after this needs to run.
-            unsafe { libc::_exit(0) };
-        }
+        quit_guarded();
     }
     if let Ok(mut held) = QUITTING.lock() {
         *held = Some(Arc::clone(controller));
