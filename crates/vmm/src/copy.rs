@@ -308,6 +308,9 @@ pub fn setup_failed(err: &dyn Display) -> String {
 pub const DRIVER_NOT_FIXED: &str = "this Android image's graphics driver is not the build Proteus's \
      fixes are made for, so they are left off: games may run out of files or crash";
 
+pub const DRIVER_FIX_FAILED: &str = "the graphics driver's fixes could not be put in place for this \
+     start: games may run out of files or crash; restart the instance";
+
 pub fn bundled_installed(name: &str) -> String {
     format!("proteus: installed {name}")
 }
