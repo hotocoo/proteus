@@ -96,6 +96,7 @@ Usage: proteus --kernel <file> [options]
   window-click <x> <y>                   Click the window at a point, in points from its top left
   window-resize <w> <h>                  Resize the window, in points, as dragging its edge would
   window-fullscreen                      Full screen (Game Mode on a Mac) or back to a window
+  window-quit                            Quit as the system's own Quit does (Cmd+Q on a Mac)
   window-scroll <x> <y> <lines>          Turn the mouse wheel there (negative scrolls down)
   shutdown                               Shut Android down, then turn the machine off
   stop                                   Turn the machine off at once, like pulling the plug
