@@ -458,6 +458,11 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
                 if !required && !path.exists() {
                     continue;
                 }
+                // An empty file is a download that stopped: named here, where the disk's
+                // layout would only say that a size is not whole sectors.
+                if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == 0) {
+                    return Err(file_error(&path)(std::io::ErrorKind::UnexpectedEof.into()));
+                }
                 image(&path)?
             }
             Contents::Scratch { file, bytes } => scratch(&options.data.join(file), *bytes)?,
