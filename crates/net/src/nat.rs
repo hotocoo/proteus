@@ -491,17 +491,22 @@ impl Worker {
     fn ingress(&mut self) {
         let mut frame = std::mem::take(&mut self.frame);
         while self.link.next_from_guest(&mut frame) {
-            match frames::classify(&frame) {
-                Ingress::Udp(datagram) => self.udp_from_guest(&datagram),
-                Ingress::TcpSyn { src, dst } => {
-                    self.expect_connection(src, dst);
-                    self.queue_to_stack(&frame);
-                }
-                Ingress::Stack => self.queue_to_stack(&frame),
-                Ingress::Drop => {}
-            }
+            self.handle_guest_frame(&frame);
         }
         self.frame = frame;
+    }
+
+    /// Handles one frame the guest sent.
+    fn handle_guest_frame(&mut self, frame: &[u8]) {
+        match frames::classify(frame) {
+            Ingress::Udp(datagram) => self.udp_from_guest(&datagram),
+            Ingress::TcpSyn { src, dst } => {
+                self.expect_connection(src, dst);
+                self.queue_to_stack(frame);
+            }
+            Ingress::Stack => self.queue_to_stack(frame),
+            Ingress::Drop => {}
+        }
     }
 
     fn queue_to_stack(&mut self, frame: &[u8]) {
@@ -1387,3 +1392,6 @@ mod tests {
         assert!(!reachable(&cfg, dst(Ipv4Addr::LOCALHOST)));
     }
 }
+
+#[cfg(test)]
+mod relay_tests;
