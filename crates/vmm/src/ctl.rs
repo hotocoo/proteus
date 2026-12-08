@@ -744,6 +744,38 @@ impl Controller {
             .map_err(|_| copy::CTL_WINDOW_SILENT.to_owned())?
     }
 
+    /// Quits as the system's own Quit does. On a Mac that is the application's `terminate:`,
+    /// which Cmd+Q and the Dock call too. It is queued for the main thread from here, not asked
+    /// of the window: a quit must work while the window is hidden, as Cmd+Q does.
+    fn quit(&self) -> Result<(), String> {
+        let window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        if window.is_none() {
+            return Err(copy::CTL_NO_WINDOW.to_owned());
+        }
+        drop(window);
+        #[cfg(target_os = "macos")]
+        {
+            use objc2::runtime::AnyObject;
+            use objc2::{class, msg_send, sel};
+            // SAFETY: `+[NSApplication sharedApplication]` is the running application (there
+            // is a window), and `performSelectorOnMainThread:withObject:waitUntilDone:` may be
+            // sent from any thread; `terminate:` with a nil sender is what the Quit menu sends.
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let nobody: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![
+                    app,
+                    performSelectorOnMainThread: sel!(terminate:),
+                    withObject: nobody,
+                    waitUntilDone: false
+                ];
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.ask_window(|reply| WindowRequest::Quit { reply })
+    }
+
     /// Runs `command` in the guest's shell and gives back what it printed.
     pub fn shell(&self, command: &str) -> Result<String, String> {
         let port = self.adb_port.load(Ordering::SeqCst);
@@ -898,7 +930,7 @@ impl Controller {
                     reply,
                 })
             }
-            Command::WindowQuit => self.ask_window(|reply| WindowRequest::Quit { reply }),
+            Command::WindowQuit => self.quit(),
             Command::WindowFullscreen => {
                 self.ask_window(|reply| WindowRequest::Fullscreen { reply })
             }
