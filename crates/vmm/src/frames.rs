@@ -332,7 +332,7 @@ impl Screen {
             return Ok(0);
         };
         // Written beside the target and renamed over it, so a viewer never reads half a file.
-        let partial = path.with_extension(copy::FRAME_DUMP_PARTIAL_EXTENSION);
+        let partial = crate::instance::partial(path);
         std::fs::write(&partial, image)?;
         std::fs::rename(&partial, path)?;
         Ok(serial)

@@ -386,8 +386,6 @@ pub const RESET_LOOP: &str = "the guest keeps resetting right after it starts; g
 pub const DISK_ID_PREFIX: &str = "emu-disk-";
 /// Serial number the Android system disk reports to the guest.
 pub const ANDROID_DISK_ID: &str = "proteus-android";
-/// Extension of the temporary file a frame dump is written to before it replaces the real one.
-pub const FRAME_DUMP_PARTIAL_EXTENSION: &str = "partial";
 pub const FRAME_DUMP_THREAD: &str = "frame-dump";
 
 /// Names the guest sees for its input devices.
