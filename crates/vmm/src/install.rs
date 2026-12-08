@@ -422,8 +422,25 @@ mod tests {
         assert_eq!(guest_parent("x"), "/");
     }
 
+    /// What a zip archive carries besides its entries' names and data.
+    #[derive(Default)]
+    struct Padding {
+        /// Bytes of extra field in each local header (zipalign pads these).
+        local_extra: usize,
+        /// Bytes of extra field in each central entry.
+        central_extra: usize,
+        /// Bytes of comment in each central entry.
+        central_comment: usize,
+        /// The archive comment after the end-of-central-directory record.
+        archive_comment: Vec<u8>,
+    }
+
     /// A zip archive with these entries, each stored or deflated as asked.
     fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        zip_padded(entries, &Padding::default())
+    }
+
+    fn zip_padded(entries: &[(&str, &[u8], bool)], padding: &Padding) -> Vec<u8> {
         let mut out = Vec::new();
         let mut directory = Vec::new();
         for (name, data, deflate) in entries {
@@ -445,12 +462,22 @@ mod tests {
                 bytes.extend((packed.len() as u32).to_le_bytes());
                 bytes.extend((data.len() as u32).to_le_bytes());
                 bytes.extend((name.len() as u16).to_le_bytes());
-                bytes.extend([0, 0]);
+                let extra = if central {
+                    padding.central_extra
+                } else {
+                    padding.local_extra
+                };
+                bytes.extend((extra as u16).to_le_bytes());
                 if central {
-                    bytes.extend([0; 10]);
+                    bytes.extend((padding.central_comment as u16).to_le_bytes());
+                    bytes.extend([0; 8]);
                     bytes.extend(offset.to_le_bytes());
                 }
                 bytes.extend(name.as_bytes());
+                bytes.extend(vec![0xEE; extra]);
+                if central {
+                    bytes.extend(vec![0xCC; padding.central_comment]);
+                }
                 bytes
             };
             let local = header(ZIP_LOCAL_SIGNATURE, false);
@@ -467,8 +494,76 @@ mod tests {
         out.extend((entries.len() as u16).to_le_bytes());
         out.extend((directory.len() as u32).to_le_bytes());
         out.extend(directory_at.to_le_bytes());
-        out.extend([0, 0]);
+        out.extend((padding.archive_comment.len() as u16).to_le_bytes());
+        out.extend(&padding.archive_comment);
         out
+    }
+
+    /// Every entry of `bytes`, read back by name.
+    fn read_all(bytes: Vec<u8>) -> Vec<(String, Vec<u8>)> {
+        let mut archive = Cursor::new(bytes);
+        zip_entries(&mut archive)
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let mut out = Vec::new();
+                zip_open(&mut archive, entry)
+                    .unwrap()
+                    .read_to_end(&mut out)
+                    .unwrap();
+                (entry.name.clone(), out)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_entry_is_found_past_a_local_extra_field_longer_than_the_central_one() {
+        let padding = Padding {
+            local_extra: 8,
+            central_extra: 4,
+            ..Padding::default()
+        };
+        let bytes = zip_padded(
+            &[("a.apk", b"first", false), ("b.apk", b"second", false)],
+            &padding,
+        );
+        assert_eq!(
+            read_all(bytes),
+            [
+                ("a.apk".into(), b"first".to_vec()),
+                ("b.apk".into(), b"second".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_archive_comment_after_the_end_record_does_not_hide_the_directory() {
+        let padding = Padding {
+            archive_comment: b"built by a tool".to_vec(),
+            ..Padding::default()
+        };
+        let bytes = zip_padded(&[("a.apk", b"first", false)], &padding);
+        assert_eq!(read_all(bytes), [("a.apk".into(), b"first".to_vec())]);
+    }
+
+    #[test]
+    fn central_entries_with_extra_and_comment_bytes_are_all_listed() {
+        let padding = Padding {
+            central_extra: 6,
+            central_comment: 5,
+            ..Padding::default()
+        };
+        let bytes = zip_padded(
+            &[("a.apk", b"first", false), ("b.apk", b"second", true)],
+            &padding,
+        );
+        assert_eq!(
+            read_all(bytes),
+            [
+                ("a.apk".into(), b"first".to_vec()),
+                ("b.apk".into(), b"second".to_vec())
+            ]
+        );
     }
 
     #[test]
