@@ -19,6 +19,9 @@ const GATEWAY_MAC: [u8; MAC_LEN] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x02];
 pub const ADB_PORT: u16 = 5555;
 /// How many ports above the requested one are tried when it is taken.
 pub const ADB_PORT_ATTEMPTS: u16 = 16;
+/// How often the host's own addresses, which the guest may not reach, are read again: a VPN or
+/// Wi-Fi joined later stays open to the guest for at most this long.
+pub const HOST_ADDRS_REFRESH: Duration = Duration::from_secs(30);
 
 /// How long a new TCP flow may stay silent before it is judged without a server name.
 /// TLS clients speak at once and never wait this long; protocols where the server speaks first do.
