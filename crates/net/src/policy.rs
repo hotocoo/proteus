@@ -106,8 +106,16 @@ impl DomainSet {
     pub fn extend_from_list(&mut self, text: &str) -> usize {
         let before = self.len();
         for line in text.lines() {
-            let line = line.split('#').next().unwrap_or_default().trim();
-            if line.is_empty() || line.starts_with('!') {
+            // A `#` starts a comment at the start of a line or after a space. Inside a word it is
+            // an adblock rule for part of a page (`site.example##.banner`): no domain to block.
+            let comment = line.match_indices('#').find(|&(at, _)| {
+                line[..at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(char::is_whitespace)
+            });
+            let line = line[..comment.map_or(line.len(), |(at, _)| at)].trim();
+            if line.is_empty() || line.starts_with('!') || line.contains('#') {
                 continue;
             }
             let names: Vec<&str> = match line.strip_prefix("||") {
@@ -276,6 +284,14 @@ mod tests {
         let mut set = DomainSet::default();
         assert_eq!(set.extend_from_list("0.0.0.0 a.example b.example # x\n"), 2);
         assert!(set.contains("a.example") && set.contains("b.example"));
+    }
+
+    #[test]
+    fn a_rule_for_part_of_a_page_does_not_block_its_whole_site() {
+        let mut set = DomainSet::default();
+        let list = "site.example##.banner\nsite.example#@#.x\n#comment\nads.example #x\n";
+        assert_eq!(set.extend_from_list(list), 1);
+        assert!(set.contains("ads.example") && !set.contains("site.example"));
     }
 
     #[test]
