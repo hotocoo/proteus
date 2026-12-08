@@ -11,7 +11,7 @@ use virtio_queue::{Queue, QueueT};
 use vm_memory::{Address, Bytes, GuestMemoryMmap};
 
 use super::{Activate, DeviceError, VirtioDevice, VirtioInterrupt};
-use crate::copy;
+use crate::{InterruptLine, copy};
 
 /// Receive queue (host to guest), then transmit queue (guest to host), this many descriptors each.
 const QUEUE_SIZES: [u16; 2] = [256, 256];
@@ -34,7 +34,27 @@ pub struct NetLink {
     used_pending: bool,
 }
 
+/// The interrupt line of a link nobody listens to.
+struct NoLine;
+
+impl InterruptLine for NoLine {
+    fn set(&self, _level: bool) {}
+}
+
 impl NetLink {
+    /// A link with no guest behind it: it never has a frame to send and never takes one, so a
+    /// backend run on it can be driven by hand.
+    pub fn detached() -> Self {
+        let queue = || Queue::new(QUEUE_SIZES[0]).expect("a queue size that is a power of two");
+        Self {
+            mem: GuestMemoryMmap::new(),
+            rx: queue(),
+            tx: queue(),
+            irq: VirtioInterrupt::new(Arc::new(NoLine)),
+            used_pending: false,
+        }
+    }
+
     fn used(&mut self, queue: fn(&mut Self) -> &mut Queue, head: u16, len: u32) {
         let mem = self.mem.clone();
         match queue(self).add_used(&mem, head, len) {
@@ -376,6 +396,15 @@ mod tests {
         assert!(link.next_from_guest(&mut got));
         assert_eq!(got, frame);
         assert!(!link.next_from_guest(&mut got));
+    }
+
+    #[test]
+    fn a_detached_link_has_nothing_to_receive_and_takes_nothing() {
+        let mut link = NetLink::detached();
+        let mut frame = vec![1, 2, 3];
+        assert!(!link.next_from_guest(&mut frame));
+        assert!(!link.send_to_guest(&[0; 60]));
+        link.flush();
     }
 
     #[test]
