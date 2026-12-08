@@ -159,6 +159,8 @@ const VULKAN_DRIVER_SHA256: &str =
     "3910089c6abe5031dc09d846a292e6d0705ee0c29e31dab3262e1e59f1366419";
 /// What the guest prints when its driver is another build, so the host can say the fixes are off.
 const VULKAN_DRIVER_OTHER: &str = "proteus-other-vulkan-driver";
+/// What the guest prints when the fixed driver could not be put in place.
+const VULKAN_FIX_FAILED: &str = "proteus-vulkan-fix-failed";
 /// Where the patched copy of `VULKAN_DRIVER` is kept; mounted over the original every boot.
 const VULKAN_DRIVER_PATCHED: &str = "/data/proteus/vulkan.ranchu.so";
 /// SELinux label of `VULKAN_DRIVER`, which every app must be allowed to load the copy under.
@@ -284,7 +286,9 @@ fn vulkan_patch_writes(file: &str) -> String {
 fn vulkan_fence_fix() -> String {
     let tmp = format!("{VULKAN_DRIVER_PATCHED}.partial");
     format!(
-        "su 0 sh -c 'z=$(pidof zygote64) || exit 0; \
+        "su 0 sh -c 'z=; for p in $(pidof zygote64); do \
+         read -r _ _ _ pp _ < /proc/$p/stat 2>/dev/null && [ \"$pp\" = 1 ] && z=$p; done; \
+         [ -n \"$z\" ] || exit 0; \
          nsenter -t $z -m -- grep -q \" {VULKAN_DRIVER} \" /proc/self/mountinfo && exit 0; \
          set -- $(sha256sum {VULKAN_DRIVER}); \
          [ \"$1\" = {VULKAN_DRIVER_SHA256} ] || {{ echo {VULKAN_DRIVER_OTHER}; exit 0; }}; \
@@ -296,7 +300,7 @@ fn vulkan_fence_fix() -> String {
          {writes}mv {tmp} {VULKAN_DRIVER_PATCHED} && chmod 644 {VULKAN_DRIVER_PATCHED} && \
          chcon {VULKAN_DRIVER_LABEL} {VULKAN_DRIVER_PATCHED} && \
          nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER} && \
-         {{ [ -z \"$old\" ] || kill $old; }}'",
+         {{ [ -z \"$old\" ] || kill $old; true; }} || echo {VULKAN_FIX_FAILED}'",
         dir = VULKAN_DRIVER_PATCHED
             .rsplit_once('/')
             .map_or("", |(dir, _)| dir),
@@ -643,6 +647,9 @@ fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Pat
             Ok(printed) if printed.contains(VULKAN_DRIVER_OTHER) => {
                 log::warn!("{}", copy::DRIVER_NOT_FIXED);
             }
+            Ok(printed) if printed.contains(VULKAN_FIX_FAILED) => {
+                log::warn!("{}", copy::DRIVER_FIX_FAILED);
+            }
             Ok(_) => {}
             Err(err) => log::warn!("{}", copy::setup_failed(&err)),
         }
@@ -785,8 +792,12 @@ mod tests {
         )));
         assert!(fix.contains(&format!(
             "nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER} && \
-             {{ [ -z \"$old\" ] || kill $old; }}'"
+             {{ [ -z \"$old\" ] || kill $old; true; }} || echo {VULKAN_FIX_FAILED}'"
         )));
+        // The zygote is the one init started: an app it is forking has its name for a moment,
+        // and two ids in `$z` would break every command that takes it.
+        assert!(fix.contains("for p in $(pidof zygote64); do"));
+        assert!(fix.contains("[ \"$pp\" = 1 ] && z=$p; done; [ -n \"$z\" ] || exit 0;"));
         // Only zygote's children are stopped, and only ones that loaded the driver.
         assert!(fix.contains("[ \"$pp\" = \"$z\" ] || continue;"));
         assert!(fix.contains("[ \"$c\" = system_server ] && continue;"));
