@@ -30,10 +30,10 @@ use smoltcp::wire::{
     EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint,
 };
 
-use crate::config::{ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, NetConfig};
+use crate::config::{ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, MAX_ADB_FLOWS, NetConfig};
 use crate::dns::{self, Answer};
 use crate::frames::{self, Ingress, UdpDatagram};
-use crate::policy::{FlowPolicy, Proto, Verdict};
+use crate::policy::{DNS_PORT, FlowPolicy, Proto, Verdict};
 use crate::sni::{self, Sni};
 use crate::{copy, dhcp};
 
@@ -41,7 +41,6 @@ const WAKE: Token = Token(0);
 const ADB: Token = Token(1);
 const FIRST_DYNAMIC_TOKEN: usize = 2;
 const EVENT_CAPACITY: usize = 256;
-const DNS_PORT: u16 = 53;
 const DHCP_SERVER_PORT: u16 = 67;
 const DHCP_CLIENT_PORT: u16 = 68;
 /// Largest UDP payload a host socket can hand back.
@@ -779,6 +778,16 @@ impl Worker {
         if self.flows.len() + self.opening.len() >= self.cfg.max_tcp_flows {
             return;
         }
+        // And a cap of their own: connections to the loopback port come from any local program,
+        // and must not be able to take every slot the guest's own connections need.
+        let guest_ip = self.cfg.guest_ip;
+        let adb_flows = self
+            .flows
+            .values()
+            .filter(|flow| *flow.dst.ip() == guest_ip);
+        if adb_flows.count() >= MAX_ADB_FLOWS {
+            return;
+        }
         let token = self.token();
         let interest = Interest::READABLE | Interest::WRITABLE;
         if self
@@ -911,7 +920,12 @@ impl Worker {
                     Some(name.to_owned()),
                 ),
                 Sni::Incomplete if now < deadline && guest_may_send_more => return true,
-                Sni::Incomplete | Sni::Absent | Sni::NotClientHello => {
+                // A hello that was started and never finished, or that hides its name in a later
+                // record, cannot be judged: with a block list on, it does not pass unjudged.
+                Sni::Incomplete | Sni::Split if !seen.is_empty() && self.policy.inspects_dns() => {
+                    (Verdict::Sinkhole, None)
+                }
+                Sni::Incomplete | Sni::Split | Sni::Absent | Sni::NotClientHello => {
                     (self.policy.tls_sni(flow.dst, None), None)
                 }
             };
@@ -993,6 +1007,10 @@ impl Worker {
                         if self.policy.tls_sni(flow.dst, Some(name)) == Verdict::Sinkhole =>
                     {
                         Some(name.to_owned())
+                    }
+                    // As when sniffing: a hello that cannot be judged does not pass a block list.
+                    Sni::Incomplete | Sni::Split if self.policy.inspects_dns() => {
+                        Some(flow.dst.to_string())
                     }
                     _ => {
                         flow.late = Late::Judged;
