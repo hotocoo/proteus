@@ -302,6 +302,9 @@ pub fn setup_failed(err: &dyn Display) -> String {
     format!("could not finish setting Android up: {err}")
 }
 
+pub const DRIVER_NOT_FIXED: &str = "this Android image's graphics driver is not the build Proteus's \
+     fixes are made for, so they are left off: games may run out of files or crash";
+
 pub fn bundled_installed(name: &str) -> String {
     format!("proteus: installed {name}")
 }
@@ -573,6 +576,13 @@ pub fn grow_result(log: &str) -> String {
 pub fn system_copy_made(path: &std::path::Path) -> String {
     format!(
         "making this instance's own copy of the system partitions: {}",
+        path.display()
+    )
+}
+pub fn system_copy_replaced(path: &std::path::Path) -> String {
+    format!(
+        "the Android image changed since this instance's own copy of the system partitions was \
+         made: the copy is made again, and changes made to the old one are lost: {}",
         path.display()
     )
 }
