@@ -419,7 +419,9 @@ fn gpu_works() -> Result<(), String> {
     }
     let program = std::env::current_exe().map_err(|err| err.to_string())?;
     // The check's own words are kept in a file, so a failure says why and not just its status.
-    let log = std::env::temp_dir().join(config::GPU_CHECK_LOG);
+    // Named for this process: two instances starting together do not read each other's.
+    let log =
+        std::env::temp_dir().join(format!("{}.{}", config::GPU_CHECK_LOG, std::process::id()));
     let stderr = std::fs::File::create(&log)
         .map(std::process::Stdio::from)
         .unwrap_or_else(|_| std::process::Stdio::null());
@@ -444,6 +446,7 @@ fn gpu_works() -> Result<(), String> {
         }
     };
     let said = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
     Err(
         match said.lines().rev().find(|line| !line.trim().is_empty()) {
             Some(last) => copy::gpu_check_failed(&failed, last.trim()),
