@@ -461,6 +461,12 @@ impl Form {
         action
     }
 
+    /// Whether the save bar has anything to show: changes to save, news of the last save, or, for a
+    /// running instance, that changes wait for a restart.
+    pub fn save_bar_shown(&self, running: bool) -> bool {
+        !self.saved || !self.status.is_empty() || running
+    }
+
     /// Save (and restart, when `running`) and Undo changes, with what the last of them did: the
     /// bar the window keeps at the bottom, below the settings as they scroll.
     pub fn save_bar(&mut self, ui: &mut Ui, running: bool) -> Option<Action> {

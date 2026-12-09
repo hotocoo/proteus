@@ -1490,7 +1490,12 @@ mod tests {
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(390.0, 600.0))
             .build_ui(|ui| {
-                egui::CentralPanel::default().show(ui, |ui| style::starting(ui, text::STARTING));
+                // Where the picture will be: the window clears it to black (painter::CLEAR).
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    ui.painter()
+                        .rect_filled(ui.max_rect(), 0.0, egui::Color32::BLACK);
+                    style::starting(ui, text::STARTING);
+                });
                 egui::Area::new(egui::Id::unique("review handle"))
                     .fixed_pos(egui::pos2(390.0 - width, 300.0 - height / 2.0))
                     .show(ui.ctx(), |ui| {
@@ -1504,6 +1509,54 @@ mod tests {
                     });
             });
         crate::style::review(&mut harness, "window-starting");
+    }
+
+    #[test]
+    fn the_settings_panel_keeps_save_at_its_foot_and_saving_restarts() {
+        let root = std::env::temp_dir().join(format!("proteus-gui-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let args = ["--android", "/images", "--kernel", "/k"].map(str::to_owned);
+        instance::create(&root, "phone", &args, Path::new("/")).unwrap();
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
+        let mut gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
+        gui.instance = Some("phone".to_owned());
+        gui.form = Some(Form::open_in(root.clone(), "phone").unwrap());
+        gui.open = Some(Panel::Settings);
+        type State = (Gui, Vec<Effect>, Option<egui::Rect>);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 2400.0))
+            .build_ui_state(
+                |ui, (gui, effects, panel): &mut State| {
+                    let shown = egui::Panel::right("panel")
+                        .resizable(false)
+                        .exact_size(config::PANEL_WIDTH)
+                        .show(ui, |ui| {
+                            gui.panel(ui, effects);
+                        });
+                    *panel = Some(shown.response.rect);
+                },
+                (gui, Vec::new(), None),
+            );
+        crate::style::apply(&harness.ctx);
+        harness.run();
+        harness.get_by_label(text::USE_GPU).click();
+        harness.run();
+        let save = harness.get_by_label(text::SAVE_AND_RESTART).rect();
+        let panel = harness.state().2.unwrap();
+        assert!(
+            panel.contains_rect(save) && save.top() > panel.center().y,
+            "Save at the panel's foot: {save:?} in {panel:?}"
+        );
+        harness.get_by_label(text::SAVE_AND_RESTART).click();
+        harness.run();
+        assert!(
+            harness
+                .state()
+                .1
+                .iter()
+                .any(|effect| matches!(effect, Effect::Restart))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

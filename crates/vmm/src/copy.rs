@@ -737,7 +737,7 @@ pub mod gui {
     pub const NAME: &str = "Name";
     pub const CREATE_AND_START: &str = "Create and start";
     pub const NEEDS_IMAGE: &str = "Choose the Android image folder first.";
-    pub const BACK_TO_LIST: &str = "← Instances";
+    pub const BACK_TO_LIST: &str = "Instances";
     pub const GET_ANDROID: &str = "Getting an Android image";
     pub const GET_ANDROID_HINT: &str = if cfg!(target_arch = "x86_64") {
         "Open this page, pick a green build of aosp_cf_x86_64_only_phone-userdebug, download \
