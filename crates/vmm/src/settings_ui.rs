@@ -19,6 +19,21 @@ const DISPLAY_PRESETS: [(&str, (u32, u32)); 4] = [
 ];
 
 /// What the user asked the form to do beyond saving.
+/// The form's sections in the order it lays them out, each with the icon its name is shown with.
+pub const SECTIONS: [(&str, crate::style::icons::Icon); 8] = {
+    use crate::style::icons;
+    [
+        (text::ROM, icons::FOLDER),
+        (text::PERFORMANCE, icons::CPU),
+        (text::SCREEN, icons::PHONE),
+        (text::GRAPHICS_AND_SOUND, icons::IMAGE),
+        (text::CONTROLS, icons::GAMEPAD),
+        (text::NETWORK, icons::GLOBE),
+        (text::DATA, icons::LIST),
+        (text::ADVANCED, icons::SLIDERS),
+    ]
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Saved; start the instance again so the settings apply.

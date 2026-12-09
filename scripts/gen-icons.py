@@ -37,6 +37,11 @@ SVG = {
     'chevron-right': '<path d="M9.5 5.5l6.5 6.5-6.5 6.5"/>',
     'phone': '<path d="M7 2.5h10v19H7zM10.5 5h3M11 18.5h2"/>',
     'temple': '<path d="M3 9l9-5 9 5zM3.5 9h17M6 11v7M10 11v7M14 11v7M18 11v7M4 18.5h16M3 20.5h18"/>',
+    'folder': '<path d="M3 6h6l2 2.5h10V19H3z"/>',
+    'cpu': '<path d="M6.5 6.5h11v11h-11zM9.5 9.5h5v5h-5zM9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3"/>',
+    'gamepad': '<path d="M7 7h10a4.5 4.5 0 0 1 4.5 4.5v1a4.5 4.5 0 0 1-8 2.8h-3a4.5 4.5 0 0 1-8-2.8v-1A4.5 4.5 0 0 1 7 7zM7.5 10v4M5.5 12h4"/><circle cx="16" cy="11" r="1" fill="currentColor" stroke="none"/><circle cx="18" cy="13" r="1" fill="currentColor" stroke="none"/>',
+    'globe': '<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.6" ry="8.5"/><path d="M3.5 12h17M4.7 7.75h14.6M4.7 16.25h14.6"/>',
+    'list': '<path d="M9 6h11.5M9 12h11.5M9 18h11.5"/><path d="M4.75 5l1 1-1 1-1-1zM4.75 11l1 1-1 1-1-1zM4.75 17l1 1-1 1-1-1z" fill="currentColor" stroke="none"/>',
 }
 
 # Points per curve when flattening: enough that a 24 px icon shows no facets.
