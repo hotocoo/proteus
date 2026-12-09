@@ -351,10 +351,31 @@ fn scratch(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
     Ok(disk)
 }
 
-/// The data partition: made at `bytes`, or grown to it when it is smaller (never shrunk, which
-/// would cut off data). Android grows its filesystem into the new room itself, at its next boot
-/// (`guest/f2fs-resize`, installed by setup).
+/// The data partition: made at `bytes`, or grown to it when it is smaller. Android grows its
+/// filesystem into the new room itself, at its next boot (`guest/f2fs-resize`, installed by
+/// setup). It is cut down to `bytes` only once Android has shrunk its filesystem to fit and setup
+/// noted the size that has (`SHRUNK_FILE`); never below that, which would cut off data.
 fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
+    let shrunk = path.with_file_name(crate::config::SHRUNK_FILE);
+    let fits = std::fs::read_to_string(&shrunk)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .is_some_and(|filesystem| filesystem <= bytes);
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len() > bytes
+        && fits
+    {
+        log::warn!("{}", copy::userdata_shrunk(meta.len(), bytes));
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_len(bytes))
+            .map_err(file_error(path))?;
+    }
+    // Done, or no longer wanted (the size was set back up): either way the note has had its use.
+    if shrunk.exists() && std::fs::metadata(path).is_ok_and(|meta| meta.len() <= bytes) {
+        let _ = std::fs::remove_file(&shrunk);
+    }
     if let Ok(meta) = std::fs::metadata(path)
         && meta.len() > 0
         && meta.len() < bytes
@@ -570,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn the_data_partition_grows_when_asked_for_more_and_never_shrinks() {
+    fn the_data_partition_grows_when_asked_and_shrinks_only_to_what_android_made_fit() {
         let path = std::env::temp_dir().join(format!("proteus-grow-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let len = |path: &Path| std::fs::metadata(path).unwrap().len();
@@ -587,7 +608,17 @@ mod tests {
         assert_eq!(len(&path), 16 * MIB);
         assert_eq!(&std::fs::read(&path).unwrap()[..4], b"kept");
         userdata(&path, 4 * MIB).unwrap();
-        assert_eq!(len(&path), 16 * MIB);
+        assert_eq!(len(&path), 16 * MIB, "no shrink without Android's word");
+        // Android shrank its filesystem to 6 MiB: a cut to 4 MiB would lose data, so none.
+        let shrunk = path.with_file_name(crate::config::SHRUNK_FILE);
+        std::fs::write(&shrunk, (6 * MIB).to_string()).unwrap();
+        userdata(&path, 4 * MIB).unwrap();
+        assert_eq!(len(&path), 16 * MIB, "never below the filesystem");
+        // Asked for 8 MiB, which the filesystem fits in: cut, data kept, note used up.
+        userdata(&path, 8 * MIB).unwrap();
+        assert_eq!(len(&path), 8 * MIB);
+        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"kept");
+        assert!(!shrunk.exists());
         let _ = std::fs::remove_file(&path);
     }
 

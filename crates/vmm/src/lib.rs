@@ -149,6 +149,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
                 config.logcat.is_some(),
                 !config.window,
                 Some(android.data.clone()),
+                Some(android.userdata_bytes),
             )
             .map_err(VmmError::Thread)?,
         ),

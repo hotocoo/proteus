@@ -616,6 +616,17 @@ pub const GROW_LOG_GUEST: &str = "/metadata/proteus-grow.log";
 pub const GROW_TRIED_FILE: &str = "grow-tried";
 /// Error lines of the guest's grow log shown when a grow did not happen.
 pub const GROW_LOG_LINES: usize = 3;
+/// Shrinking Android's data filesystem in place (`guest/f2fs-shrink`): the tool a release carries
+/// and where setup puts it, the file in the data folder that holds the filesystem's size in bytes
+/// once the guest has shrunk it (the disk image is cut down to no less at the next start), and the
+/// guest's note that keeps the grow hook from growing it back meanwhile.
+pub const SHRINK_TOOL: &str = "shrink-f2fs";
+pub const SHRINK_TOOL_GUEST: &str = "/data/local/tmp/proteus-shrink-f2fs";
+pub const SHRUNK_FILE: &str = "data-shrunk";
+pub const SHRINK_HOLD_GUEST: &str = "/metadata/proteus-shrink.hold";
+/// f2fs shrinks by whole sections (2 MiB, 512 blocks of 4 KiB); less than one is not worth it.
+pub const F2FS_BLOCK: u64 = 4096;
+pub const F2FS_SECTION_BLOCKS: u64 = 512;
 /// Least room, in 4 KiB filesystem blocks, worth growing into (the hook's own threshold).
 pub const GROW_MIN_BLOCKS: u64 = 4096;
 /// How often the guest is asked whether it has booted, and how long it may take to answer.
