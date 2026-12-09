@@ -555,15 +555,57 @@ pub fn dialog<R>(
     (shown.inner, dismissed)
 }
 
-/// What shows while Android starts: a turning loader and the words, centred in the space.
+/// What shows while Android starts: a turning loader and the words, centred in the space. It is
+/// drawn where the picture will be, on black whatever the theme, so it keeps Obsidian's colours.
 pub fn starting(ui: &mut Ui, text: &str) {
-    let gold = color(palette(ui.visuals()).accent);
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() - tune::STARTING_HEIGHT).max(0.0) / 2.0);
-        ui.add(egui::Spinner::new().size(tune::SPINNER_SIZE).color(gold));
+        ui.add(
+            egui::Spinner::new()
+                .size(tune::SPINNER_SIZE)
+                .color(color(OBSIDIAN.accent)),
+        );
         ui.add_space(tune::GAP);
-        display(ui, text);
+        ui.label(
+            RichText::new(text)
+                .font(FontId::new(tune::DISPLAY_SIZE, family(ui.ctx(), DISPLAY)))
+                .color(color(OBSIDIAN.ink)),
+        );
     });
+}
+
+/// A quiet button back to where the page came from: the left arrow, then `label`.
+pub fn back(ui: &mut Ui, label: &str) -> Response {
+    let p = palette(ui.visuals());
+    let font = FontId::new(tune::BUTTON_SIZE, family(ui.ctx(), LABEL));
+    let words = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, color(p.ink));
+    let pad = (tune::NAV_HEIGHT - tune::ICON_SIZE) / 2.0;
+    let size = Vec2::new(
+        pad + tune::ICON_SIZE + pad + words.size().x + pad,
+        tune::NAV_HEIGHT,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let ink = if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(tune::RADIUS), color(p.veil));
+            color(p.ink)
+        } else {
+            color(p.ink_muted)
+        };
+        focus(painter, p, rect, &response);
+        let square = Rect::from_min_size(rect.min + Vec2::splat(pad), Vec2::splat(tune::ICON_SIZE));
+        icon(painter, square, icons::ARROW_LEFT, ink);
+        painter.galley(
+            Pos2::new(square.right() + pad, rect.center().y - words.size().y / 2.0),
+            words,
+            ink,
+        );
+    }
+    response
 }
 
 /// A setting's name on the left and its control on the right.

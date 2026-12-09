@@ -234,6 +234,8 @@ impl Launcher {
                     ui.allocate_ui_with_layout(room, end, |ui| {
                         if style::primary(ui, text::NEW_INSTANCE) {
                             self.creating = true;
+                            // The dialog shows what its own Create and start said, not older news.
+                            self.status.clear();
                         }
                     });
                 }
@@ -297,7 +299,11 @@ impl Launcher {
                 .iter()
                 .any(|e| e.name == form.name() && e.running)
         });
-        if let Some(form) = self.form.as_mut() {
+        if let Some(form) = self
+            .form
+            .as_mut()
+            .filter(|form| form.save_bar_shown(running))
+        {
             let saved = egui::Panel::bottom(copy::SAVE_BAR_ID)
                 .show(ui, |ui| form.save_bar(ui, running))
                 .inner;
@@ -310,7 +316,7 @@ impl Launcher {
                 if let Some(form) = self.form.as_mut() {
                     let mut close = false;
                     ui.horizontal(|ui| {
-                        if ui.button(text::BACK_TO_LIST).clicked() {
+                        if style::back(ui, text::BACK_TO_LIST).clicked() {
                             close = true;
                         }
                         ui.heading(text::settings_for(form.name()));
@@ -398,6 +404,7 @@ impl Launcher {
                     ui.add_space(tune::GAP);
                     if style::primary(ui, text::NEW_INSTANCE) {
                         self.creating = true;
+                        self.status.clear();
                     }
                 });
             });
@@ -865,8 +872,61 @@ mod tests {
         harness.state_mut().confirm_delete = Some("phone".to_owned());
         crate::style::review(&mut harness, "launcher-delete");
         harness.state_mut().confirm_delete = None;
+        let root =
+            std::env::temp_dir().join(format!("proteus-review-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let args = ["--android", "/images", "--kernel", "/k"].map(str::to_owned);
+        instance::create(&root, "phone", &args, std::path::Path::new("/")).unwrap();
+        harness.state_mut().form = Some(Form::open_in(root.clone(), "phone").unwrap());
+        crate::style::review(&mut harness, "launcher-settings");
+        harness.state_mut().form = None;
+        std::fs::remove_dir_all(&root).unwrap();
         harness.state_mut().entries.clear();
         crate::style::review(&mut harness, "launcher-empty");
+    }
+
+    #[test]
+    fn an_instances_settings_keep_save_at_the_windows_foot() {
+        let root = std::env::temp_dir().join(format!("proteus-launch-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let args = ["--android", "/images", "--kernel", "/k"].map(str::to_owned);
+        instance::create(&root, "phone", &args, std::path::Path::new("/")).unwrap();
+        let launcher = Launcher {
+            window: None,
+            entries: vec![Entry {
+                name: "phone".to_owned(),
+                running: false,
+                image: String::new(),
+                writable_system: false,
+            }],
+            listed_at: Some(Instant::now()),
+            new: NewInstance::default(),
+            creating: false,
+            form: Some(Form::open_in(root.clone(), "phone").unwrap()),
+            confirm_delete: None,
+            status: String::new(),
+            failed: None,
+            updating: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
+            started: std::collections::HashMap::new(),
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(720.0, 2400.0))
+            .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        crate::style::apply(&harness.ctx);
+        harness.run();
+        harness.get_by_label(text::USE_GPU).click();
+        harness.run();
+        let save = harness.get_by_label(text::SAVE).rect();
+        assert!(save.top() > 1200.0, "Save at the window's foot: {save:?}");
+        harness.get_by_label(text::SAVE).click();
+        harness.run();
+        assert!(harness.query_by_label(text::SETTINGS_SAVED).is_some());
+        let saved = instance::args(&root, "phone").unwrap();
+        assert!(saved.contains(&"--gpu".to_owned()), "{saved:?}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
