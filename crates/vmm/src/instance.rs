@@ -257,6 +257,54 @@ pub fn userdata_bytes(root: &Path, name: &str) -> Option<u64> {
     std::fs::metadata(file).ok().map(|meta| meta.len())
 }
 
+/// Bytes the host can give an instance's Android data: what its data disk holds on the host now
+/// plus the free space of the disk it is on. `None` where the host does not say.
+pub fn storage_room(root: &Path, name: &str) -> Option<u64> {
+    let dir = folder(root, name).ok()?;
+    let disk = dir.join(DATA_DIR).join(crate::android::USERDATA_FILE);
+    let held = std::fs::metadata(disk).map_or(0, |meta| held_bytes(&meta));
+    Some(held.saturating_add(free_bytes(&dir)?))
+}
+
+/// The bytes a file takes on the host's disk: a sparse disk image only holds what was written.
+fn held_bytes(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.blocks().saturating_mul(STAT_BLOCK)
+    }
+    #[cfg(not(unix))]
+    meta.len()
+}
+/// The unit `st_blocks` counts in, whatever the filesystem's own block size.
+#[cfg(unix)]
+const STAT_BLOCK: u64 = 512;
+
+/// Free bytes an unprivileged user can write on the disk holding `dir`.
+fn free_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `path` is a NUL-terminated string and `stat` is written by a successful call.
+        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded, so `stat` is filled in.
+        let stat = unsafe { stat.assume_init() };
+        #[allow(clippy::useless_conversion)] // the field types differ between platforms
+        Some(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
+    }
+    // shortcut: Windows does not say, so its slider keeps the fixed range; use
+    // GetDiskFreeSpaceExW if Windows hosts need the cap.
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 /// Deletes a stopped instance's Android data, so it next starts as a new phone. Its options stay.
 pub fn wipe_data(root: &Path, name: &str) -> io::Result<()> {
     let dir = folder(root, name)?;

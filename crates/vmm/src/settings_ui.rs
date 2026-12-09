@@ -45,10 +45,29 @@ pub struct Form {
     host_hint: String,
     /// The size of the instance's data disk now; read when the form opens and after a save.
     userdata_now: Option<u64>,
+    /// Bytes the host can give the instance's data (`instance::storage_room`); read with it.
+    storage_room: Option<u64>,
     /// Whether what is shown is what is saved.
     saved: bool,
     confirm_reset: bool,
     pub status: String,
+}
+
+/// What the storage slider offers: up to what the host can hold for the instance (`room` bytes),
+/// never below the size it has now or the one saved; the fixed range where the host does not say.
+fn storage_range(
+    room: Option<u64>,
+    now: Option<u64>,
+    saved: u64,
+    writable_system: bool,
+) -> std::ops::RangeInclusive<u64> {
+    let start = *config::USERDATA_GIB_RANGE.start();
+    let Some(room) = room else {
+        return start..=(*config::USERDATA_GIB_RANGE.end()).max(saved);
+    };
+    let now = now.map_or(0, |bytes| config::storage_gb(bytes, writable_system));
+    let fits = config::storage_gb_within(room, writable_system).unwrap_or(start);
+    start..=fits.max(now).max(saved).max(start)
 }
 
 impl Form {
@@ -71,6 +90,7 @@ impl Form {
         Ok(Self {
             host_hint: text::host_has(host_cpus(), host_memory_mib()),
             userdata_now: instance::userdata_bytes(&root, name),
+            storage_room: instance::storage_room(&root, name),
             root,
             name: name.to_owned(),
             custom_display: settings.display,
@@ -113,6 +133,7 @@ impl Form {
         config::parse(check).map_err(|err| err.to_string())?;
         instance::set_args(&self.root, &self.name, &args).map_err(|err| err.to_string())?;
         self.userdata_now = instance::userdata_bytes(&self.root, &self.name);
+        self.storage_room = instance::storage_room(&self.root, &self.name);
         Ok(())
     }
 
@@ -332,13 +353,23 @@ impl Form {
 
         if shows(text::DATA) {
             style::section(ui, text::DATA, |ui| {
+                let range = storage_range(
+                    self.storage_room,
+                    self.userdata_now,
+                    settings.userdata_gib,
+                    settings.writable_system,
+                );
+                let top = *range.end();
                 edited |= ui
                     .add(
-                        egui::Slider::new(&mut settings.userdata_gib, config::USERDATA_GIB_RANGE)
+                        egui::Slider::new(&mut settings.userdata_gib, range)
                             .suffix(text::GIB)
                             .text(text::DATA_SIZE),
                     )
                     .changed();
+                if self.storage_room.is_some() {
+                    style::hint(ui, &text::data_size_room(top));
+                }
                 match self.userdata_now {
                     Some(bytes) => {
                         let now = config::storage_gb(bytes, settings.writable_system);
@@ -600,6 +631,26 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    #[test]
+    fn the_storage_slider_reaches_what_the_host_can_hold_and_never_below_the_size_now() {
+        let gb = |n: u64| config::userdata_bytes(n, true).unwrap();
+        assert_eq!(
+            storage_range(Some(gb(600)), Some(gb(256)), 256, true),
+            4..=600
+        );
+        // Little room left: the top stays at the size the instance has and the one saved.
+        assert_eq!(
+            storage_range(Some(gb(100)), Some(gb(256)), 256, true),
+            4..=256
+        );
+        assert_eq!(storage_range(Some(gb(100)), None, 300, true), 4..=300);
+        // The host does not say: the fixed range.
+        assert_eq!(
+            storage_range(None, None, 64, true),
+            config::USERDATA_GIB_RANGE
+        );
+    }
 
     #[test]
     fn settings_are_saved_as_options_the_emulator_reads() {
