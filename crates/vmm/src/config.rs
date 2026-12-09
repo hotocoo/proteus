@@ -633,6 +633,11 @@ pub const GROW_MIN_BLOCKS: u64 = 4096;
 pub const SETUP_POLL: Duration = Duration::from_secs(2);
 /// How often Android's file cache is checked and, when too big, dropped.
 pub const CACHE_TRIM_PERIOD: Duration = Duration::from_secs(60);
+/// The partition zram writes memory it moves out of RAM to (`setup::zram_setup`), and its size:
+/// a raw partition, not a file on /data, so Android's shutdown has nothing to unmount (a loop file
+/// on /data kept it from unmounting cleanly). Sparse on the host and emptied at every start.
+pub const SWAP_PARTITION: &str = "proteus_swap";
+pub const SWAP_PARTITION_BYTES: u64 = 16 << 30;
 /// How long memory in zram must go untouched before it leaves RAM for the SSD (see
 /// `setup::ZRAM_WRITEBACK`): long enough that a game in front does not read it back mid-play.
 pub const ZRAM_WRITEBACK_PERIOD: Duration = Duration::from_secs(600);
