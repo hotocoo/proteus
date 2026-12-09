@@ -373,12 +373,12 @@ pub const TOOLBAR_WIDTH: f32 = 112.0;
 /// How long a status message stays up, and how far above the window's bottom edge it sits.
 pub const STATUS_SHOWN: Duration = Duration::from_secs(4);
 pub const STATUS_OFFSET: [f32; 2] = [0.0, -16.0];
-/// How near the window's left edge, in points, the pointer brings out the toolbar's handle (the
-/// toolbar itself opens only when the handle is clicked), and how far past the toolbar or the
-/// handle it must move for them to go back.
+/// How near the picture's right edge, in points, the pointer brings out the toolbar's handle (the
+/// toolbar itself opens and closes only when the handle is clicked), and how far past the handle
+/// it must move for it to go back.
 pub const TOOLBAR_REVEAL_EDGE: f32 = 4.0;
 pub const TOOLBAR_LEAVE_MARGIN: f32 = 24.0;
-/// The toolbar's handle at the window's left edge, width and height in points: small, so it
+/// The toolbar's handle at the picture's right edge, width and height in points: small, so it
 /// hides little of the game.
 pub const TOOLBAR_HANDLE_SIZE: [f32; 2] = [18.0, 56.0];
 /// Whether a fullscreen window moves its monitor to a refresh rate whole game frames fit (144 Hz

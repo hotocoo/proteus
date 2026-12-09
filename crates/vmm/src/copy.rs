@@ -653,8 +653,10 @@ pub const CTL_BAD_SYNC: &str = "only input commands can be synced";
 pub mod gui {
     use std::path::Path;
 
-    pub const TOOLBAR_HANDLE: &str = "»";
-    pub const TOOLBAR_HANDLE_HINT: &str = "Show the toolbar (Cmd+\\ keeps it out)";
+    pub const TOOLBAR_HANDLE: &str = "«";
+    pub const TOOLBAR_HANDLE_HINT: &str = "Show the toolbar beside the screen (Cmd+\\)";
+    pub const TOOLBAR_HANDLE_OPEN: &str = "»";
+    pub const TOOLBAR_HANDLE_OPEN_HINT: &str = "Hide the toolbar (Cmd+\\)";
 
     pub const BACK: &str = "Back";
     pub const BACK_HINT: &str = "Android's Back button (Cmd+Backspace)";

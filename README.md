@@ -70,7 +70,8 @@ split sets and `.apks`/`.xapk` files can also be dropped on the window.
 
 **The window:** Android's own Back, Home and Recents are at the bottom of the screen (or the
 gesture bar: swipe up for Home, in from a side edge for Back), and also on the toolbar (hidden at
-start and folding itself away when the pointer leaves it; ⌘\ or the corner button shows it) with
+start; it opens beside the screen, never over it, from the small tab that appears at the screen's
+right edge, or with ⌘\, and closes the same way) with
 Power, volume, turning and screenshots. The toolbar's panels do the rest: **Apps**
 (install, open, force stop, clear data, uninstall, close background apps), **Location** (coordinates,
 map links, saved places, GPX routes, walking), **Sensors** (tilt, shake), **Macros** (record, edit,
