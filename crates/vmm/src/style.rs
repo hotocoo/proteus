@@ -143,7 +143,7 @@ fn visuals(p: &Palette, theme: egui::Theme) -> egui::Visuals {
     visuals.faint_bg_color = color(p.surface_raised);
     visuals.hyperlink_color = color(p.accent);
     visuals.error_fg_color = color(p.danger);
-    visuals.selection.bg_fill = color(p.accent_soft);
+    visuals.selection.bg_fill = color(p.selection);
     visuals.selection.stroke = Stroke::new(tune::STROKE, color(p.accent));
     visuals.text_cursor.stroke = Stroke::new(tune::FOCUS_STROKE, color(p.accent));
     // A slider's run up to its round thumb is tinted gold.
@@ -331,14 +331,34 @@ pub fn title(ui: &mut Ui, text: &str, size: f32) {
     );
 }
 
-/// A titled card holding a group of controls.
+/// Where `jump_to` leaves the title of the card to bring into view.
+const JUMP_KEY: &str = "style jump";
+
+/// Asks the card titled `title` to scroll to the top of its page the next time it is laid out.
+pub fn jump_to(ctx: &egui::Context, title: &str) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(JUMP_KEY), title.to_owned()));
+}
+
+/// A titled card holding a group of controls; it scrolls into view when `jump_to` names it.
 pub fn section<R>(ui: &mut Ui, title_text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(tune::SECTION_GAP);
-    plinth_card(ui, |ui| {
+    let mut out = None;
+    let rect = on(ui, plinth, |ui| {
         title(ui, title_text, tune::SECTION_TITLE_SIZE);
         ui.add_space(tune::GAP);
-        add(ui)
-    })
+        out = Some(add(ui));
+    });
+    let jump = egui::Id::unique(JUMP_KEY);
+    if ui
+        .ctx()
+        .data(|data| data.get_temp::<String>(jump))
+        .as_deref()
+        == Some(title_text)
+    {
+        ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+        ui.ctx().data_mut(|data| data.remove::<String>(jump));
+    }
+    out.expect("the card's contents were laid out")
 }
 
 /// A card on a plinth, without a title.
@@ -410,6 +430,7 @@ pub fn icon(painter: &egui::Painter, rect: Rect, icon: Icon, ink: Color32) {
             Part::Ring { center, radius } => {
                 Shape::circle_stroke(at(*center), radius * scale, stroke)
             }
+            Part::Dot { center, radius } => Shape::circle_filled(at(*center), radius * scale, ink),
         };
         painter.add(shape);
     }

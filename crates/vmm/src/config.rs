@@ -1505,6 +1505,8 @@ pub mod style {
         pub accent: [u8; 3],
         pub accent_strong: [u8; 3],
         pub accent_soft: [u8; 3],
+        /// Selected text, a selected row in a list, and a slider's run up to its thumb.
+        pub selection: [u8; 3],
         /// The primary action's fill, its hover and the label on it.
         pub action: [u8; 3],
         pub action_hover: [u8; 3],
@@ -1548,6 +1550,7 @@ pub mod style {
         accent: [0xdc, 0xc0, 0x86],
         accent_strong: [0xea, 0xd6, 0xa8],
         accent_soft: [0x2a, 0x21, 0x15],
+        selection: [0x5a, 0x46, 0x28],
         action: [0xd8, 0xbc, 0x85],
         action_hover: [0xe7, 0xd1, 0xa3],
         on_action: [0x15, 0x11, 0x0b],
@@ -1582,6 +1585,7 @@ pub mod style {
         accent: [0x7c, 0x5e, 0x2b],
         accent_strong: [0x5f, 0x47, 0x20],
         accent_soft: [0xef, 0xe2, 0xc4],
+        selection: [0xea, 0xd6, 0xa8],
         action: [0x0b, 0x0a, 0x09],
         action_hover: [0x2a, 0x26, 0x21],
         on_action: [0xf4, 0xe9, 0xcf],
@@ -1636,6 +1640,8 @@ pub mod style {
     pub const STARTING_HEIGHT: f32 = 90.0;
     /// An empty list: the size of the drawing in its niche.
     pub const EMPTY_ICON_SIZE: f32 = 40.0;
+    /// The column of section names beside an instance's settings in the launcher.
+    pub const SECTION_NAV_WIDTH: f32 = 196.0;
     /// An instance's card: the launcher lays them two to a row.
     pub const CARDS_PER_ROW: usize = 2;
     /// Frames a review render runs before it is taken (`style::review`).

@@ -369,6 +369,7 @@ pub const NEW_INSTANCE_ID: &str = "new instance";
 pub const DELETE_ID: &str = "delete instance";
 pub const RESET_ID: &str = "factory reset";
 pub const SAVE_BAR_ID: &str = "save bar";
+pub const SECTIONS_ID: &str = "settings sections";
 pub const STATUS_ID: &str = "status";
 
 pub fn window_failed(err: &dyn Display) -> String {

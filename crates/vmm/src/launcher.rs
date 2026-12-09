@@ -311,6 +311,21 @@ impl Launcher {
                 self.status = text::RESTART_FROM_WINDOW.to_owned();
             }
         }
+        // Beside an instance's settings, their sections by name: a click brings one into view.
+        if self.form.is_some() {
+            egui::Panel::left(copy::SECTIONS_ID)
+                .resizable(false)
+                .exact_size(tune::SECTION_NAV_WIDTH)
+                .show(ui, |ui| {
+                    ui.add_space(tune::SECTION_GAP);
+                    let width = ui.available_width();
+                    for (title, icon) in crate::settings_ui::SECTIONS {
+                        if style::nav(ui, width, icon, title, false).clicked() {
+                            style::jump_to(ui.ctx(), title);
+                        }
+                    }
+                });
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(form) = self.form.as_mut() {
@@ -926,6 +941,68 @@ mod tests {
         assert!(harness.query_by_label(text::SETTINGS_SAVED).is_some());
         let saved = instance::args(&root, "phone").unwrap();
         assert!(saved.contains(&"--gpu".to_owned()), "{saved:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_section_names_beside_the_settings_bring_each_into_view() {
+        use egui_kittest::kittest::NodeT as _;
+        let root = std::env::temp_dir().join(format!("proteus-launch-nav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let args = ["--android", "/images", "--kernel", "/k"].map(str::to_owned);
+        instance::create(&root, "phone", &args, std::path::Path::new("/")).unwrap();
+        let launcher = Launcher {
+            window: None,
+            entries: Vec::new(),
+            listed_at: Some(Instant::now()),
+            new: NewInstance::default(),
+            creating: false,
+            form: Some(Form::open_in(root.clone(), "phone").unwrap()),
+            confirm_delete: None,
+            status: String::new(),
+            failed: None,
+            updating: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
+            started: std::collections::HashMap::new(),
+        };
+        const HEIGHT: f32 = 900.0;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(720.0, HEIGHT))
+            .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        crate::style::apply(&harness.ctx);
+        harness.run();
+        // The card's title, not the name beside the page that shares its words.
+        let title_top = |harness: &egui_kittest::Harness<'_, Launcher>, name: &str| {
+            harness
+                .query_all_by_label(name)
+                .find(|node| node.accesskit_node().role() != egui::accesskit::Role::Button)
+                .map(|node| node.rect().top())
+        };
+        for (name, _) in crate::settings_ui::SECTIONS {
+            assert!(
+                title_top(&harness, name).is_some(),
+                "{name} is a section of the form"
+            );
+        }
+        let before = title_top(&harness, text::ADVANCED).unwrap();
+        assert!(
+            before > HEIGHT,
+            "Advanced starts below the window: {before}"
+        );
+        harness
+            .query_all_by_label(text::ADVANCED)
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Button)
+            .unwrap()
+            .click();
+        harness.run();
+        let after = title_top(&harness, text::ADVANCED).unwrap();
+        // It is the last card, so the page scrolls only as far as its end allows.
+        assert!(
+            after < HEIGHT - tune::ROW_HEIGHT,
+            "Advanced comes into view: {after}"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
