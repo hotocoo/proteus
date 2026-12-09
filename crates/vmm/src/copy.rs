@@ -868,8 +868,10 @@ pub mod gui {
     pub const LOG_LEVEL: &str = "Log";
     pub const LOG_DEFAULT: &str = "default";
     pub const OTHER_OPTIONS: &str = "Other options";
-    pub const OTHER_OPTIONS_HINT: &str = "Any other command-line option, one word per line \
-        (proteus --help lists them).";
+    pub const OTHER_OPTIONS_HINT: &str =
+        "Any other command-line option, one word per line. This lists them:";
+    /// Set in DM Mono, where its two hyphens stay two.
+    pub const HELP_COMMAND: &str = "proteus --help";
     pub fn data_size_now(gib: u64) -> String {
         format!("This instance's storage is {gib} GB now.")
     }

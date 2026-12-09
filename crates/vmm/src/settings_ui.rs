@@ -438,12 +438,15 @@ impl Form {
                 edited |= ui
                     .add(
                         egui::TextEdit::multiline(&mut self.other)
+                            // Command-line options: DM Mono keeps their double hyphens apart.
+                            .font(egui::TextStyle::Monospace)
                             .desired_rows(config::LIST_ROWS)
                             .desired_width(f32::INFINITY),
                     )
                     .accessible_name(text::OTHER_OPTIONS)
                     .changed();
                 style::hint(ui, text::OTHER_OPTIONS_HINT);
+                ui.label(egui::RichText::new(text::HELP_COMMAND).monospace());
             });
         }
 
