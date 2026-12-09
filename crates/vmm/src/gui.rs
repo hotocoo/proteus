@@ -1433,6 +1433,8 @@ mod tests {
                     },
                     (gui, 0.0, 0.0),
                 );
+            // Laid out in the windows' theme: its fonts and padding decide what fits.
+            crate::style::apply(&harness.ctx);
             harness.run();
             let (_, inner, content) = harness.state();
             assert!(content <= inner, "{label}: {content} wider than {inner}");
