@@ -17,7 +17,7 @@ use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
     GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
     GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT,
-    SHADER_CACHE_BYTES,
+    SHADER_CACHE_BYTES, ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::session::PowerSwitch;
@@ -137,16 +137,42 @@ const CGROUPS: &str = "/sys/fs/cgroup";
 const TOP_APP_PROCS: &str = "/dev/cpuset/top-app/cgroup.procs";
 /// `memory.reclaim`'s swappiness that takes anonymous memory only, never file cache.
 const ANON_ONLY_SWAPPINESS: u32 = 200;
-/// Compresses zram with zstd instead of the image's lz4: in Wuthering Waves 2.3 times smaller
-/// rather than 1.9, at a few microseconds more per page read back. The compressor can only be
-/// changed on an empty device, so this runs right after boot, when zram holds next to nothing:
-/// swap goes off (what is in it comes back into memory), the device is reset with zstd, and swap
-/// comes back on at the same size. A kernel without zstd keeps what it has.
-const ZRAM_ZSTD: &str = "su 0 sh -c 'z=/sys/block/zram0; \
-     grep -q zstd $z/comp_algorithm || exit 0; grep -q \"\\[zstd\\]\" $z/comp_algorithm && exit 0; \
-     size=$(cat $z/disksize); swapoff /dev/block/zram0 || exit 0; echo 1 > $z/reset; \
-     echo zstd > $z/comp_algorithm; echo $size > $z/disksize; \
-     mkswap /dev/block/zram0 >/dev/null && swapon /dev/block/zram0'";
+/// Sets zram up once a boot, while it holds next to nothing (swap goes off, what is in it comes
+/// back into memory, the device is reset, and swap comes back on at the same size):
+/// - zstd instead of the image's lz4: in Wuthering Waves 2.3 times smaller rather than 1.9, at a
+///   few microseconds more per page read back. A kernel without zstd keeps what it has.
+/// - a backing file on the data disk (`ZRAM_BACKING`, through a loop device), so memory nobody
+///   touched for a long while can leave RAM for the SSD (`zram_writeback`). Pages go there still
+///   compressed (`compressed_writeback`), and the file is compressed by f2fs too: 138 MB of
+///   written-back pages took 75 MB of the host's disk. The file is made again at every boot.
+fn zram_setup() -> String {
+    let dir = ZRAM_BACKING.rsplit_once('/').map_or("", |(dir, _)| dir);
+    format!(
+        "su 0 sh -c 'z=/sys/block/zram0; [ -e $z/disksize ] || exit 0; \
+         zstd=; grep -q zstd $z/comp_algorithm && ! grep -q \"\\[zstd\\]\" $z/comp_algorithm && \
+         zstd=1; back=; [ -e $z/backing_dev ] && grep -q none $z/backing_dev && back=1; \
+         [ -n \"$zstd$back\" ] || exit 0; \
+         size=$(cat $z/disksize); swapoff /dev/block/zram0 || exit 0; echo 1 > $z/reset; \
+         [ -n \"$zstd\" ] && echo zstd > $z/comp_algorithm; \
+         if [ -n \"$back\" ]; then mkdir -p {dir} && chmod 700 {dir} && \
+         chattr +c {dir} 2>/dev/null; rm -f {ZRAM_BACKING}; (umask 077; truncate -s $size \
+         {ZRAM_BACKING}) && \
+         l=$(losetup -fs {ZRAM_BACKING}) && echo $l > $z/backing_dev && \
+         echo 1 > $z/compressed_writeback 2>/dev/null; fi; \
+         echo $size > $z/disksize; mkswap /dev/block/zram0 >/dev/null && swapon /dev/block/zram0'"
+    )
+}
+/// Where zram's backing file lives: in Proteus's own folder, made again at every boot. Never
+/// under `/data/per_boot`: init empties that as the system user at every boot, cannot remove a
+/// file root made there, and restarts into recovery when it fails, which no boot then gets past.
+const ZRAM_BACKING: &str = "/data/proteus/zram/backing";
+/// Moves zram pages nobody touched since the last run to the SSD, then marks every page as
+/// untouched for the next run; the emulator runs it every `ZRAM_WRITEBACK_PERIOD`, so what leaves
+/// RAM was idle for at least that long. A write-back of 128,000 pages took 0.3 s. Nothing happens
+/// without a backing file.
+const ZRAM_WRITEBACK: &str = "su 0 sh -c 'z=/sys/block/zram0; \
+     [ -e $z/backing_dev ] && ! grep -q none $z/backing_dev || exit 0; \
+     echo idle > $z/writeback; echo all > $z/idle'";
 /// The guest kernel's control for reclaiming memory from the coldest pages first.
 const MEMORY_RECLAIM: &str = "/sys/fs/cgroup/memory.reclaim";
 /// Has apps keep their translated GL shader programs in Android's multi-file cache, with room for
@@ -430,7 +456,14 @@ pub fn spawn(
                 // Until this boot is over; `done` is looked at now and then meanwhile.
                 // Booting reads gigabytes the cache keeps; dropped now, not a minute later.
                 let mut trimmed = std::time::Instant::now() - CACHE_TRIM_PERIOD;
+                let mut written_back = std::time::Instant::now();
                 while !done.load(Ordering::SeqCst) && !power.wait_for(boot, SETUP_POLL) {
+                    if written_back.elapsed() >= ZRAM_WRITEBACK_PERIOD {
+                        written_back = std::time::Instant::now();
+                        if let Err(err) = adb::output(port, ZRAM_WRITEBACK) {
+                            log::debug!("{}", copy::setup_failed(&err));
+                        }
+                    }
                     if trimmed.elapsed() >= CACHE_TRIM_PERIOD {
                         trimmed = std::time::Instant::now();
                         for trim in [cache_trim(), cold_memory_trim()] {
@@ -727,6 +760,7 @@ fn set_up(
         return;
     }
     let shader_cache = shader_cache();
+    let zram_setup = zram_setup();
     let vulkan_fence_fix = vulkan_fence_fix();
     let mut steps = vec![
         &vulkan_fence_fix,
@@ -738,7 +772,7 @@ fn set_up(
         GAME_FULL_RATE,
         DISK_QUEUES,
         REPORT_SMALL_FREES,
-        ZRAM_ZSTD,
+        &zram_setup,
         UNREAL_NO_HANG_ABORT,
         UNREAL_FEWER_COLLECTIONS,
         PHONE_MEMORY,
@@ -796,6 +830,16 @@ fn install_bundled(port: u16, apps: &Path, data: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zram_backing_stays_out_of_the_folder_init_empties_at_boot() {
+        // A root-made file there sent Android into recovery at every boot.
+        assert!(!ZRAM_BACKING.starts_with("/data/per_boot/"));
+        assert!(zram_setup().contains(&format!("rm -f {ZRAM_BACKING}")));
+        // It holds every app's swapped memory: root's alone.
+        assert!(zram_setup().contains("chmod 700") && zram_setup().contains("umask 077"));
+        assert!(ZRAM_WRITEBACK.contains("echo idle > $z/writeback; echo all > $z/idle"));
+    }
 
     #[test]
     fn a_shrink_ends_within_the_wanted_size_whatever_part_section_the_filesystem_had() {
