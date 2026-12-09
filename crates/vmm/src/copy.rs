@@ -852,6 +852,12 @@ pub mod gui {
     pub fn data_size_now(gib: u64) -> String {
         format!("This instance's storage is {gib} GB now.")
     }
+    pub fn data_size_room(gib: u64) -> String {
+        format!(
+            "This computer has room for up to {gib} GB here. Only what Android uses takes space \
+             on its disk."
+        )
+    }
     pub const FACTORY_RESET: &str = "Factory reset…";
     pub const RESET_SURE: &str = "Every app and file in this instance will be deleted.";
     pub const RESET_CONFIRM: &str = "Erase everything";

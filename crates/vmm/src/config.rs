@@ -123,11 +123,23 @@ const DECIMAL_GB: u64 = 1_000_000_000;
 /// The storage size, in GB, a data partition of `bytes` was made for (`userdata_bytes` turned
 /// back): the size whose partition is nearest.
 pub fn storage_gb(bytes: u64, writable_system: bool) -> u64 {
-    (1..=*USERDATA_GIB_RANGE.end())
+    // A partition is under its size by at most the allowances, so the answer is no bigger.
+    let most = (bytes + STORAGE_SYSTEM_ALLOWANCE + WRITABLE_SYSTEM_ALLOWANCE) / DECIMAL_GB + 1;
+    (1..=most.min(STORAGE_GB_SEARCH_LIMIT))
         .filter_map(|gb| Some((gb, userdata_bytes(gb, writable_system)?)))
         .min_by_key(|(_, made)| made.abs_diff(bytes))
         .map_or(0, |(gb, _)| gb)
 }
+
+/// The largest storage size, in GB, whose data partition fits in `bytes` of the host's disk;
+/// `None` if not even the smallest does.
+pub fn storage_gb_within(bytes: u64, writable_system: bool) -> Option<u64> {
+    (*USERDATA_GIB_RANGE.start()..=STORAGE_GB_SEARCH_LIMIT)
+        .take_while(|gb| userdata_bytes(*gb, writable_system).is_some_and(|made| made <= bytes))
+        .last()
+}
+/// The largest storage size the conversions above look at, in GB: beyond any host disk.
+const STORAGE_GB_SEARCH_LIMIT: u64 = 1 << 16;
 
 /// The data partition's size, in bytes, for a phone that shows `gb` GB of storage. `None` if too
 /// small to hold the system allowance, or too large to count.
@@ -479,7 +491,9 @@ pub const GPU_OPTION: &str = "--gpu";
 pub const DATA_DIR_OPTION: &str = "--data-dir";
 /// A data folder named only to check options; nothing is made there.
 pub const CHECK_DATA_DIR: &str = "check";
-/// What the settings' storage slider allows, in GiB, and how tall the list fields are.
+/// What the settings' storage slider allows, in GiB, where the host does not say how much room
+/// its disk has (otherwise the top is what the host can hold for the instance), and how tall the
+/// list fields are.
 pub const USERDATA_GIB_RANGE: std::ops::RangeInclusive<u64> = 4..=256;
 pub const LIST_ROWS: usize = 2;
 /// The `--log-level` values the settings form offers, quietest first.
@@ -1311,6 +1325,13 @@ mod tests {
         assert_eq!(storage_gb(data, true), 128);
         // A 64 GiB partition made by an older release is not what "64 GB" makes now.
         assert_ne!(storage_gb(64 << 30, false), 64);
+        // Past the slider's old top: a 1 TB instance reads back as 1 TB.
+        assert_eq!(storage_gb(userdata_bytes(1000, true).unwrap(), true), 1000);
+        // The largest size the host's room holds, and none when even the smallest does not fit.
+        let room = userdata_bytes(300, true).unwrap();
+        assert_eq!(storage_gb_within(room, true), Some(300));
+        assert_eq!(storage_gb_within(room - 1, true), Some(299));
+        assert_eq!(storage_gb_within(0, false), None);
         let custom = run(&[
             "--kernel",
             "k",
