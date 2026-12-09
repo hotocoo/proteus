@@ -411,7 +411,7 @@ impl Form {
                             self.confirm_reset = false;
                         }
                     });
-                } else if style::danger(ui, text::FACTORY_RESET) {
+                } else if style::danger_quiet(ui, text::FACTORY_RESET) {
                     self.confirm_reset = true;
                 }
             });
@@ -650,6 +650,26 @@ mod tests {
             storage_range(None, None, 64, true),
             config::USERDATA_GIB_RANGE
         );
+    }
+
+    #[test]
+    #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
+    fn review_settings() {
+        let root = std::env::temp_dir().join(format!("proteus-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let args = ["--android", "/images", "--kernel", "/k"].map(str::to_owned);
+        instance::create(&root, "phone", &args, std::path::Path::new("/")).unwrap();
+        let form = Form::open_in(root.clone(), "phone").unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(config::PANEL_WIDTH, 1600.0))
+            .build_ui_state(
+                |ui, form: &mut Form| {
+                    form.show(ui, false);
+                },
+                form,
+            );
+        crate::style::review(&mut harness, "settings");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

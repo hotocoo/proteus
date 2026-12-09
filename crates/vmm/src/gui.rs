@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use egui::{RichText, Ui};
+use egui::{RichText, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, ROUTE_DEFAULT_KMH};
@@ -19,6 +19,7 @@ use crate::input::{
     KEY_APPSELECT, KEY_BACK, KEY_HOMEPAGE, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
 };
 use crate::settings_ui::{Action, Form};
+use crate::style::{self, icons, icons::Icon};
 use crate::window::Notice;
 use crate::{adb, instance};
 
@@ -54,14 +55,97 @@ pub enum Panel {
     Settings,
 }
 
-const PANELS: [(Panel, &str); 7] = [
-    (Panel::Apps, text::APPS),
-    (Panel::Location, text::LOCATION),
-    (Panel::Sensors, text::SENSORS),
-    (Panel::Macros, text::MACROS),
-    (Panel::Keys, text::KEYS),
-    (Panel::Capture, text::CAPTURE),
-    (Panel::Settings, text::SETTINGS),
+const PANELS: [(Panel, &str, Icon); 7] = [
+    (Panel::Apps, text::APPS, icons::GRID),
+    (Panel::Location, text::LOCATION, icons::PIN),
+    (Panel::Sensors, text::SENSORS, icons::GYROSCOPE),
+    (Panel::Macros, text::MACROS, icons::PLAY),
+    (Panel::Keys, text::KEYS, icons::KEY),
+    (Panel::Capture, text::CAPTURE, icons::IMAGE),
+    (Panel::Settings, text::SETTINGS, icons::SLIDERS),
+];
+
+/// What a key on the toolbar does.
+#[derive(Clone, Copy)]
+enum Tool {
+    Key(u16),
+    Turn(bool),
+    Screenshot,
+    Paste,
+    Keyboard,
+}
+
+/// The toolbar's device keys, in their groups: icon, name, hint and what each does.
+const TOOLS: [&[(Icon, &str, &str, Tool)]; 4] = [
+    &[
+        (
+            icons::ARROW_LEFT,
+            text::BACK,
+            text::BACK_HINT,
+            Tool::Key(KEY_BACK),
+        ),
+        (
+            icons::HOME,
+            text::HOME,
+            text::HOME_HINT,
+            Tool::Key(KEY_HOMEPAGE),
+        ),
+        (
+            icons::RECENTS,
+            text::RECENTS,
+            text::RECENTS_HINT,
+            Tool::Key(KEY_APPSELECT),
+        ),
+    ],
+    &[
+        (
+            icons::POWER,
+            text::POWER,
+            text::POWER_HINT,
+            Tool::Key(KEY_POWER),
+        ),
+        (
+            icons::VOLUME_UP,
+            text::VOLUME_UP,
+            text::VOLUME_UP_HINT,
+            Tool::Key(KEY_VOLUMEUP),
+        ),
+        (
+            icons::VOLUME_DOWN,
+            text::VOLUME_DOWN,
+            text::VOLUME_DOWN_HINT,
+            Tool::Key(KEY_VOLUMEDOWN),
+        ),
+    ],
+    &[
+        (
+            icons::ROTATE_LEFT,
+            text::TURN_LEFT,
+            text::TURN_HINT,
+            Tool::Turn(false),
+        ),
+        (
+            icons::ROTATE_RIGHT,
+            text::TURN_RIGHT,
+            text::TURN_HINT,
+            Tool::Turn(true),
+        ),
+    ],
+    &[
+        (
+            icons::CAMERA,
+            text::SCREENSHOT,
+            text::SCREENSHOT_HINT,
+            Tool::Screenshot,
+        ),
+        (icons::CLIPBOARD, text::PASTE, text::PASTE_HINT, Tool::Paste),
+        (
+            icons::KEYBOARD,
+            text::ON_SCREEN_KEYBOARD,
+            text::ON_SCREEN_KEYBOARD_HINT,
+            Tool::Keyboard,
+        ),
+    ],
 ];
 
 /// Guest shell commands the apps panel runs.
@@ -409,101 +493,81 @@ impl Gui {
         self.run(Command::Key { code, down: None });
     }
 
-    /// The toolbar down the window's right edge.
+    /// The toolbar down the window's right edge: the figures in a well, Android's keys three to a
+    /// row, then a row for each panel.
     pub fn toolbar(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
-        let width = config::TOOLBAR_WIDTH;
-        let size = [
-            width - 2.0 * config::TOOLBAR_MARGIN,
-            config::TOOLBAR_BUTTON_HEIGHT,
-        ];
-        ui.vertical_centered_justified(|ui| {
-            if let Some(fps) = self.fps {
-                ui.label(text::fps(fps)).on_hover_text(text::FPS_HINT);
-            }
-            if let Some(low) = self.low_fps {
-                ui.label(text::low_fps(low))
-                    .on_hover_text(text::LOW_FPS_HINT);
-            }
-            if let Some(low) = self.arrived_low_fps {
-                ui.label(text::arrived_low_fps(low))
-                    .on_hover_text(text::ARRIVED_LOW_FPS_HINT);
-            }
-            if let Some(cpu) = self.cpu {
-                ui.label(text::cpu(cpu)).on_hover_text(text::CPU_HINT);
-            }
-            if let Some(gpu) = self.gpu {
-                ui.label(text::gpu(gpu)).on_hover_text(text::GPU_BUSY_HINT);
-            }
-            if let Some(bytes) = self.memory_bytes {
-                ui.label(text::memory(bytes))
-                    .on_hover_text(text::MEMORY_HINT);
-            }
-            let button = |ui: &mut Ui, label: &str, hint: &str| {
-                ui.add_sized(size, egui::Button::new(label))
-                    .on_hover_text(hint)
-                    .clicked()
-            };
-            if button(ui, text::BACK, text::BACK_HINT) {
-                self.key(KEY_BACK);
-            }
-            if button(ui, text::HOME, text::HOME_HINT) {
-                self.key(KEY_HOMEPAGE);
-            }
-            if button(ui, text::RECENTS, text::RECENTS_HINT) {
-                self.key(KEY_APPSELECT);
-            }
-            ui.separator();
-            if button(ui, text::POWER, text::POWER_HINT) {
-                self.key(KEY_POWER);
-            }
-            if button(ui, text::VOLUME_UP, text::VOLUME_UP_HINT) {
-                self.key(KEY_VOLUMEUP);
-            }
-            if button(ui, text::VOLUME_DOWN, text::VOLUME_DOWN_HINT) {
-                self.key(KEY_VOLUMEDOWN);
-            }
-            if button(ui, text::TURN_LEFT, text::TURN_HINT) {
-                effects.push(Effect::Turn(false));
-            }
-            if button(ui, text::TURN_RIGHT, text::TURN_HINT) {
-                effects.push(Effect::Turn(true));
-            }
-            if button(ui, text::SCREENSHOT, text::SCREENSHOT_HINT) {
-                self.screenshot();
-            }
-            if button(ui, text::PASTE, text::PASTE_HINT) {
-                effects.push(Effect::Paste);
-            }
-            if button(ui, text::ON_SCREEN_KEYBOARD, text::ON_SCREEN_KEYBOARD_HINT) {
-                self.shell(ON_SCREEN_KEYBOARD_TOGGLE.to_owned(), |printed| {
-                    Notice::Status(
-                        if printed.trim() == ON_SCREEN_KEYBOARD_SHOWN {
-                            text::ON_SCREEN_KEYBOARD_ON
-                        } else {
-                            text::ON_SCREEN_KEYBOARD_OFF
+        let figures: Vec<(String, &str)> = [
+            self.fps.map(|fps| (text::fps(fps), text::FPS_HINT)),
+            self.low_fps
+                .map(|low| (text::low_fps(low), text::LOW_FPS_HINT)),
+            self.arrived_low_fps
+                .map(|low| (text::arrived_low_fps(low), text::ARRIVED_LOW_FPS_HINT)),
+            self.cpu.map(|cpu| (text::cpu(cpu), text::CPU_HINT)),
+            self.gpu.map(|gpu| (text::gpu(gpu), text::GPU_BUSY_HINT)),
+            self.memory_bytes
+                .map(|bytes| (text::memory(bytes), text::MEMORY_HINT)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut pressed = None;
+        let mut chosen = None;
+        ui.vertical(|ui| {
+            let width = ui.available_width();
+            style::figures(ui, &figures);
+            let per_row = config::style::TOOLS_PER_ROW;
+            let gap = config::style::TOOL_GAP;
+            let size = Vec2::new(
+                (width - gap * (per_row - 1) as f32) / per_row as f32,
+                config::style::TOOL_HEIGHT,
+            );
+            for group in TOOLS {
+                for row in group.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &(icon, label, hint, tool) in row {
+                            if style::tool(ui, size, icon, label, hint).clicked() {
+                                pressed = Some(tool);
+                            }
                         }
-                        .to_owned(),
-                    )
-                });
+                    });
+                }
+                ui.separator();
             }
-            ui.separator();
-            for (panel, label) in PANELS {
-                let open = self.open == Some(panel);
-                let clicked = ui
-                    .add_sized(size, egui::Button::new(label).selected(open))
-                    .clicked();
-                if clicked {
-                    self.open = (!open).then_some(panel);
-                    // What a panel offers to pick from is looked up as it opens.
-                    match self.open {
-                        Some(Panel::Settings) => self.load_settings(),
-                        Some(Panel::Apps) => self.list_apps(),
-                        Some(Panel::Keys) => self.list_keymaps(),
-                        _ => {}
-                    }
+            for (panel, label, icon) in PANELS {
+                if style::nav(ui, width, icon, label, self.open == Some(panel)).clicked() {
+                    chosen = Some(panel);
                 }
             }
         });
+        match pressed {
+            Some(Tool::Key(code)) => self.key(code),
+            Some(Tool::Turn(clockwise)) => effects.push(Effect::Turn(clockwise)),
+            Some(Tool::Screenshot) => self.screenshot(),
+            Some(Tool::Paste) => effects.push(Effect::Paste),
+            Some(Tool::Keyboard) => self.shell(ON_SCREEN_KEYBOARD_TOGGLE.to_owned(), |printed| {
+                Notice::Status(
+                    if printed.trim() == ON_SCREEN_KEYBOARD_SHOWN {
+                        text::ON_SCREEN_KEYBOARD_ON
+                    } else {
+                        text::ON_SCREEN_KEYBOARD_OFF
+                    }
+                    .to_owned(),
+                )
+            }),
+            None => {}
+        }
+        if let Some(panel) = chosen {
+            let open = self.open == Some(panel);
+            self.open = (!open).then_some(panel);
+            // What a panel offers to pick from is looked up as it opens.
+            match self.open {
+                Some(Panel::Settings) => self.load_settings(),
+                Some(Panel::Apps) => self.list_apps(),
+                Some(Panel::Keys) => self.list_keymaps(),
+                _ => {}
+            }
+        }
     }
 
     /// The status message and how much longer to show it; nothing once it has been up for
@@ -1287,7 +1351,7 @@ mod tests {
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
         let gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
         let mut harness = harness(gui);
-        for (panel, label) in PANELS {
+        for (panel, label, _) in PANELS {
             harness.get_by_label(label).click();
             harness.run();
             assert_eq!(harness.state().open, Some(panel), "{label}");
@@ -1352,7 +1416,7 @@ mod tests {
             longitude: 2.0,
         });
         gui.macros.selected = Some("m.txt".into());
-        for (panel, label) in PANELS {
+        for (panel, label, _) in PANELS {
             gui.open = Some(panel);
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1200.0, 1200.0))
@@ -1373,6 +1437,40 @@ mod tests {
             let (_, inner, content) = harness.state();
             assert!(content <= inner, "{label}: {content} wider than {inner}");
             gui = harness.into_state().0;
+        }
+    }
+
+    #[test]
+    #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
+    fn review_toolbar_and_panels() {
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
+        let mut gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
+        gui.fps = Some(60.0);
+        for (panel, label, _) in PANELS {
+            gui.open = Some(panel);
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(
+                    config::PANEL_WIDTH + config::TOOLBAR_WIDTH + 360.0,
+                    900.0,
+                ))
+                .build_ui_state(
+                    |ui, gui: &mut Gui| {
+                        let mut effects = Vec::new();
+                        egui::Panel::right("toolbar")
+                            .resizable(false)
+                            .exact_size(config::TOOLBAR_WIDTH)
+                            .show(ui, |ui| gui.toolbar(ui, &mut effects));
+                        egui::Panel::right("panel")
+                            .resizable(false)
+                            .exact_size(config::PANEL_WIDTH)
+                            .show(ui, |ui| {
+                                gui.panel(ui, &mut effects);
+                            });
+                    },
+                    gui,
+                );
+            crate::style::review(&mut harness, &format!("window-{label}"));
+            gui = harness.into_state();
         }
     }
 

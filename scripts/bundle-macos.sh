@@ -23,6 +23,10 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out/lib64/vulkan" "$out/licenses"
 cp "$proteus" "$gfx/libgfxstream_backend.dylib" "$out/"
 cp -R "$gfx/licenses/." "$out/licenses/"
+# The interface's typefaces (embedded in proteus) are under the SIL Open Font License.
+for licence in "$repo"/assets/fonts/OFL-*.txt; do
+    cp "$licence" "$out/licenses/font-$(basename "$licence")"
+done
 # The loader: one built for older Macs when VULKAN_LOADER names it, else Homebrew's.
 loader=${VULKAN_LOADER:-$brew/opt/vulkan-loader/lib/libvulkan.dylib}
 cp -L "$loader" "$out/lib64/vulkan/libvulkan.dylib"
