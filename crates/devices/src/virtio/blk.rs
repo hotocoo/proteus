@@ -14,11 +14,11 @@ use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_INDIRECT_DESC;
 use virtio_queue::desc::split::Descriptor;
 use virtio_queue::{DescriptorChain, Queue, QueueT};
-use vm_memory::{Bytes, GuestMemoryMmap};
+use vm_memory::{Address, Bytes, GuestMemoryMmap};
 
 use super::{Activate, DeviceError, VirtioDevice, VirtioInterrupt};
 use crate::copy;
-use crate::disk::{Disk, open_image};
+use crate::disk::{Disk, PUNCH_BLOCK, open_image};
 
 /// virtio-blk addresses the disk in 512-byte sectors whatever the image's block size.
 const SECTOR_SHIFT: u32 = 9;
@@ -28,9 +28,26 @@ const QUEUE_SIZES: [u16; 1] = [256];
 /// Data buffers one request may carry. Without this the guest sends one buffer (often one 4 KiB
 /// page) per request; the header and status take the other two descriptors of a full ring.
 const SEG_MAX: u32 = QUEUE_SIZES[0] as u32 - 2;
-/// `struct virtio_blk_config`: capacity (u64), size_max (u32), seg_max (u32), little-endian.
-const CONFIG_SEG_MAX_AT: usize = 12;
-const CONFIG_LEN: usize = CONFIG_SEG_MAX_AT + size_of::<u32>();
+/// `struct virtio_blk_config`: capacity (u64), size_max (u32), seg_max (u32), little-endian;
+/// the discard limits further on.
+const CONFIG_SEG_MAX_AT: usize = std::mem::offset_of!(virtio_blk_config, seg_max);
+const CONFIG_DISCARD_SECTORS_AT: usize =
+    std::mem::offset_of!(virtio_blk_config, max_discard_sectors);
+const CONFIG_DISCARD_SEG_AT: usize = std::mem::offset_of!(virtio_blk_config, max_discard_seg);
+const CONFIG_DISCARD_ALIGN_AT: usize =
+    std::mem::offset_of!(virtio_blk_config, discard_sector_alignment);
+const CONFIG_LEN: usize = CONFIG_DISCARD_ALIGN_AT + size_of::<u32>();
+/// Most sectors one discard range may cover: 1 GiB, so freeing it never stalls the disk worker
+/// (which serves every other request too) for long.
+const MAX_DISCARD_SECTORS: u32 = (1 << 30) >> SECTOR_SHIFT;
+/// Ranges one discard request may carry.
+const MAX_DISCARD_SEG: u32 = SEG_MAX;
+/// Discards line up with the host's punch block, so each one frees whole blocks.
+const DISCARD_ALIGN_SECTORS: u32 = (PUNCH_BLOCK >> SECTOR_SHIFT) as u32;
+/// `struct virtio_blk_discard_write_zeroes`: sector (u64), num_sectors (u32), flags (u32).
+const RANGE_LEN: usize = size_of::<virtio_blk_discard_write_zeroes>();
+const RANGE_SECTORS_AT: usize = std::mem::offset_of!(virtio_blk_discard_write_zeroes, num_sectors);
+const RANGE_FLAGS_AT: usize = std::mem::offset_of!(virtio_blk_discard_write_zeroes, flags);
 /// `struct virtio_blk_outhdr`: type (u32), priority (u32), sector (u64), little-endian.
 const HEADER_LEN: usize = 16;
 const HEADER_SECTOR_AT: usize = 8;
@@ -45,10 +62,18 @@ const UNSUPPORTED: Status = VIRTIO_BLK_S_UNSUPP as Status;
 
 /// A request in progress: what it does and where the next data buffer goes.
 enum Op {
-    Read { offset: u64 },
-    Write { offset: u64 },
+    Read {
+        offset: u64,
+    },
+    Write {
+        offset: u64,
+    },
     Flush,
-    GetId { answered: bool },
+    GetId {
+        answered: bool,
+    },
+    /// Data buffers hold the ranges to free, not disk bytes.
+    Discard,
 }
 
 pub struct DiskImage {
@@ -106,6 +131,8 @@ impl DiskImage {
             VIRTIO_BLK_T_IN => Ok(Op::Read { offset: offset()? }),
             VIRTIO_BLK_T_OUT if self.read_only => Err(IO_ERROR),
             VIRTIO_BLK_T_OUT => Ok(Op::Write { offset: offset()? }),
+            VIRTIO_BLK_T_DISCARD if self.read_only => Err(IO_ERROR),
+            VIRTIO_BLK_T_DISCARD => Ok(Op::Discard),
             VIRTIO_BLK_T_FLUSH => Ok(Op::Flush),
             VIRTIO_BLK_T_GET_ID => Ok(Op::GetId { answered: false }),
             _ => Err(UNSUPPORTED),
@@ -144,15 +171,48 @@ impl DiskImage {
                 *answered = true;
                 Ok(take as u32)
             }
+            Op::Discard if !buffer.is_write_only() => {
+                self.discard(mem, buffer)?;
+                Ok(0)
+            }
             // A buffer facing the wrong way, a second ID buffer, or data on a flush.
-            Op::Read { .. } | Op::Write { .. } | Op::GetId { .. } | Op::Flush => Err(IO_ERROR),
+            Op::Read { .. } | Op::Write { .. } | Op::GetId { .. } | Op::Flush | Op::Discard => {
+                Err(IO_ERROR)
+            }
         }
+    }
+
+    /// Frees every range listed in one buffer. Ranges are never split across buffers (Linux
+    /// sends them all in one), so a buffer that is not whole ranges is refused.
+    fn discard(&mut self, mem: &GuestMemoryMmap, buffer: &Descriptor) -> Result<(), Status> {
+        let len = buffer.len() as usize;
+        if !len.is_multiple_of(RANGE_LEN) {
+            return Err(IO_ERROR);
+        }
+        for at in (0..len).step_by(RANGE_LEN) {
+            let mut raw = [0u8; RANGE_LEN];
+            let addr = buffer.addr().checked_add(at as u64).ok_or(IO_ERROR)?;
+            mem.read_slice(&mut raw, addr).map_err(|_| IO_ERROR)?;
+            let word =
+                |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().expect("four bytes"));
+            let sector =
+                u64::from_le_bytes(raw[..RANGE_SECTORS_AT].try_into().expect("eight bytes"));
+            // The only flag, unmap, belongs to write-zeroes; on a discard the spec says refuse.
+            if word(RANGE_FLAGS_AT) != 0 {
+                return Err(UNSUPPORTED);
+            }
+            let offset = sector.checked_mul(SECTOR_SIZE).ok_or(IO_ERROR)?;
+            let bytes = u64::from(word(RANGE_SECTORS_AT)) << SECTOR_SHIFT;
+            self.span(offset, bytes)?;
+            self.disk.discard(offset, bytes).map_err(|_| IO_ERROR)?;
+        }
+        Ok(())
     }
 
     fn finish(&mut self, op: Op) -> Status {
         match op {
             Op::Flush if self.disk.flush().is_err() => IO_ERROR,
-            Op::Flush | Op::Read { .. } | Op::Write { .. } | Op::GetId { .. } => OK,
+            Op::Flush | Op::Read { .. } | Op::Write { .. } | Op::GetId { .. } | Op::Discard => OK,
         }
     }
 
@@ -274,23 +334,31 @@ impl VirtioDevice for Block {
     }
 
     fn features(&self) -> u64 {
-        let read_only = if self.read_only {
+        // A writable disk takes discards, so space the guest frees goes back to the host.
+        let mode = if self.read_only {
             1 << VIRTIO_BLK_F_RO
         } else {
-            0
+            1 << VIRTIO_BLK_F_DISCARD
         };
         // Indirect tables let one request of many buffers take a single ring slot.
         1 << VIRTIO_BLK_F_FLUSH
             | 1 << VIRTIO_BLK_F_SEG_MAX
             | 1 << VIRTIO_RING_F_INDIRECT_DESC
-            | read_only
+            | mode
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        // Capacity in sectors, no size_max (zero), then seg_max; the fields after it are unused.
+        // Capacity in sectors, no size_max (zero), seg_max, the discard limits; the rest unused.
         let mut config = [0u8; CONFIG_LEN];
         config[..size_of::<u64>()].copy_from_slice(&self.capacity_sectors.to_le_bytes());
-        config[CONFIG_SEG_MAX_AT..].copy_from_slice(&SEG_MAX.to_le_bytes());
+        for (at, value) in [
+            (CONFIG_SEG_MAX_AT, SEG_MAX),
+            (CONFIG_DISCARD_SECTORS_AT, MAX_DISCARD_SECTORS),
+            (CONFIG_DISCARD_SEG_AT, MAX_DISCARD_SEG),
+            (CONFIG_DISCARD_ALIGN_AT, DISCARD_ALIGN_SECTORS),
+        ] {
+            config[at..at + size_of::<u32>()].copy_from_slice(&value.to_le_bytes());
+        }
         super::copy_config(&config, offset, data);
     }
 
@@ -666,7 +734,7 @@ mod tests {
             run(
                 &mut disk,
                 &mem,
-                VIRTIO_BLK_T_DISCARD,
+                VIRTIO_BLK_T_WRITE_ZEROES,
                 0,
                 &[readable(DATA_AT, 16)]
             ),
@@ -740,10 +808,72 @@ mod tests {
         assert_eq!(u32::from_le_bytes(seg_max), SEG_MAX);
         assert_ne!(block.features() & 1 << VIRTIO_BLK_F_SEG_MAX, 0);
         assert_ne!(block.features() & 1 << VIRTIO_BLK_F_RO, 0);
+        assert_eq!(block.features() & 1 << VIRTIO_BLK_F_DISCARD, 0);
+        let mut discard = [0u8; CONFIG_LEN - CONFIG_DISCARD_SECTORS_AT];
+        block.read_config(CONFIG_DISCARD_SECTORS_AT as u64, &mut discard);
+        let discard: Vec<u32> = discard
+            .chunks(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .collect();
+        assert_eq!(discard, [MAX_DISCARD_SECTORS, MAX_DISCARD_SEG, 8]);
 
         let writable_disk = Block::new(DiskImage::open(&image.0, false, "").unwrap());
         assert_eq!(writable_disk.features() & 1 << VIRTIO_BLK_F_RO, 0);
         assert_ne!(writable_disk.features() & 1 << VIRTIO_BLK_F_FLUSH, 0);
+        assert_ne!(writable_disk.features() & 1 << VIRTIO_BLK_F_DISCARD, 0);
+    }
+
+    fn put_ranges(mem: &GuestMemoryMmap, ranges: &[(u64, u32, u32)]) -> RawDescriptor {
+        let bytes: Vec<u8> = ranges
+            .iter()
+            .flat_map(|(sector, count, flags)| {
+                [
+                    &sector.to_le_bytes()[..],
+                    &count.to_le_bytes(),
+                    &flags.to_le_bytes(),
+                ]
+                .concat()
+            })
+            .collect();
+        mem.write_slice(&bytes, GuestAddress(DATA_AT)).unwrap();
+        readable(DATA_AT, bytes.len() as u32)
+    }
+
+    #[test]
+    fn discard_requests_are_checked_and_refused_on_a_read_only_disk() {
+        let image = TempImage::new();
+        let mut disk = DiskImage::open(&image.0, false, "").unwrap();
+        let mem = memory();
+        for (ranges, expected) in [
+            (vec![(DISK_SECTORS - 1, 2, 0)], IO_ERROR),
+            (vec![(u64::MAX, 1, 0)], IO_ERROR),
+            (
+                vec![(0, 1, VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP)],
+                UNSUPPORTED,
+            ),
+            (vec![(0, 1, 0), (2, 3, 0)], OK),
+        ] {
+            let range = put_ranges(&mem, &ranges);
+            assert_eq!(
+                run(&mut disk, &mem, VIRTIO_BLK_T_DISCARD, 0, &[range]),
+                (1, expected)
+            );
+        }
+        let short = readable(DATA_AT, RANGE_LEN as u32 - 1);
+        assert_eq!(
+            run(&mut disk, &mem, VIRTIO_BLK_T_DISCARD, 0, &[short]),
+            (1, IO_ERROR)
+        );
+        // Ranges smaller than a host block free nothing.
+        assert_eq!(image.contents(), pattern());
+
+        let mut read_only = DiskImage::open(&image.0, true, "").unwrap();
+        let range = put_ranges(&mem, &[(0, DISK_SECTORS as u32, 0)]);
+        assert_eq!(
+            run(&mut read_only, &mem, VIRTIO_BLK_T_DISCARD, 0, &[range]),
+            (1, IO_ERROR)
+        );
+        assert_eq!(image.contents(), pattern());
     }
 
     #[test]

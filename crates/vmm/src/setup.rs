@@ -72,6 +72,13 @@ const RADIOS_OFF: &str = "su 0 cmd thread_network disable; \
 const DIRTY_LIMITS: &str = "su 0 sh -c 'echo 33554432 > /proc/sys/vm/dirty_background_bytes; \
      echo 268435456 > /proc/sys/vm/dirty_bytes; echo 500 > /proc/sys/vm/dirty_expire_centisecs; \
      echo 100 > /proc/sys/vm/dirty_writeback_centisecs'";
+/// Gives the Mac back disk space Android freed before the disk took discards (or while a run
+/// stopped before its discards went out). Deletes after this are discarded as they happen;
+/// space freed earlier stays in the image file until something tells the disk. `fstrim` alone
+/// frees nothing then: f2fs's checkpoint says the free space is already trimmed. Android's idle
+/// maintenance first collects half-used segments and so discards them; Android runs it only on
+/// an idle phone, which an emulator never is. vold runs it in the background, so boot goes on.
+const RECLAIM_FREED_SPACE: &str = "sm idle-maint run";
 /// Lets go of Android's clean file cache once it holds more than `CACHE_TRIM_SHARE` of the
 /// guest's RAM; the emulator runs it every `CACHE_TRIM_PERIOD`. Each byte of guest RAM is host
 /// memory, and a game download fills the cache with files nobody reads again (6.4 of 8 GB in one
@@ -619,6 +626,7 @@ fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Pat
     let mut steps = vec![
         &vulkan_fence_fix,
         DIRTY_LIMITS,
+        RECLAIM_FREED_SPACE,
         SHARED_MEMORY,
         &shader_cache,
         ANGLE_NO_EVENTS,
