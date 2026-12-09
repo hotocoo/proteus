@@ -50,7 +50,8 @@ objc2-metal = "0.3"
 [dev-dependencies]
 net.workspace = true
 # Clicks the window's controls by their labels in tests, without a screen.
-egui_kittest = { version = "0.37", default-features = false }
+# wgpu and snapshot render the review images (`style::review`); the other tests need neither.
+egui_kittest = { version = "0.37", default-features = false, features = ["wgpu", "snapshot"] }
 
 # A native folder and file picker for the launcher and settings. Linux uses typed paths instead,
 # so it needs neither GTK nor a portal.

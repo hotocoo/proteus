@@ -379,7 +379,7 @@ pub fn recording_path() -> PathBuf {
     screenshot_path().with_extension(RECORDING_EXTENSION)
 }
 const RECORDING_EXTENSION: &str = "mp4";
-/// The window's controls: the toolbar's width and button height, the space around buttons, the
+/// The window's controls: the toolbar's width, the space around its buttons, the
 /// open panel's width and its text fields' width, in points.
 pub const TOOLBAR_WIDTH: f32 = 112.0;
 /// How long a status message stays up, and how far above the window's bottom edge it sits.
@@ -397,7 +397,6 @@ pub const TOOLBAR_HANDLE_SIZE: [f32; 2] = [18.0, 56.0];
 /// to 120 Hz), for even motion; the user's rate comes back on leaving fullscreen.
 pub const MATCH_REFRESH_IN_FULLSCREEN: bool = true;
 pub const TOOLBAR_MARGIN: f32 = 6.0;
-pub const TOOLBAR_BUTTON_HEIGHT: f32 = 28.0;
 pub const PANEL_WIDTH: f32 = 340.0;
 /// Room a panel row keeps beside a text field for its label or button, and the narrowest field.
 pub const PANEL_LABEL_ROOM: f32 = 110.0;
@@ -1479,32 +1478,101 @@ mod tests {
 }
 
 /// The look of the emulator's windows: colours (RGB), corner radii, gaps and sizes, in points.
+/// They follow the Hesperides design system (1.2), its Obsidian theme: colours are its tokens
+/// (tokens.json), and the mixes it writes as `color-mix(in oklab, …)` computed to sRGB.
 pub mod style {
-    pub const ACCENT: [u8; 3] = [0x3d, 0x8b, 0xfd];
-    pub const DANGER: [u8; 3] = [0xc9, 0x3c, 0x3c];
-    pub const GOOD: [u8; 3] = [0x4c, 0xc3, 0x6b];
-    pub const PANEL: [u8; 3] = [0x16, 0x18, 0x1d];
-    pub const CARD: [u8; 3] = [0x1f, 0x23, 0x2a];
-    pub const FIELD: [u8; 3] = [0x11, 0x13, 0x17];
-    pub const BUTTON: [u8; 3] = [0x2a, 0x2f, 0x38];
-    pub const BUTTON_HOVER: [u8; 3] = [0x34, 0x3a, 0x45];
-    pub const TITLE: [u8; 3] = [0xe8, 0xea, 0xee];
-    pub const MUTED: [u8; 3] = [0x9a, 0xa1, 0xad];
+    // Grounds, deepest to highest.
+    pub const BG: [u8; 3] = [0x0b, 0x0a, 0x09];
+    pub const BG_SUNKEN: [u8; 3] = [0x06, 0x06, 0x05];
+    pub const SURFACE: [u8; 3] = [0x11, 0x10, 0x0e];
+    pub const SURFACE_RAISED: [u8; 3] = [0x18, 0x16, 0x13];
+    pub const SURFACE_OVERLAY: [u8; 3] = [0x21, 0x1e, 0x1a];
+    // Hairlines: decorative, structural, and the 3:1 edge of a control; gold for ornament only.
+    pub const LINE_FAINT: [u8; 3] = [0x22, 0x1f, 0x1b];
+    pub const LINE: [u8; 3] = [0x34, 0x30, 0x2a];
+    pub const LINE_STRONG: [u8; 3] = [0x7a, 0x72, 0x66];
+    pub const LINE_GILT: [u8; 3] = [0x6a, 0x51, 0x29];
+    /// The lit upper edge and the shaded lower edge of raised things (white and black, RGBA).
+    pub const LINE_HIGHLIGHT: [u8; 4] = [0xff, 0xff, 0xff, 0x14];
+    pub const LINE_SHADE: [u8; 4] = [0x00, 0x00, 0x00, 0x99];
+    // Text.
+    pub const INK: [u8; 3] = [0xf2, 0xec, 0xdf];
+    pub const INK_MUTED: [u8; 3] = [0xb5, 0xac, 0x9c];
+    pub const INK_SUBTLE: [u8; 3] = [0x8f, 0x87, 0x78];
+    // Champagne gold: text and rules, its hover, and the tinted ground of a selection.
+    pub const ACCENT: [u8; 3] = [0xdc, 0xc0, 0x86];
+    pub const ACCENT_STRONG: [u8; 3] = [0xea, 0xd6, 0xa8];
+    pub const ACCENT_SOFT: [u8; 3] = [0x2a, 0x21, 0x15];
+    // The primary action's fill, its hover and the label on it.
+    pub const ACTION: [u8; 3] = [0xd8, 0xbc, 0x85];
+    pub const ACTION_HOVER: [u8; 3] = [0xe7, 0xd1, 0xa3];
+    pub const ON_ACTION: [u8; 3] = [0x15, 0x11, 0x0b];
+    // Status: patina for good, cinnabar for removal.
+    pub const SUCCESS: [u8; 3] = [0x8f, 0xc7, 0xb3];
+    pub const DANGER: [u8; 3] = [0xeb, 0x9a, 0x84];
+    pub const DANGER_SOFT: [u8; 3] = [0x2b, 0x13, 0x0d];
+    pub const ON_DANGER: [u8; 3] = [0x1a, 0x0a, 0x06];
+    /// A quiet removal's edge: 55% cinnabar into the control edge.
+    pub const DANGER_EDGE: [u8; 3] = [0xb8, 0x88, 0x77];
+    /// A button under the pointer: 12% gold into the raised surface.
+    pub const BUTTON_HOVER: [u8; 3] = [0x2c, 0x27, 0x1f];
+    /// The ink veil over a quiet control under the pointer: 7% ink into the surface.
+    pub const VEIL: [u8; 3] = [0x1d, 0x1c, 0x19];
+    // Depth: the top and foot of each material's gradient (gradient-plinth, -chrome, -well,
+    // -action), and where the plinth's middle stop sits.
+    pub const PLINTH_TOP: [u8; 3] = [0x21, 0x1f, 0x1b];
+    pub const PLINTH_FOOT: [u8; 3] = [0x12, 0x11, 0x0e];
+    pub const PLINTH_MIDDLE: f32 = 0.48;
+    pub const CHROME_TOP: [u8; 3] = [0x16, 0x15, 0x13];
+    pub const CHROME_FOOT: [u8; 3] = [0x0c, 0x0b, 0x09];
+    pub const WELL_TOP: [u8; 3] = [0x0d, 0x0c, 0x0a];
+    pub const ACTION_TOP: [u8; 3] = [0xde, 0xc5, 0x96];
+    pub const ACTION_FOOT: [u8; 3] = [0xbc, 0xa3, 0x73];
+    /// Shadows as egui draws them (offset, blur, spread, black at this alpha): a resting raised
+    /// card (shadow-1), a floating menu or tooltip (shadow-2), a window or dialog (shadow-3).
+    pub const SHADOW_REST: ([i8; 2], u8, u8, u8) = ([0, 2], 6, 0, 0x99);
+    pub const SHADOW_FLOAT: ([i8; 2], u8, u8, u8) = ([0, 8], 22, 0, 0xb3);
+    pub const SHADOW_WINDOW: ([i8; 2], u8, u8, u8) = ([0, 18], 44, 0, 0xcc);
     pub const STROKE: f32 = 1.0;
-    pub const RADIUS: u8 = 6;
-    pub const CARD_RADIUS: u8 = 10;
+    /// The keyboard focus ring and the text cursor (border-focus).
+    pub const FOCUS_STROKE: f32 = 2.0;
+    /// Corners: controls (radius-xs), cards and menus (radius-sm), windows (radius-md).
+    pub const RADIUS: u8 = 2;
+    pub const CARD_RADIUS: u8 = 3;
+    pub const WINDOW_RADIUS: u8 = 6;
     pub const CARD_PAD: i8 = 12;
     pub const GAP: f32 = 8.0;
-    pub const SECTION_GAP: f32 = 6.0;
-    pub const BUTTON_PAD_X: f32 = 10.0;
-    pub const BUTTON_PAD_Y: f32 = 5.0;
-    pub const ROW_HEIGHT: f32 = 26.0;
+    pub const SECTION_GAP: f32 = 10.0;
+    pub const BUTTON_PAD_X: f32 = 12.0;
+    pub const BUTTON_PAD_Y: f32 = 6.0;
+    pub const ROW_HEIGHT: f32 = 30.0;
     pub const SLIDER_WIDTH: f32 = 140.0;
     pub const LABEL_WIDTH: f32 = 96.0;
     pub const CHOOSE_WIDTH: f32 = 100.0;
-    pub const HEADING_SIZE: f32 = 19.0;
-    pub const BODY_SIZE: f32 = 13.5;
-    pub const SMALL_SIZE: f32 = 11.5;
+    /// Type: Cormorant Garamond for headings (never below 20), Jost for the interface, Jost
+    /// Medium for buttons, DM Mono for figures, Cinzel for inscriptions.
+    pub const HEADING_SIZE: f32 = 22.0;
+    pub const SECTION_TITLE_SIZE: f32 = 20.0;
+    pub const BODY_SIZE: f32 = 14.0;
+    pub const BUTTON_SIZE: f32 = 13.0;
+    pub const SMALL_SIZE: f32 = 12.0;
+    pub const MONO_SIZE: f32 = 12.5;
+    pub const INSCRIPTION_SIZE: f32 = 11.0;
+    /// Icons are drawn on a 24-unit grid with a 1.25 stroke, 1.6 at 16 points and below.
+    pub const ICON_GRID: f32 = 24.0;
+    pub const ICON_STROKE: f32 = 1.25;
+    pub const ICON_STROKE_SMALL: f32 = 1.6;
+    pub const ICON_SMALL: f32 = 16.0;
+    pub const ICON_SIZE: f32 = 20.0;
+    /// The toolbar's device keys: three to a row (each group has three at most), this tall, this
+    /// far apart.
+    pub const TOOLS_PER_ROW: usize = 3;
+    pub const TOOL_HEIGHT: f32 = 36.0;
+    pub const TOOL_GAP: f32 = 2.0;
+    /// A panel's row in the toolbar: icon, then its name.
+    pub const NAV_HEIGHT: f32 = 32.0;
+    /// The 2 points of gold at the left of the panel that is open.
+    pub const NAV_MARKER: f32 = 2.0;
 }
 
 /// A window side this small or smaller means it is minimized or collapsed; such a size is not
