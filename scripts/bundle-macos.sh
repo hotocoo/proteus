@@ -53,6 +53,10 @@ fi
 # Key maps for particular games, copied into an instance's key map folder when it has none.
 mkdir -p "$out/keymaps"
 cp "$repo/assets/keymaps/presets/"*.toml "$out/keymaps/"
+# The guest's in-place data shrinker (guest/f2fs-shrink/build.sh), when SHRINK_F2FS names it.
+if [ -n "${SHRINK_F2FS:-}" ]; then
+    cp "$SHRINK_F2FS" "$out/shrink-f2fs"
+fi
 # The guest's data grower (guest/f2fs-resize/build.sh), when RESIZE_F2FS names it.
 if [ -n "${RESIZE_F2FS:-}" ]; then
     cp "$RESIZE_F2FS" "$out/resize.f2fs"

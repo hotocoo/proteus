@@ -59,6 +59,9 @@ if [ -n "$f2fs" ] && [ -f "$f2fs/resize.f2fs" ]; then
         "in guest/f2fs-resize/build.sh, plus guest/f2fs-resize/proteus-resize.patch, both in" \
         "https://github.com/hotocoo/proteus." > "$dir/licenses/f2fs-tools-source.txt"
 fi
+# The guest's in-place data shrinker (guest/f2fs-shrink), built here.
+sh "$repo/guest/f2fs-shrink/build.sh" "$out/shrink" >/dev/null
+cp "$out/shrink/shrink-f2fs" "$dir/shrink-f2fs"
 # The guest kernel (the base tarball's is older).
 cp "$KERNEL_DIR"/kernel-arm64 "$KERNEL_DIR"/kernel-arm64.config \
     "$KERNEL_DIR"/kernel-arm64.source.txt "$dir/"

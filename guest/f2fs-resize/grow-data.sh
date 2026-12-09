@@ -7,6 +7,9 @@ tool=/product/etc/proteus/resize.f2fs
 log=/metadata/proteus-grow.log
 # The partition size (in blocks) a grow was refused at: not tried again until it changes.
 refused=/metadata/proteus-grow.refused
+# The partition size (in blocks) /data was shrunk inside: left as it is until the host has cut
+# the partition down at its next start (proteus-shrink in setup.rs).
+hold=/metadata/proteus-shrink.hold
 # Inode numbers of the files whose blocks moved, with how they were copied.
 moved=/metadata/proteus-grow.moved
 # Present: check the whole filesystem after growing (slow; for testing).
@@ -23,6 +26,7 @@ filesystem=$(dd if=$dev bs=1 skip=1060 count=8 2>/dev/null | od -An -tu8 | tr -d
 # Under 16 MiB to gain: nothing to do.
 [ $((partition - filesystem)) -gt 4096 ] || exit 0
 [ "$(cat $refused 2>/dev/null)" = "$partition" ] && exit 0
+[ "$(cat $hold 2>/dev/null)" = "$partition" ] && exit 0
 if [ "$(stat -c %s $log 2>/dev/null || echo 0)" -gt $log_max ]; then
     tail -c $((log_max / 2)) $log > $log.new && mv $log.new $log
 fi

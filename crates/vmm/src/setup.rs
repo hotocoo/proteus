@@ -401,7 +401,8 @@ fn apps_dir() -> Option<PathBuf> {
 
 /// Waits for Android to boot, then sets it up, on its own thread, until `done` is set; again
 /// after each restart of the guest, since a restart undoes what was set.
-/// `data` is the instance's Android data folder, where installed bundled apps are noted.
+/// `data` is the instance's Android data folder, where installed bundled apps are noted;
+/// `wanted_data` the size, in bytes, its data partition is set to.
 pub fn spawn(
     adb_port: Arc<AtomicU16>,
     power: Arc<PowerSwitch>,
@@ -409,6 +410,7 @@ pub fn spawn(
     keep_log_stream: bool,
     reset_shape: bool,
     data: Option<PathBuf>,
+    wanted_data: Option<u64>,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(copy::SETUP_THREAD.into())
@@ -418,7 +420,13 @@ pub fn spawn(
                 let Some(port) = booted(&adb_port, &done) else {
                     return;
                 };
-                set_up(port, keep_log_stream, reset_shape, data.as_deref());
+                set_up(
+                    port,
+                    keep_log_stream,
+                    reset_shape,
+                    data.as_deref(),
+                    wanted_data,
+                );
                 // Until this boot is over; `done` is looked at now and then meanwhile.
                 // Booting reads gigabytes the cache keeps; dropped now, not a minute later.
                 let mut trimmed = std::time::Instant::now() - CACHE_TRIM_PERIOD;
@@ -559,6 +567,94 @@ fn install_grow_hook(port: u16, tool: &Path) -> bool {
         .is_ok()
 }
 
+/// The block count to ask f2fs to shrink to so that it ends no bigger than `wanted` bytes: f2fs
+/// takes whole sections off the end, so it ends at the target plus the part section the
+/// filesystem had over whole ones; a section under the wanted size leaves room for that.
+fn shrink_target(wanted: u64) -> u64 {
+    use crate::config::{F2FS_BLOCK, F2FS_SECTION_BLOCKS};
+    (wanted / F2FS_BLOCK / F2FS_SECTION_BLOCKS)
+        .saturating_sub(1)
+        .saturating_mul(F2FS_SECTION_BLOCKS)
+}
+
+/// Shrinks /data's filesystem, apps and files kept, when the instance's storage was set smaller
+/// than its data disk: Android's kernel moves the data out of the end while it runs, and refuses
+/// (changing nothing) when the data does not fit. The size it then has is written to the data
+/// folder, and the disk image is cut down to the wanted size at the next start (never below
+/// that size; `android::userdata`). Meanwhile the grow hook is told to leave it as it is.
+/// Returns whether a shrink is waiting for that start.
+fn shrink_data(port: u16, data: &Path, wanted: Option<u64>) -> bool {
+    use crate::config::{
+        F2FS_BLOCK, SHRINK_HOLD_GUEST, SHRINK_TOOL, SHRINK_TOOL_GUEST, SHRUNK_FILE,
+    };
+    let shrunk = data.join(SHRUNK_FILE);
+    let image = std::fs::metadata(data.join(crate::android::USERDATA_FILE)).map(|meta| meta.len());
+    let (Some(wanted), Ok(image)) = (wanted, image) else {
+        return false;
+    };
+    let pending = std::fs::read_to_string(&shrunk)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    if image <= wanted || pending.is_some_and(|bytes| bytes <= wanted) {
+        // Nothing to shrink, or shrunk already and waiting for the next start. With nothing
+        // pending, the grow hook is free again.
+        if pending.is_none() {
+            let _ = adb::output(port, &format!("su 0 rm -f {SHRINK_HOLD_GUEST}"));
+        }
+        return pending.is_some();
+    }
+    let Some((_, tool)) = crate::config::bundled(SHRINK_TOOL) else {
+        log::warn!("{}", copy::SHRINK_TOOL_MISSING);
+        return false;
+    };
+    let installed = std::fs::read(&tool)
+        .map_err(|err| copy::file(&tool, &err))
+        .and_then(|bytes| {
+            if same_in_guest(port, SHRINK_TOOL_GUEST, &bytes) {
+                Ok(())
+            } else {
+                put(port, SHRINK_TOOL_GUEST, "755", &bytes).map_err(|err| copy::setup_failed(&err))
+            }
+        });
+    if let Err(why) = installed {
+        log::warn!("{why}");
+        return false;
+    }
+    // The tool's error on the first lines, then the superblock's block count (byte 1060).
+    let command = format!(
+        "su 0 sh -c 'd=$(grep \" /data f2fs \" /proc/mounts | cut -d\" \" -f1); \
+         [ -n \"$d\" ] || exit 0; {SHRINK_TOOL_GUEST} /data {target} 2>&1 && sync && \
+         echo $(( $(cat /sys/class/block/${{d##*/}}/size) / 8 )) > {SHRINK_HOLD_GUEST}; \
+         dd if=$d bs=1 skip=1060 count=8 2>/dev/null | od -An -tu8 | tr -d \" \"'",
+        target = shrink_target(wanted),
+    );
+    let printed = adb::output(port, &command).unwrap_or_default();
+    let mut lines = printed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let last = lines.next_back();
+    let now = last
+        .and_then(|line| line.parse::<u64>().ok())
+        .map(|blocks| blocks.saturating_mul(F2FS_BLOCK));
+    match now {
+        Some(bytes) if bytes <= wanted => {
+            if let Err(err) = std::fs::write(&shrunk, bytes.to_string()) {
+                log::warn!("{}", copy::file(&shrunk, &err));
+            } else {
+                log::warn!("{}", copy::SHRUNK);
+            }
+            // Shrunk either way: growing it back now would only undo it.
+            true
+        }
+        _ => {
+            let why: Vec<&str> = lines.collect();
+            log::warn!("{}", copy::shrink_refused(&why.join(" ")));
+            false
+        }
+    }
+}
+
 /// Keeps the grow hook current in a writable system, and when /data's partition was made bigger
 /// than its filesystem restarts Android once so the hook grows it. Returns whether Android is
 /// restarting.
@@ -617,8 +713,17 @@ fn grow_data(port: u16, data: Option<&Path>) -> bool {
     true
 }
 
-fn set_up(port: u16, keep_log_stream: bool, reset_shape: bool, data: Option<&Path>) {
-    if grow_data(port, data) {
+fn set_up(
+    port: u16,
+    keep_log_stream: bool,
+    reset_shape: bool,
+    data: Option<&Path>,
+    wanted_data: Option<u64>,
+) {
+    // A filesystem shrunk inside its partition waits for the next start to have the partition
+    // cut down; growing it back meanwhile would undo the shrink.
+    let shrinking = data.is_some_and(|data| shrink_data(port, data, wanted_data));
+    if !shrinking && grow_data(port, data) {
         return;
     }
     let shader_cache = shader_cache();
@@ -691,6 +796,25 @@ fn install_bundled(port: u16, apps: &Path, data: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shrink_ends_within_the_wanted_size_whatever_part_section_the_filesystem_had() {
+        use crate::config::{F2FS_BLOCK, F2FS_SECTION_BLOCKS};
+        for wanted in [8_000_000_000_u64, 1 << 33, 12_345_678_901] {
+            let target = shrink_target(wanted);
+            assert_eq!(target % F2FS_SECTION_BLOCKS, 0, "whole sections");
+            // f2fs ends at the target plus at most a part section (seen: 1999872 -> 2000276).
+            assert!(
+                (target + F2FS_SECTION_BLOCKS - 1) * F2FS_BLOCK <= wanted,
+                "{wanted}"
+            );
+            assert!(
+                (target + 2 * F2FS_SECTION_BLOCKS) * F2FS_BLOCK > wanted,
+                "not much under"
+            );
+        }
+        assert_eq!(shrink_target(0), 0);
+    }
 
     #[test]
     fn the_grow_probe_is_read() {

@@ -578,6 +578,19 @@ pub const GROW_RESTART: &str = "restarting Android once to grow its storage";
 pub fn grow_result(log: &str) -> String {
     format!("growing Android's storage: {log}")
 }
+pub const SHRINK_TOOL_MISSING: &str = "this instance's storage was made smaller, but this \
+    release has no shrink-f2fs to shrink Android's data with";
+pub const SHRUNK: &str = "Android's storage was made smaller, apps and files kept; the disk \
+    image is cut down to it at the next start";
+pub fn shrink_refused(why: &str) -> String {
+    format!(
+        "Android's storage could not be made smaller (its data may not fit; free some space in \
+         Android or pick a bigger size): {why}"
+    )
+}
+pub fn userdata_shrunk(from: u64, to: u64) -> String {
+    format!("cutting this instance's storage down from {from} to {to} bytes")
+}
 pub fn system_copy_made(path: &std::path::Path) -> String {
     format!(
         "making this instance's own copy of the system partitions: {}",
@@ -828,8 +841,9 @@ pub mod gui {
     pub const DATA_SIZE: &str = "Storage";
     pub const GIB: &str = " GB";
     pub const DATA_SIZE_HINT: &str = "Used when the data is made: on first start or after a reset.";
-    pub const DATA_SIZE_NEEDS_RESET: &str = "A smaller size takes effect after a factory reset, \
-        which erases this instance's apps and data.";
+    pub const DATA_SIZE_NEEDS_RESET: &str = "The storage shrinks to this size, apps and data \
+        kept, while Android runs; the rest is given back at the next start. Android refuses if \
+        what it holds does not fit (nothing changes then).";
     pub const DATA_SIZE_GROWS: &str = "The storage grows to this size, apps and data kept, on the \
         next start (Android restarts once to do it).";
     pub const DATA_SIZE_GROWS_NEEDS_WRITABLE: &str = "Growing the storage with apps and data kept \
