@@ -41,6 +41,8 @@ struct Launcher {
     entries: Vec<Entry>,
     listed_at: Option<Instant>,
     new: NewInstance,
+    /// Whether the New instance dialog is open.
+    creating: bool,
     /// The instance whose settings are open.
     form: Option<Form>,
     /// The instance whose deletion waits for a second click.
@@ -225,6 +227,16 @@ impl Launcher {
                 if clicked {
                     self.updating = Some(std::thread::spawn(update::update));
                 }
+                // An empty launcher offers it in its empty state instead.
+                if !self.entries.is_empty() {
+                    let room = egui::vec2(ui.available_width(), tune::ROW_HEIGHT);
+                    let end = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.allocate_ui_with_layout(room, end, |ui| {
+                        if style::primary(ui, text::NEW_INSTANCE) {
+                            self.creating = true;
+                        }
+                    });
+                }
             });
             style::hint(ui, text::LAUNCHER_SUBTITLE);
             ui.add_space(tune::GAP);
@@ -279,6 +291,20 @@ impl Launcher {
                 ui.label(&self.status);
             });
         }
+        // An instance's settings keep Save at the window's foot, below them as they scroll.
+        let running = self.form.as_ref().is_some_and(|form| {
+            self.entries
+                .iter()
+                .any(|e| e.name == form.name() && e.running)
+        });
+        if let Some(form) = self.form.as_mut() {
+            let saved = egui::Panel::bottom(copy::SAVE_BAR_ID)
+                .show(ui, |ui| form.save_bar(ui, running))
+                .inner;
+            if saved == Some(Action::Restart) {
+                self.status = text::RESTART_FROM_WINDOW.to_owned();
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(form) = self.form.as_mut() {
@@ -291,7 +317,7 @@ impl Launcher {
                     });
                     let name = form.name().to_owned();
                     let running = self.entries.iter().any(|e| e.name == name && e.running);
-                    match form.show(ui, running) {
+                    match form.show(ui) {
                         Some(Action::FactoryReset) => {
                             self.status = factory_reset(&name, running);
                         }
@@ -307,18 +333,10 @@ impl Launcher {
                 }
                 self.instances(ui);
                 self.play_protect_section(ui);
-                self.create(ui);
-                style::section(ui, text::GET_ANDROID, |ui| {
-                    style::hint(ui, text::GET_ANDROID_HINT);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(config::ANDROID_IMAGES_URL).monospace());
-                        if ui.button(text::COPY).clicked() {
-                            ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
-                        }
-                    });
-                });
             });
         });
+        self.create(ui.ctx());
+        self.delete_dialog(ui.ctx());
     }
 
     /// Starts asking the instance `name` what `ask` wants, without blocking the window.
@@ -362,133 +380,237 @@ impl Launcher {
         });
     }
 
+    /// The instances as cards, two to a row, each with its actions; an empty state when there
+    /// are none.
     fn instances(&mut self, ui: &mut Ui) {
-        style::section(ui, text::INSTANCES, |ui| {
-            if self.entries.is_empty() {
-                style::hint(ui, text::NO_INSTANCES);
-            }
-            let mut open = None;
-            let mut ask_id = None;
-            let mut to_start = None;
-            for entry in &self.entries {
-                ui.horizontal(|ui| {
-                    let word = if entry.running {
-                        text::RUNNING
-                    } else {
-                        text::STOPPED
-                    };
-                    ui.label(RichText::new(&entry.name).strong());
-                    style::state(ui, word, entry.running);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let confirming = self.confirm_delete.as_deref() == Some(&entry.name);
-                        if !entry.running {
-                            if confirming {
-                                if style::danger(ui, text::DELETE_SURE) {
-                                    self.status = delete(&entry.name);
-                                    self.confirm_delete = None;
-                                    self.listed_at = None;
-                                }
-                            } else if style::danger_quiet(ui, text::DELETE) {
-                                self.confirm_delete = Some(entry.name.clone());
-                            }
-                        }
-                        if ui.button(text::SETTINGS).clicked() {
-                            open = Some(entry.name.clone());
-                        }
-                        if entry.running {
-                            if ui.button(text::STOP).clicked() {
-                                self.status = stop(&entry.name);
-                                self.listed_at = None;
-                            }
-                            let idle = self.adding_google.is_none();
-                            let clicked = ui
-                                .add_enabled(idle, egui::Button::new(text::ADD_GOOGLE))
-                                .on_hover_text(text::ADD_GOOGLE_HINT)
-                                .clicked();
-                            if clicked && !entry.writable_system {
-                                self.status = text::ADD_GOOGLE_NEEDS_WRITABLE.to_owned();
-                            } else if clicked {
-                                let name = entry.name.clone();
-                                self.status = text::adding_google(&name);
-                                let job = std::thread::spawn({
-                                    let name = name.clone();
-                                    move || add_google(&name)
-                                });
-                                self.adding_google = Some((name, job));
-                            }
-                            let clicked = ui
-                                .add_enabled(
-                                    self.play_protect_job.is_none(),
-                                    egui::Button::new(text::PLAY_PROTECT),
-                                )
-                                .on_hover_text(text::PLAY_PROTECT_HINT)
-                                .clicked();
-                            if clicked {
-                                ask_id = Some(entry.name.clone());
-                            }
-                        } else if self.started.contains_key(&entry.name) {
-                            ui.add_enabled(false, egui::Button::new(text::START));
-                        } else if style::primary(ui, text::START) {
-                            to_start = Some(entry.name.clone());
-                        }
-                    });
+        ui.add_space(tune::SECTION_GAP);
+        if self.entries.is_empty() {
+            let gold = style::color(style::palette(ui.visuals()).accent);
+            style::well_card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let (niche, _) = ui.allocate_exact_size(
+                        egui::Vec2::splat(tune::EMPTY_ICON_SIZE),
+                        egui::Sense::hover(),
+                    );
+                    style::icon(ui.painter(), niche, style::icons::TEMPLE, gold);
+                    style::display(ui, text::NO_INSTANCES_TITLE);
+                    style::hint(ui, text::NO_INSTANCES);
+                    ui.add_space(tune::GAP);
+                    if style::primary(ui, text::NEW_INSTANCE) {
+                        self.creating = true;
+                    }
                 });
-                if !entry.image.is_empty() {
-                    style::hint(ui, &entry.image);
-                }
-                ui.separator();
-            }
-            if let Some(name) = open {
-                match Form::open(&name) {
-                    Ok(form) => self.form = Some(form),
-                    Err(why) => self.status = why,
-                }
-            }
-            if let Some(name) = ask_id {
-                self.ask_play_protect(&name, Ask::DeviceId);
-            }
-            if let Some(name) = to_start {
-                self.status = self.start(&name);
-                self.listed_at = None;
-            }
-        });
-    }
-
-    fn create(&mut self, ui: &mut Ui) {
-        style::section(ui, text::NEW_INSTANCE, |ui| {
-            style::row(ui, text::NAME, |ui| {
-                ui.text_edit_singleline(&mut self.new.name)
-                    .accessible_name(text::NAME);
             });
-            style::label(ui, text::IMAGE_FOLDER);
-            style::path(
-                ui,
-                text::IMAGE_FOLDER,
-                &mut self.new.image,
-                Pick::Folder,
-                text::IMAGE_FOLDER_HINT,
-            );
-            style::label(ui, text::KERNEL);
-            style::path(
-                ui,
-                text::KERNEL,
-                &mut self.new.kernel,
-                Pick::File,
-                text::KERNEL_HINT,
-            );
-            ui.checkbox(&mut self.new.gpu, text::USE_GPU);
-            if style::primary(ui, text::CREATE_AND_START) {
-                self.status = self.make();
-                self.listed_at = None;
+            return;
+        }
+        style::inscription(ui, text::INSTANCES);
+        let mut open = None;
+        let mut ask_id = None;
+        let mut to_start = None;
+        let per_row = tune::CARDS_PER_ROW;
+        let width = (ui.available_width() - tune::GAP * (per_row - 1) as f32) / per_row as f32;
+        for row in self.entries.chunks(per_row) {
+            ui.horizontal_top(|ui| {
+                for entry in row {
+                    let column = egui::Layout::top_down(egui::Align::Min);
+                    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+                        ui.set_width(width);
+                        style::plinth_card(ui, |ui| {
+                            let p = style::palette(ui.visuals());
+                            ui.horizontal(|ui| {
+                                let (mark, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(tune::ICON_SIZE),
+                                    egui::Sense::hover(),
+                                );
+                                let ink = if entry.running {
+                                    p.accent
+                                } else {
+                                    p.ink_subtle
+                                };
+                                style::icon(
+                                    ui.painter(),
+                                    mark,
+                                    style::icons::PHONE,
+                                    style::color(ink),
+                                );
+                                style::title(ui, &entry.name, tune::SECTION_TITLE_SIZE);
+                                let word = if entry.running {
+                                    text::RUNNING
+                                } else {
+                                    text::STOPPED
+                                };
+                                style::state(ui, word, entry.running);
+                            });
+                            if !entry.image.is_empty() {
+                                style::hint(ui, &entry.image);
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if entry.running {
+                                    if ui.button(text::STOP).clicked() {
+                                        self.status = stop(&entry.name);
+                                        self.listed_at = None;
+                                    }
+                                } else if self.started.contains_key(&entry.name) {
+                                    ui.add_enabled(false, egui::Button::new(text::START));
+                                } else if style::primary(ui, text::START) {
+                                    to_start = Some(entry.name.clone());
+                                }
+                                if ui.button(text::SETTINGS).clicked() {
+                                    open = Some(entry.name.clone());
+                                }
+                                if entry.running {
+                                    let idle = self.adding_google.is_none();
+                                    let clicked = ui
+                                        .add_enabled(idle, egui::Button::new(text::ADD_GOOGLE))
+                                        .on_hover_text(text::ADD_GOOGLE_HINT)
+                                        .clicked();
+                                    if clicked && !entry.writable_system {
+                                        self.status = text::ADD_GOOGLE_NEEDS_WRITABLE.to_owned();
+                                    } else if clicked {
+                                        let name = entry.name.clone();
+                                        self.status = text::adding_google(&name);
+                                        let job = std::thread::spawn({
+                                            let name = name.clone();
+                                            move || add_google(&name)
+                                        });
+                                        self.adding_google = Some((name, job));
+                                    }
+                                    let clicked = ui
+                                        .add_enabled(
+                                            self.play_protect_job.is_none(),
+                                            egui::Button::new(text::PLAY_PROTECT),
+                                        )
+                                        .on_hover_text(text::PLAY_PROTECT_HINT)
+                                        .clicked();
+                                    if clicked {
+                                        ask_id = Some(entry.name.clone());
+                                    }
+                                } else if style::danger_quiet(ui, text::DELETE) {
+                                    self.confirm_delete = Some(entry.name.clone());
+                                }
+                            });
+                        });
+                    });
+                }
+            });
+            ui.add_space(tune::GAP);
+        }
+        if let Some(name) = open {
+            match Form::open(&name) {
+                Ok(form) => self.form = Some(form),
+                Err(why) => self.status = why,
             }
-        });
+        }
+        if let Some(name) = ask_id {
+            self.ask_play_protect(&name, Ask::DeviceId);
+        }
+        if let Some(name) = to_start {
+            self.status = self.start(&name);
+            self.listed_at = None;
+        }
     }
 
-    /// Makes the new instance and starts it.
-    fn make(&mut self) -> String {
+    /// Asks whether to delete the instance its card offered to delete.
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.confirm_delete.clone() else {
+            return;
+        };
+        let (sure, dismissed) = style::dialog(ctx, copy::DELETE_ID, text::DELETE_SURE, |ui| {
+            style::hint(ui, &name);
+            ui.add_space(tune::GAP);
+            let mut sure = None;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if style::danger(ui, text::DELETE) {
+                    sure = Some(true);
+                }
+                if ui.button(text::KEEP).clicked() {
+                    sure = Some(false);
+                }
+            });
+            sure
+        });
+        if sure == Some(true) {
+            self.status = delete(&name);
+            self.listed_at = None;
+        }
+        if sure.is_some() || dismissed {
+            self.confirm_delete = None;
+        }
+    }
+
+    /// The New instance dialog: a name, the Android image, how to get one, and Create and
+    /// start, which closes it once the instance is starting.
+    fn create(&mut self, ctx: &egui::Context) {
+        if !self.creating {
+            return;
+        }
+        let (choice, dismissed) =
+            style::dialog(ctx, copy::NEW_INSTANCE_ID, text::NEW_INSTANCE, |ui| {
+                style::row(ui, text::NAME, |ui| {
+                    ui.text_edit_singleline(&mut self.new.name)
+                        .accessible_name(text::NAME);
+                });
+                style::label(ui, text::IMAGE_FOLDER);
+                style::path(
+                    ui,
+                    text::IMAGE_FOLDER,
+                    &mut self.new.image,
+                    Pick::Folder,
+                    text::IMAGE_FOLDER_HINT,
+                );
+                style::label(ui, text::KERNEL);
+                style::path(
+                    ui,
+                    text::KERNEL,
+                    &mut self.new.kernel,
+                    Pick::File,
+                    text::KERNEL_HINT,
+                );
+                ui.checkbox(&mut self.new.gpu, text::USE_GPU);
+                ui.separator();
+                style::label(ui, text::GET_ANDROID);
+                style::hint(ui, text::GET_ANDROID_HINT);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(config::ANDROID_IMAGES_URL).monospace());
+                    if ui.button(text::COPY).clicked() {
+                        ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
+                    }
+                });
+                if !self.status.is_empty() {
+                    style::hint(ui, &self.status);
+                }
+                ui.add_space(tune::GAP);
+                let mut choice = None;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if style::primary(ui, text::CREATE_AND_START) {
+                        choice = Some(true);
+                    }
+                    if ui.button(text::CANCEL_NEW).clicked() {
+                        choice = Some(false);
+                    }
+                });
+                choice
+            });
+        match choice {
+            Some(true) => match self.make() {
+                Ok(status) => {
+                    self.status = status;
+                    self.creating = false;
+                    self.listed_at = None;
+                }
+                Err(why) => self.status = why,
+            },
+            Some(false) => self.creating = false,
+            None if dismissed => self.creating = false,
+            None => {}
+        }
+    }
+
+    /// Makes the new instance and starts it: the status line once it is starting, or why not.
+    fn make(&mut self) -> Result<String, String> {
         let name = self.new.name.trim().to_owned();
         if self.new.image.trim().is_empty() {
-            return text::NEEDS_IMAGE.to_owned();
+            return Err(text::NEEDS_IMAGE.to_owned());
         }
         let args = new_args(&self.new.image, &self.new.kernel, self.new.gpu);
         let mut check: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
@@ -497,17 +619,15 @@ impl Launcher {
             config::CHECK_DATA_DIR.into(),
         ]);
         if let Err(err) = config::parse(check) {
-            return err.to_string();
+            return Err(err.to_string());
         }
         let made = instance::root().and_then(|root| {
             let cwd = std::env::current_dir()?;
             instance::create(&root, &name, &args, &cwd)
         });
-        if let Err(err) = made {
-            return err.to_string();
-        }
+        made.map_err(|err| err.to_string())?;
         self.new = NewInstance::default();
-        self.start(&name)
+        Ok(self.start(&name))
     }
 
     /// Starts `name` and keeps hold of its program; gives the status line.
@@ -657,6 +777,7 @@ pub fn run() -> Result<(), String> {
         },
         form: None,
         confirm_delete: None,
+        creating: false,
         status: String::new(),
         failed: None,
         updating: None,
@@ -690,6 +811,7 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            creating: false,
             status: String::new(),
             failed: None,
             updating: None,
@@ -701,6 +823,8 @@ mod tests {
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
             .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        harness.get_by_label(text::NEW_INSTANCE).click();
+        harness.run();
         harness.get_by_label(text::CREATE_AND_START).click();
         harness.run();
         assert_eq!(harness.state().status, text::NEEDS_IMAGE);
@@ -722,6 +846,7 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            creating: false,
             status: String::new(),
             failed: None,
             updating: None,
@@ -734,6 +859,14 @@ mod tests {
             .with_size(egui::vec2(720.0, 900.0))
             .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
         crate::style::review(&mut harness, "launcher");
+        harness.state_mut().creating = true;
+        crate::style::review(&mut harness, "launcher-new-instance");
+        harness.state_mut().creating = false;
+        harness.state_mut().confirm_delete = Some("phone".to_owned());
+        crate::style::review(&mut harness, "launcher-delete");
+        harness.state_mut().confirm_delete = None;
+        harness.state_mut().entries.clear();
+        crate::style::review(&mut harness, "launcher-empty");
     }
 
     #[test]
@@ -762,6 +895,7 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            creating: false,
             status: String::new(),
             failed: None,
             updating: None,
@@ -800,6 +934,7 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            creating: false,
             status: String::new(),
             failed: None,
             updating: None,

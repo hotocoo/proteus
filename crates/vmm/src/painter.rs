@@ -92,7 +92,8 @@ impl Painter {
             egui::ViewportId::ROOT,
             event_loop,
             Some(window.scale_factor() as f32),
-            None,
+            // The system's light or dark mode, which picks the theme (`style::apply`).
+            window.theme(),
             painter.max_texture_side(),
         );
         Ok(Self {

@@ -1,6 +1,6 @@
-//! How the emulator's windows look: the Hesperides design system's Obsidian theme. Raised things
-//! (cards, the primary action) are lit from above and cast a shadow; fields and the figures are
-//! wells cut into the surface; the open panel wears gold.
+//! How the emulator's windows look: the Hesperides design system, Obsidian when the system is dark
+//! and Ivory when it is light. Raised things (cards) are lit from above and cast a shadow; fields
+//! and the figures are wells cut into the surface; the open panel wears gold.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use egui::{
     Pos2, Rect, Response, RichText, Sense, Shadow, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::config::style as tune;
+use crate::config::style::{self as tune, IVORY, OBSIDIAN, Palette};
 
 #[path = "icons.rs"]
 pub mod icons;
@@ -46,30 +46,39 @@ const FACES: [(&str, &[u8]); 5] = [
     ),
 ];
 
-/// Sets the theme and fonts on `ctx`. Called once per window.
+/// Sets the themes and fonts on `ctx`; it follows the system between them. Called once per
+/// window, before its first frame.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.all_styles_mut(|style| {
-        style.visuals = visuals();
-        let spacing = &mut style.spacing;
-        spacing.item_spacing = egui::vec2(tune::GAP, tune::GAP);
-        spacing.button_padding = egui::vec2(tune::BUTTON_PAD_X, tune::BUTTON_PAD_Y);
-        spacing.interact_size.y = tune::ROW_HEIGHT;
-        spacing.slider_width = tune::SLIDER_WIDTH;
-        for (text_style, font) in style.text_styles.iter_mut() {
-            *font = match text_style {
-                egui::TextStyle::Heading => {
-                    FontId::new(tune::HEADING_SIZE, FontFamily::Name(DISPLAY.into()))
-                }
-                egui::TextStyle::Button => {
-                    FontId::new(tune::BUTTON_SIZE, FontFamily::Name(LABEL.into()))
-                }
-                egui::TextStyle::Small => FontId::proportional(tune::SMALL_SIZE),
-                egui::TextStyle::Monospace => FontId::monospace(tune::MONO_SIZE),
-                _ => FontId::proportional(tune::BODY_SIZE),
-            };
-        }
-    });
+    ctx.set_theme(egui::ThemePreference::System);
+    for (theme, palette) in [(egui::Theme::Dark, &OBSIDIAN), (egui::Theme::Light, &IVORY)] {
+        ctx.style_mut_of(theme, |style| {
+            style.visuals = visuals(palette, theme);
+            let spacing = &mut style.spacing;
+            spacing.item_spacing = egui::vec2(tune::GAP, tune::GAP);
+            spacing.button_padding = egui::vec2(tune::BUTTON_PAD_X, tune::BUTTON_PAD_Y);
+            spacing.interact_size.y = tune::ROW_HEIGHT;
+            spacing.slider_width = tune::SLIDER_WIDTH;
+            for (text_style, font) in style.text_styles.iter_mut() {
+                *font = match text_style {
+                    egui::TextStyle::Heading => {
+                        FontId::new(tune::HEADING_SIZE, FontFamily::Name(DISPLAY.into()))
+                    }
+                    egui::TextStyle::Button => {
+                        FontId::new(tune::BUTTON_SIZE, FontFamily::Name(LABEL.into()))
+                    }
+                    egui::TextStyle::Small => FontId::proportional(tune::SMALL_SIZE),
+                    egui::TextStyle::Monospace => FontId::monospace(tune::MONO_SIZE),
+                    _ => FontId::proportional(tune::BODY_SIZE),
+                };
+            }
+        });
+    }
+}
+
+/// The palette of the theme `visuals` belong to.
+pub fn palette(visuals: &egui::Visuals) -> &'static Palette {
+    if visuals.dark_mode { &OBSIDIAN } else { &IVORY }
 }
 
 /// The design system's faces first, egui's own after them for the symbols they lack.
@@ -120,23 +129,23 @@ fn family(ctx: &egui::Context, name: &str) -> FontFamily {
     }
 }
 
-fn visuals() -> egui::Visuals {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = color(tune::SURFACE);
-    visuals.window_fill = color(tune::SURFACE_OVERLAY);
-    visuals.window_stroke = Stroke::new(tune::STROKE, color(tune::LINE));
+fn visuals(p: &Palette, theme: egui::Theme) -> egui::Visuals {
+    let mut visuals = theme.default_visuals();
+    visuals.panel_fill = color(p.surface);
+    visuals.window_fill = color(p.surface_overlay);
+    visuals.window_stroke = Stroke::new(tune::STROKE, color(p.line));
     visuals.window_corner_radius = CornerRadius::same(tune::WINDOW_RADIUS);
     visuals.menu_corner_radius = CornerRadius::same(tune::CARD_RADIUS);
-    visuals.window_shadow = shadow(tune::SHADOW_WINDOW);
-    visuals.popup_shadow = shadow(tune::SHADOW_FLOAT);
-    visuals.extreme_bg_color = color(tune::BG_SUNKEN);
-    visuals.code_bg_color = color(tune::BG_SUNKEN);
-    visuals.faint_bg_color = color(tune::SURFACE_RAISED);
-    visuals.hyperlink_color = color(tune::ACCENT);
-    visuals.error_fg_color = color(tune::DANGER);
-    visuals.selection.bg_fill = color(tune::ACCENT_SOFT);
-    visuals.selection.stroke = Stroke::new(tune::STROKE, color(tune::ACCENT));
-    visuals.text_cursor.stroke = Stroke::new(tune::FOCUS_STROKE, color(tune::ACCENT));
+    visuals.window_shadow = shadow(p, tune::SHADOW_WINDOW, p.shadow_alpha[2]);
+    visuals.popup_shadow = shadow(p, tune::SHADOW_FLOAT, p.shadow_alpha[1]);
+    visuals.extreme_bg_color = color(p.bg_sunken);
+    visuals.code_bg_color = color(p.bg_sunken);
+    visuals.faint_bg_color = color(p.surface_raised);
+    visuals.hyperlink_color = color(p.accent);
+    visuals.error_fg_color = color(p.danger);
+    visuals.selection.bg_fill = color(p.accent_soft);
+    visuals.selection.stroke = Stroke::new(tune::STROKE, color(p.accent));
+    visuals.text_cursor.stroke = Stroke::new(tune::FOCUS_STROKE, color(p.accent));
     // A slider's run up to its round thumb is tinted gold.
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
@@ -147,40 +156,40 @@ fn visuals() -> egui::Visuals {
         // Labels and separators.
         (
             &mut widgets.noninteractive,
-            tune::SURFACE,
-            tune::SURFACE,
-            tune::LINE_FAINT,
-            tune::INK_MUTED,
+            p.surface,
+            p.surface,
+            p.line_faint,
+            p.ink_muted,
         ),
         // A control at rest: raised, with the 3:1 edge; boxes and tracks are wells.
         (
             &mut widgets.inactive,
-            tune::SURFACE_RAISED,
-            tune::BG_SUNKEN,
-            tune::LINE_STRONG,
-            tune::INK,
+            p.surface_raised,
+            p.bg_sunken,
+            p.line_strong,
+            p.ink,
         ),
         // Under the pointer the edge turns gold.
         (
             &mut widgets.hovered,
-            tune::BUTTON_HOVER,
-            tune::BUTTON_HOVER,
-            tune::ACCENT,
-            tune::ACCENT_STRONG,
+            p.button_hover,
+            p.button_hover,
+            p.accent,
+            p.accent_strong,
         ),
         (
             &mut widgets.active,
-            tune::ACCENT_SOFT,
-            tune::ACCENT_SOFT,
-            tune::ACCENT,
-            tune::INK,
+            p.accent_soft,
+            p.accent_soft,
+            p.accent,
+            p.ink,
         ),
         (
             &mut widgets.open,
-            tune::ACCENT_SOFT,
-            tune::ACCENT_SOFT,
-            tune::ACCENT,
-            tune::ACCENT_STRONG,
+            p.accent_soft,
+            p.accent_soft,
+            p.accent,
+            p.accent_strong,
         ),
     ] {
         widget.weak_bg_fill = color(fill);
@@ -201,12 +210,13 @@ fn tint(rgba: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
-fn shadow((offset, blur, spread, alpha): ([i8; 2], u8, u8, u8)) -> Shadow {
+fn shadow(p: &Palette, (offset, blur, spread): ([i8; 2], u8, u8), alpha: u8) -> Shadow {
+    let [r, g, b] = p.shadow;
     Shadow {
         offset,
         blur,
         spread,
-        color: Color32::from_black_alpha(alpha),
+        color: Color32::from_rgba_unmultiplied(r, g, b, alpha),
     }
 }
 
@@ -227,7 +237,7 @@ fn gradient(rect: Rect, stops: &[(f32, Color32)]) -> Shape {
 }
 
 /// The lit line just inside a raised thing's top edge, clear of its corners.
-fn highlight(rect: Rect) -> Shape {
+fn highlight(p: &Palette, rect: Rect) -> Shape {
     let inset = f32::from(tune::CARD_RADIUS);
     let y = rect.top() + tune::STROKE;
     Shape::line_segment(
@@ -235,51 +245,50 @@ fn highlight(rect: Rect) -> Shape {
             Pos2::new(rect.left() + inset, y),
             Pos2::new(rect.right() - inset, y),
         ],
-        Stroke::new(tune::STROKE, tint(tune::LINE_HIGHLIGHT)),
+        Stroke::new(tune::STROKE, tint(p.line_highlight)),
     )
 }
 
 /// A plinth: a raised panel lit from above, with a hairline edge and a resting shadow.
-pub fn plinth(rect: Rect) -> Vec<Shape> {
+pub fn plinth(p: &Palette, rect: Rect) -> Vec<Shape> {
     let corners = CornerRadius::same(tune::CARD_RADIUS);
     vec![
-        shadow(tune::SHADOW_REST).as_shape(rect, corners).into(),
+        shadow(p, tune::SHADOW_REST, p.shadow_alpha[0])
+            .as_shape(rect, corners)
+            .into(),
         gradient(
             rect,
             &[
-                (0.0, color(tune::PLINTH_TOP)),
-                (tune::PLINTH_MIDDLE, color(tune::SURFACE_RAISED)),
-                (1.0, color(tune::PLINTH_FOOT)),
+                (0.0, color(p.plinth_top)),
+                (tune::PLINTH_MIDDLE, color(p.surface_raised)),
+                (1.0, color(p.plinth_foot)),
             ],
         ),
         Shape::rect_stroke(
             rect,
             corners,
-            Stroke::new(tune::STROKE, color(tune::LINE)),
+            Stroke::new(tune::STROKE, color(p.line)),
             StrokeKind::Inside,
         ),
-        highlight(rect),
+        highlight(p, rect),
     ]
 }
 
 /// A well: cut into the surface, shaded along its top, lit along the ground below it.
-pub fn well(rect: Rect) -> Vec<Shape> {
+pub fn well(p: &Palette, rect: Rect) -> Vec<Shape> {
     let corners = CornerRadius::same(tune::CARD_RADIUS);
-    let shade = Stroke::new(tune::STROKE, tint(tune::LINE_SHADE));
+    let shade = Stroke::new(tune::STROKE, tint(p.line_shade));
     let y = rect.top() + tune::STROKE;
     let below = rect.bottom() + tune::STROKE;
     vec![
         gradient(
             rect,
-            &[
-                (0.0, color(tune::WELL_TOP)),
-                (1.0, color(tune::SURFACE_RAISED)),
-            ],
+            &[(0.0, color(p.well_top)), (1.0, color(p.surface_raised))],
         ),
         Shape::rect_stroke(
             rect,
             corners,
-            Stroke::new(tune::STROKE, color(tune::LINE_FAINT)),
+            Stroke::new(tune::STROKE, color(p.line_faint)),
             StrokeKind::Inside,
         ),
         Shape::line_segment(
@@ -291,13 +300,14 @@ pub fn well(rect: Rect) -> Vec<Shape> {
                 Pos2::new(rect.left(), below),
                 Pos2::new(rect.right(), below),
             ],
-            Stroke::new(tune::STROKE, tint(tune::LINE_HIGHLIGHT)),
+            Stroke::new(tune::STROKE, tint(p.line_highlight)),
         ),
     ]
 }
 
 /// Lays `add` out on a material drawn behind it once its size is known.
-fn on(ui: &mut Ui, material: fn(Rect) -> Vec<Shape>, add: impl FnOnce(&mut Ui)) -> Rect {
+fn on(ui: &mut Ui, material: fn(&Palette, Rect) -> Vec<Shape>, add: impl FnOnce(&mut Ui)) -> Rect {
+    let p = palette(ui.visuals());
     let backdrop = ui.painter().add(Shape::Noop);
     let rect = Frame::new()
         .inner_margin(Margin::same(tune::CARD_PAD))
@@ -307,27 +317,42 @@ fn on(ui: &mut Ui, material: fn(Rect) -> Vec<Shape>, add: impl FnOnce(&mut Ui)) 
         })
         .response
         .rect;
-    ui.painter().set(backdrop, Shape::Vec(material(rect)));
+    ui.painter().set(backdrop, Shape::Vec(material(p, rect)));
     rect
 }
 
+/// A heading in Cormorant at `size`, in ink.
+pub fn title(ui: &mut Ui, text: &str, size: f32) {
+    let ink = color(palette(ui.visuals()).ink);
+    ui.label(
+        RichText::new(text)
+            .font(FontId::new(size, family(ui.ctx(), DISPLAY)))
+            .color(ink),
+    );
+}
+
 /// A titled card holding a group of controls.
-pub fn section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn section<R>(ui: &mut Ui, title_text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(tune::SECTION_GAP);
-    let mut out = None;
-    on(ui, plinth, |ui| {
-        ui.label(
-            RichText::new(title)
-                .font(FontId::new(
-                    tune::SECTION_TITLE_SIZE,
-                    family(ui.ctx(), DISPLAY),
-                ))
-                .color(color(tune::INK)),
-        );
+    plinth_card(ui, |ui| {
+        title(ui, title_text, tune::SECTION_TITLE_SIZE);
         ui.add_space(tune::GAP);
-        out = Some(add(ui));
-    });
+        add(ui)
+    })
+}
+
+/// A card on a plinth, without a title.
+pub fn plinth_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    on(ui, plinth, |ui| out = Some(add(ui)));
     out.expect("the card's contents were laid out")
+}
+
+/// A sunken panel, for what sits below the surface: the figures, an empty list.
+pub fn well_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    on(ui, well, |ui| out = Some(add(ui)));
+    out.expect("the well's contents were laid out")
 }
 
 /// Figures (rate, load) set small in DM Mono in a well, each explained on hover.
@@ -335,13 +360,14 @@ pub fn figures(ui: &mut Ui, lines: &[(String, &str)]) {
     if lines.is_empty() {
         return;
     }
-    on(ui, well, |ui| {
+    let ink = color(palette(ui.visuals()).ink_muted);
+    well_card(ui, |ui| {
         for (line, hint) in lines {
             ui.label(
                 RichText::new(line)
                     .monospace()
                     .size(tune::SMALL_SIZE)
-                    .color(color(tune::INK_MUTED)),
+                    .color(ink),
             )
             .on_hover_text(*hint);
         }
@@ -350,14 +376,20 @@ pub fn figures(ui: &mut Ui, lines: &[(String, &str)]) {
 
 /// An inscription: a short name in Cinzel capitals, in gold.
 pub fn inscription(ui: &mut Ui, text: &str) {
+    let gold = color(palette(ui.visuals()).accent);
     ui.label(
         RichText::new(text.to_uppercase())
             .font(FontId::new(
                 tune::INSCRIPTION_SIZE,
                 family(ui.ctx(), INSCRIPTION),
             ))
-            .color(color(tune::ACCENT)),
+            .color(gold),
     );
+}
+
+/// A large heading in Cormorant, for an empty state or a dialog.
+pub fn display(ui: &mut Ui, text: &str) {
+    title(ui, text, tune::DISPLAY_SIZE);
 }
 
 /// Draws `icon` centred in `rect`, as large as its shorter side.
@@ -383,31 +415,36 @@ pub fn icon(painter: &egui::Painter, rect: Rect, icon: Icon, ink: Color32) {
     }
 }
 
+/// A focus ring drawn inside `rect` when `response` has keyboard focus.
+fn focus(painter: &egui::Painter, p: &Palette, rect: Rect, response: &Response) {
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(tune::RADIUS),
+            Stroke::new(tune::FOCUS_STROKE, color(p.accent)),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// A quiet square button showing `icon`, named `label` for screen readers and tests, `hint` on
 /// hover: no ground at rest, a veil under the pointer, a well while pressed.
 pub fn tool(ui: &mut Ui, size: Vec2, icon_of: Icon, label: &str, hint: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
         let painter = ui.painter();
-        let corners = CornerRadius::same(tune::RADIUS);
         let ink = if response.is_pointer_button_down_on() {
-            painter.extend(well(rect));
-            color(tune::ACCENT)
+            painter.extend(well(p, rect));
+            color(p.accent)
         } else if response.hovered() {
-            painter.rect_filled(rect, corners, color(tune::VEIL));
-            color(tune::INK)
+            painter.rect_filled(rect, CornerRadius::same(tune::RADIUS), color(p.veil));
+            color(p.ink)
         } else {
-            color(tune::INK_MUTED)
+            color(p.ink_muted)
         };
-        if response.has_focus() {
-            painter.rect_stroke(
-                rect,
-                corners,
-                Stroke::new(tune::FOCUS_STROKE, color(tune::ACCENT)),
-                StrokeKind::Inside,
-            );
-        }
+        focus(painter, p, rect, &response);
         let square = Rect::from_center_size(rect.center(), Vec2::splat(tune::ICON_SIZE));
         icon(painter, square, icon_of, ink);
     }
@@ -422,31 +459,25 @@ pub fn nav(ui: &mut Ui, width: f32, icon_of: Icon, label: &str, open: bool) -> R
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, label)
     });
     if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
         let painter = ui.painter();
         let corners = CornerRadius::same(tune::RADIUS);
         let ink = if open {
-            painter.rect_filled(rect, corners, color(tune::ACCENT_SOFT));
+            painter.rect_filled(rect, corners, color(p.accent_soft));
             painter.rect_filled(
                 Rect::from_min_size(rect.min, Vec2::new(tune::NAV_MARKER, rect.height())),
                 CornerRadius::ZERO,
-                color(tune::ACCENT),
+                color(p.accent),
             );
-            painter.add(highlight(rect));
-            color(tune::ACCENT)
+            painter.add(highlight(p, rect));
+            color(p.accent)
         } else if response.hovered() {
-            painter.rect_filled(rect, corners, color(tune::VEIL));
-            color(tune::INK)
+            painter.rect_filled(rect, corners, color(p.veil));
+            color(p.ink)
         } else {
-            color(tune::INK_MUTED)
+            color(p.ink_muted)
         };
-        if response.has_focus() {
-            painter.rect_stroke(
-                rect,
-                corners,
-                Stroke::new(tune::FOCUS_STROKE, color(tune::ACCENT)),
-                StrokeKind::Inside,
-            );
-        }
+        focus(painter, p, rect, &response);
         let pad = (tune::NAV_HEIGHT - tune::ICON_SIZE) / 2.0;
         let square = Rect::from_min_size(
             rect.min + Vec2::new(pad + tune::NAV_MARKER, pad),
@@ -458,19 +489,91 @@ pub fn nav(ui: &mut Ui, width: f32, icon_of: Icon, label: &str, open: bool) -> R
             egui::Align2::LEFT_CENTER,
             label,
             FontId::new(tune::BUTTON_SIZE, family(ui.ctx(), LABEL)),
-            if open { color(tune::INK) } else { ink },
+            if open { color(p.ink) } else { ink },
         );
     }
     response
 }
 
+/// The toolbar's handle at the picture's edge: a small plinth with `icon`, flat against the
+/// edge on its right, named `label` and explained by `hint`.
+pub fn handle(ui: &mut Ui, size: Vec2, icon_of: Icon, label: &str, hint: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
+        let painter = ui.painter();
+        let corners = CornerRadius {
+            nw: tune::CARD_RADIUS,
+            sw: tune::CARD_RADIUS,
+            ne: 0,
+            se: 0,
+        };
+        painter.add(shadow(p, tune::SHADOW_REST, p.shadow_alpha[0]).as_shape(rect, corners));
+        let ground = if response.hovered() {
+            p.button_hover
+        } else {
+            p.surface_raised
+        };
+        painter.rect(
+            rect,
+            corners,
+            color(ground),
+            Stroke::new(tune::STROKE, color(p.line)),
+            StrokeKind::Inside,
+        );
+        painter.add(highlight(p, rect));
+        focus(painter, p, rect, &response);
+        let ink = if response.hovered() {
+            p.accent
+        } else {
+            p.ink_muted
+        };
+        let square = Rect::from_center_size(rect.center(), Vec2::splat(tune::ICON_SMALL));
+        icon(painter, square, icon_of, color(ink));
+    }
+    response.on_hover_text(hint)
+}
+
+/// A dialog over the window, titled in Cormorant, holding `add`; true in the second place when
+/// it was dismissed (Escape, or a click beside it).
+pub fn dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title_text: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let shown = egui::Modal::new(egui::Id::unique(id))
+        .frame(Frame::popup(&ctx.global_style()).inner_margin(Margin::same(tune::DIALOG_PAD)))
+        .show(ctx, |ui| {
+            ui.set_width(tune::DIALOG_WIDTH);
+            display(ui, title_text);
+            ui.add_space(tune::GAP);
+            add(ui)
+        });
+    let dismissed = shown.should_close();
+    (shown.inner, dismissed)
+}
+
+/// What shows while Android starts: a turning loader and the words, centred in the space.
+pub fn starting(ui: &mut Ui, text: &str) {
+    let gold = color(palette(ui.visuals()).accent);
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() - tune::STARTING_HEIGHT).max(0.0) / 2.0);
+        ui.add(egui::Spinner::new().size(tune::SPINNER_SIZE).color(gold));
+        ui.add_space(tune::GAP);
+        display(ui, text);
+    });
+}
+
 /// A setting's name on the left and its control on the right.
 pub fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    let ink = color(palette(ui.visuals()).ink_muted);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(tune::LABEL_WIDTH, tune::ROW_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| ui.label(RichText::new(name).color(color(tune::INK_MUTED))),
+            |ui| ui.label(RichText::new(name).color(ink)),
         );
         add(ui);
     });
@@ -478,22 +581,21 @@ pub fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
 
 /// A setting's name on a line of its own, above a wide control.
 pub fn label(ui: &mut Ui, name: &str) {
-    ui.label(RichText::new(name).color(color(tune::INK_MUTED)));
+    let ink = color(palette(ui.visuals()).ink_muted);
+    ui.label(RichText::new(name).color(ink));
 }
 
-/// A short coloured word for a state: good (patina) or idle (muted).
+/// A short coloured word for a state: good (patina) or idle (subtle).
 pub fn state(ui: &mut Ui, word: &str, good: bool) {
-    let shade = if good {
-        tune::SUCCESS
-    } else {
-        tune::INK_SUBTLE
-    };
+    let p = palette(ui.visuals());
+    let shade = if good { p.success } else { p.ink_subtle };
     ui.label(RichText::new(word).small().color(color(shade)));
 }
 
 /// A line of quieter text under a setting.
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).small().color(color(tune::INK_SUBTLE)));
+    let ink = color(palette(ui.visuals()).ink_subtle);
+    ui.label(RichText::new(text).small().color(ink));
 }
 
 /// What a path field chooses.
@@ -637,54 +739,48 @@ fn filled(
     .inner
 }
 
-/// The main action of a card: champagne fill, dark label.
+/// The main action of a card or dialog: champagne on Obsidian, obsidian on Ivory.
 pub fn primary(ui: &mut Ui, label: &str) -> bool {
-    filled(
-        ui,
-        label,
-        tune::ACTION,
-        tune::ACTION_HOVER,
-        tune::ACTION,
-        tune::ON_ACTION,
-    )
+    let p = palette(ui.visuals());
+    filled(ui, label, p.action, p.action_hover, p.action, p.on_action)
 }
 
-/// The step that confirms a removal: cinnabar fill, dark label.
+/// The step that confirms a removal: cinnabar fill.
 pub fn danger(ui: &mut Ui, label: &str) -> bool {
-    filled(
-        ui,
-        label,
-        tune::DANGER,
-        tune::DANGER,
-        tune::DANGER,
-        tune::ON_DANGER,
-    )
+    let p = palette(ui.visuals());
+    filled(ui, label, p.danger, p.danger, p.danger, p.on_danger)
 }
 
 /// A removal offered beside other actions: cinnabar label and edge, no fill.
 pub fn danger_quiet(ui: &mut Ui, label: &str) -> bool {
+    let p = palette(ui.visuals());
     filled(
         ui,
         label,
-        tune::SURFACE_RAISED,
-        tune::DANGER_SOFT,
-        tune::DANGER_EDGE,
-        tune::DANGER,
+        p.surface_raised,
+        p.danger_soft,
+        p.danger_edge,
+        p.danger,
     )
 }
 
-/// Renders `harness` to `<PROTEUS_UI_REVIEW>/<name>.png` in this theme, for a person to look at.
-/// Does nothing when the variable is unset; the tests that call it are ignored by default because
-/// rendering needs a GPU.
+/// Renders `harness` in both themes to `<PROTEUS_UI_REVIEW>/<name>-dark.png` and `-light.png`, for
+/// a person to look at. Does nothing when the variable is unset; the tests that call it are
+/// ignored by default because rendering needs a GPU.
 #[cfg(test)]
 pub fn review<S>(harness: &mut egui_kittest::Harness<'_, S>, name: &str) {
     let Some(dir) = std::env::var_os("PROTEUS_UI_REVIEW") else {
         return;
     };
     apply(&harness.ctx);
-    harness.run();
-    let image = harness.render().expect("rendering needs a GPU");
-    image
-        .save(std::path::Path::new(&dir).join(format!("{name}.png")))
-        .expect("the review folder is writable");
+    for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        harness.ctx.set_theme(theme);
+        // A frame to take the theme's fonts and sizes in, more for panels to fit them; stepped,
+        // not run to rest, as a loader never rests.
+        harness.run_steps(tune::REVIEW_FRAMES);
+        let image = harness.render().expect("rendering needs a GPU");
+        image
+            .save(std::path::Path::new(&dir).join(format!("{name}-{suffix}.png")))
+            .expect("the review folder is writable");
+    }
 }

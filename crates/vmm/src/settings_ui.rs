@@ -139,7 +139,7 @@ impl Form {
 
     /// Shows the form. `running` says whether the instance is running now, which decides whether
     /// saving offers a restart.
-    pub fn show(&mut self, ui: &mut Ui, running: bool) -> Option<Action> {
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
         let mut edited = false;
         ui.add(
@@ -400,18 +400,7 @@ impl Form {
                     style::hint(ui, text::WAIT_FOR_SHADERS_HINT);
                 }
                 ui.add_space(tune::GAP);
-                if self.confirm_reset {
-                    ui.label(text::RESET_SURE);
-                    ui.horizontal(|ui| {
-                        if style::danger(ui, text::RESET_CONFIRM) {
-                            action = Some(Action::FactoryReset);
-                            self.confirm_reset = false;
-                        }
-                        if ui.button(text::KEEP).clicked() {
-                            self.confirm_reset = false;
-                        }
-                    });
-                } else if style::danger_quiet(ui, text::FACTORY_RESET) {
+                if style::danger_quiet(ui, text::FACTORY_RESET) {
                     self.confirm_reset = true;
                 }
             });
@@ -446,7 +435,37 @@ impl Form {
         if edited {
             self.saved = false;
         }
-        ui.add_space(tune::SECTION_GAP);
+        if self.confirm_reset {
+            let (sure, dismissed) =
+                style::dialog(ui.ctx(), crate::copy::RESET_ID, text::RESET_TITLE, |ui| {
+                    style::hint(ui, text::RESET_SURE);
+                    ui.add_space(tune::GAP);
+                    let mut sure = None;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if style::danger(ui, text::RESET_CONFIRM) {
+                            sure = Some(true);
+                        }
+                        if ui.button(text::KEEP).clicked() {
+                            sure = Some(false);
+                        }
+                    });
+                    sure
+                });
+            if sure == Some(true) {
+                action = Some(Action::FactoryReset);
+            }
+            if sure.is_some() || dismissed {
+                self.confirm_reset = false;
+            }
+        }
+        action
+    }
+
+    /// Save (and restart, when `running`) and Undo changes, with what the last of them did: the
+    /// bar the window keeps at the bottom, below the settings as they scroll.
+    pub fn save_bar(&mut self, ui: &mut Ui, running: bool) -> Option<Action> {
+        let mut action = None;
+        ui.add_space(tune::GAP);
         ui.horizontal(|ui| {
             let label = if running {
                 text::SAVE_AND_RESTART
@@ -478,6 +497,7 @@ impl Form {
         if running {
             style::hint(ui, text::APPLIES_ON_RESTART);
         }
+        ui.add_space(tune::GAP);
         action
     }
 }
@@ -664,7 +684,8 @@ mod tests {
             .with_size(egui::vec2(config::PANEL_WIDTH, 1600.0))
             .build_ui_state(
                 |ui, form: &mut Form| {
-                    form.show(ui, false);
+                    form.show(ui);
+                    form.save_bar(ui, false);
                 },
                 form,
             );
@@ -689,8 +710,8 @@ mod tests {
                         .exact_size(config::PANEL_WIDTH)
                         .show(ui, |ui| {
                             *inner = ui.available_width();
-                            let shown =
-                                egui::ScrollArea::vertical().show(ui, |ui| form.show(ui, false));
+                            form.save_bar(ui, false);
+                            let shown = egui::ScrollArea::vertical().show(ui, |ui| form.show(ui));
                             *content = shown.content_size.x;
                         });
                 },
@@ -736,7 +757,7 @@ mod tests {
             .with_size(egui::vec2(config::PANEL_WIDTH, 2400.0))
             .build_ui_state(
                 |ui, form: &mut Form| {
-                    egui::ScrollArea::vertical().show(ui, |ui| form.show(ui, false));
+                    egui::ScrollArea::vertical().show(ui, |ui| form.show(ui));
                 },
                 form,
             );

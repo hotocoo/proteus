@@ -616,6 +616,17 @@ impl Gui {
         // default width, which is wider than the panel can give.
         let room = ui.available_width() - config::PANEL_LABEL_ROOM;
         ui.spacing_mut().text_edit_width = room.max(config::PANEL_FIELD_MIN);
+        // Settings keep Save at the panel's foot, below them as they scroll.
+        if panel == Panel::Settings
+            && let Some(form) = self.form.as_mut()
+        {
+            let saved = egui::Panel::bottom(crate::copy::SAVE_BAR_ID)
+                .show(ui, |ui| form.save_bar(ui, true))
+                .inner;
+            if saved == Some(Action::Restart) {
+                effects.push(Effect::Restart);
+            }
+        }
         let shown = egui::ScrollArea::vertical().show(ui, |ui| match panel {
             Panel::Apps => self.apps_panel(ui),
             Panel::Location => self.location_panel(ui),
@@ -1108,7 +1119,7 @@ impl Gui {
             }
             return;
         };
-        match form.show(ui, true) {
+        match form.show(ui) {
             Some(Action::Restart) => effects.push(Effect::Restart),
             Some(Action::FactoryReset) => effects.push(Effect::FactoryReset),
             None => {}
@@ -1474,6 +1485,25 @@ mod tests {
             crate::style::review(&mut harness, &format!("window-{label}"));
             gui = harness.into_state();
         }
+        // Before Android's first frame, with the toolbar's handle out at the picture's edge.
+        let [width, height] = config::TOOLBAR_HANDLE_SIZE;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(390.0, 600.0))
+            .build_ui(|ui| {
+                egui::CentralPanel::default().show(ui, |ui| style::starting(ui, text::STARTING));
+                egui::Area::new(egui::Id::unique("review handle"))
+                    .fixed_pos(egui::pos2(390.0 - width, 300.0 - height / 2.0))
+                    .show(ui.ctx(), |ui| {
+                        style::handle(
+                            ui,
+                            egui::vec2(width, height),
+                            icons::CHEVRON_LEFT,
+                            text::TOOLBAR_HANDLE,
+                            text::TOOLBAR_HANDLE_HINT,
+                        );
+                    });
+            });
+        crate::style::review(&mut harness, "window-starting");
     }
 
     #[test]

@@ -365,6 +365,10 @@ pub const LAUNCHER_HEADER_ID: &str = "launcher header";
 pub const TOOLBAR_ID: &str = "toolbar";
 pub const TOOLBAR_HANDLE_ID: &str = "toolbar handle";
 pub const PANEL_ID: &str = "panel";
+pub const NEW_INSTANCE_ID: &str = "new instance";
+pub const DELETE_ID: &str = "delete instance";
+pub const RESET_ID: &str = "factory reset";
+pub const SAVE_BAR_ID: &str = "save bar";
 pub const STATUS_ID: &str = "status";
 
 pub fn window_failed(err: &dyn Display) -> String {
@@ -666,9 +670,9 @@ pub const CTL_BAD_SYNC: &str = "only input commands can be synced";
 pub mod gui {
     use std::path::Path;
 
-    pub const TOOLBAR_HANDLE: &str = "«";
+    pub const TOOLBAR_HANDLE: &str = "Show the toolbar";
     pub const TOOLBAR_HANDLE_HINT: &str = "Show the toolbar beside the screen (Cmd+\\)";
-    pub const TOOLBAR_HANDLE_OPEN: &str = "»";
+    pub const TOOLBAR_HANDLE_OPEN: &str = "Hide the toolbar";
     pub const TOOLBAR_HANDLE_OPEN_HINT: &str = "Hide the toolbar (Cmd+\\)";
 
     pub const BACK: &str = "Back";
@@ -720,7 +724,9 @@ pub mod gui {
     pub const LAUNCHER_SUBTITLE: &str =
         "Each instance is a phone of its own: its own apps, data and settings.";
     pub const INSTANCES: &str = "Instances";
-    pub const NO_INSTANCES: &str = "None yet. Make one below from an Android image folder.";
+    pub const NO_INSTANCES_TITLE: &str = "No instances yet";
+    pub const NO_INSTANCES: &str = "None yet. Make one from an Android image folder.";
+    pub const CANCEL_NEW: &str = "Cancel";
     pub const RUNNING: &str = "Running";
     pub const STOPPED: &str = "Stopped";
     pub const START: &str = "Start";
@@ -873,6 +879,7 @@ pub mod gui {
         )
     }
     pub const FACTORY_RESET: &str = "Factory reset…";
+    pub const RESET_TITLE: &str = "Factory reset";
     pub const RESET_SURE: &str = "Every app and file in this instance will be deleted.";
     pub const RESET_CONFIRM: &str = "Erase everything";
     pub const KEEP: &str = "Keep";

@@ -33,6 +33,10 @@ SVG = {
     'key': '<circle cx="7.5" cy="12" r="4"/><path d="M11.5 12h9M17 12v3.5M20.5 12v2.5"/>',
     'image': '<path d="M3.5 4.5h17v15h-17zM3.5 16l5-5 4 4 2.5-2.5 5.5 5.5"/><circle cx="15.5" cy="9" r="1.5"/>',
     'sliders': '<path d="M3.5 7h9.5M17 7h3.5M3.5 17h3.5M11 17h9.5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+    'chevron-left': '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+    'chevron-right': '<path d="M9.5 5.5l6.5 6.5-6.5 6.5"/>',
+    'phone': '<path d="M7 2.5h10v19H7zM10.5 5h3M11 18.5h2"/>',
+    'temple': '<path d="M3 9l9-5 9 5zM3.5 9h17M6 11v7M10 11v7M14 11v7M18 11v7M4 18.5h16M3 20.5h18"/>',
 }
 
 # Points per curve when flattening: enough that a 24 px icon shows no facets.

@@ -471,7 +471,8 @@ pub const PRESET_HOST_MEMORY_SHARE: u64 = 2;
 pub const EDITOR_MARKER_RADIUS: f32 = 18.0;
 pub const EDITOR_STROKE: f32 = 2.0;
 pub const EDITOR_LABEL_SIZE: f32 = 13.0;
-pub const EDITOR_MARKER_RGBA: [u8; 4] = [30, 110, 220, 190];
+// Obsidian's raised surface, mostly opaque, so the gold edge and ink label read on any game.
+pub const EDITOR_MARKER_RGBA: [u8; 4] = [0x18, 0x16, 0x13, 0xd8];
 pub const EDITOR_STICK_RADIUS: u32 = 100;
 /// How far a new camera area reaches from its middle, in guest pixels: room for a long drag.
 pub const EDITOR_LOOK_RADIUS: u32 = 300;
@@ -1481,58 +1482,127 @@ mod tests {
 /// They follow the Hesperides design system (1.2), its Obsidian theme: colours are its tokens
 /// (tokens.json), and the mixes it writes as `color-mix(in oklab, …)` computed to sRGB.
 pub mod style {
-    // Grounds, deepest to highest.
-    pub const BG: [u8; 3] = [0x0b, 0x0a, 0x09];
-    pub const BG_SUNKEN: [u8; 3] = [0x06, 0x06, 0x05];
-    pub const SURFACE: [u8; 3] = [0x11, 0x10, 0x0e];
-    pub const SURFACE_RAISED: [u8; 3] = [0x18, 0x16, 0x13];
-    pub const SURFACE_OVERLAY: [u8; 3] = [0x21, 0x1e, 0x1a];
-    // Hairlines: decorative, structural, and the 3:1 edge of a control; gold for ornament only.
-    pub const LINE_FAINT: [u8; 3] = [0x22, 0x1f, 0x1b];
-    pub const LINE: [u8; 3] = [0x34, 0x30, 0x2a];
-    pub const LINE_STRONG: [u8; 3] = [0x7a, 0x72, 0x66];
-    pub const LINE_GILT: [u8; 3] = [0x6a, 0x51, 0x29];
-    /// The lit upper edge and the shaded lower edge of raised things (white and black, RGBA).
-    pub const LINE_HIGHLIGHT: [u8; 4] = [0xff, 0xff, 0xff, 0x14];
-    pub const LINE_SHADE: [u8; 4] = [0x00, 0x00, 0x00, 0x99];
-    // Text.
-    pub const INK: [u8; 3] = [0xf2, 0xec, 0xdf];
-    pub const INK_MUTED: [u8; 3] = [0xb5, 0xac, 0x9c];
-    pub const INK_SUBTLE: [u8; 3] = [0x8f, 0x87, 0x78];
-    // Champagne gold: text and rules, its hover, and the tinted ground of a selection.
-    pub const ACCENT: [u8; 3] = [0xdc, 0xc0, 0x86];
-    pub const ACCENT_STRONG: [u8; 3] = [0xea, 0xd6, 0xa8];
-    pub const ACCENT_SOFT: [u8; 3] = [0x2a, 0x21, 0x15];
-    // The primary action's fill, its hover and the label on it.
-    pub const ACTION: [u8; 3] = [0xd8, 0xbc, 0x85];
-    pub const ACTION_HOVER: [u8; 3] = [0xe7, 0xd1, 0xa3];
-    pub const ON_ACTION: [u8; 3] = [0x15, 0x11, 0x0b];
-    // Status: patina for good, cinnabar for removal.
-    pub const SUCCESS: [u8; 3] = [0x8f, 0xc7, 0xb3];
-    pub const DANGER: [u8; 3] = [0xeb, 0x9a, 0x84];
-    pub const DANGER_SOFT: [u8; 3] = [0x2b, 0x13, 0x0d];
-    pub const ON_DANGER: [u8; 3] = [0x1a, 0x0a, 0x06];
-    /// A quiet removal's edge: 55% cinnabar into the control edge.
-    pub const DANGER_EDGE: [u8; 3] = [0xb8, 0x88, 0x77];
-    /// A button under the pointer: 12% gold into the raised surface.
-    pub const BUTTON_HOVER: [u8; 3] = [0x2c, 0x27, 0x1f];
-    /// The ink veil over a quiet control under the pointer: 7% ink into the surface.
-    pub const VEIL: [u8; 3] = [0x1d, 0x1c, 0x19];
-    // Depth: the top and foot of each material's gradient (gradient-plinth, -chrome, -well,
-    // -action), and where the plinth's middle stop sits.
-    pub const PLINTH_TOP: [u8; 3] = [0x21, 0x1f, 0x1b];
-    pub const PLINTH_FOOT: [u8; 3] = [0x12, 0x11, 0x0e];
+    /// One theme's colours: grounds, hairlines, text, gold, the primary action, status, and the
+    /// tops and feet of the depth gradients. RGB, except the two edge tints (RGBA).
+    pub struct Palette {
+        pub bg_sunken: [u8; 3],
+        pub surface: [u8; 3],
+        pub surface_raised: [u8; 3],
+        pub surface_overlay: [u8; 3],
+        pub line_faint: [u8; 3],
+        pub line: [u8; 3],
+        pub line_strong: [u8; 3],
+        /// The lit upper edge and the shaded lower edge of raised things.
+        pub line_highlight: [u8; 4],
+        pub line_shade: [u8; 4],
+        pub ink: [u8; 3],
+        pub ink_muted: [u8; 3],
+        pub ink_subtle: [u8; 3],
+        /// Gold as text and rules, its hover, and the tinted ground of a selection.
+        pub accent: [u8; 3],
+        pub accent_strong: [u8; 3],
+        pub accent_soft: [u8; 3],
+        /// The primary action's fill, its hover and the label on it.
+        pub action: [u8; 3],
+        pub action_hover: [u8; 3],
+        pub on_action: [u8; 3],
+        /// Patina for good, cinnabar for removal.
+        pub success: [u8; 3],
+        pub danger: [u8; 3],
+        pub danger_soft: [u8; 3],
+        pub on_danger: [u8; 3],
+        /// A quiet removal's edge: 55% cinnabar into the control edge.
+        pub danger_edge: [u8; 3],
+        /// A button under the pointer: 12% gold into the raised surface.
+        pub button_hover: [u8; 3],
+        /// A quiet control under the pointer: 7% ink into the surface.
+        pub veil: [u8; 3],
+        /// The plinth lit from above (6% white), shaded at its foot (30% sunken ground), and a
+        /// well's shaded floor (60% sunken ground).
+        pub plinth_top: [u8; 3],
+        pub plinth_foot: [u8; 3],
+        pub well_top: [u8; 3],
+        /// What shadows are cast in (black, or warm umber by day) and how strongly: a resting
+        /// card, a floating menu or tooltip, a window or dialog.
+        pub shadow: [u8; 3],
+        pub shadow_alpha: [u8; 3],
+    }
+
+    /// Obsidian, the dark theme: the design system's tokens, with its oklab mixes computed.
+    pub const OBSIDIAN: Palette = Palette {
+        bg_sunken: [0x06, 0x06, 0x05],
+        surface: [0x11, 0x10, 0x0e],
+        surface_raised: [0x18, 0x16, 0x13],
+        surface_overlay: [0x21, 0x1e, 0x1a],
+        line_faint: [0x22, 0x1f, 0x1b],
+        line: [0x34, 0x30, 0x2a],
+        line_strong: [0x7a, 0x72, 0x66],
+        line_highlight: [0xff, 0xff, 0xff, 0x14],
+        line_shade: [0x00, 0x00, 0x00, 0x99],
+        ink: [0xf2, 0xec, 0xdf],
+        ink_muted: [0xb5, 0xac, 0x9c],
+        ink_subtle: [0x8f, 0x87, 0x78],
+        accent: [0xdc, 0xc0, 0x86],
+        accent_strong: [0xea, 0xd6, 0xa8],
+        accent_soft: [0x2a, 0x21, 0x15],
+        action: [0xd8, 0xbc, 0x85],
+        action_hover: [0xe7, 0xd1, 0xa3],
+        on_action: [0x15, 0x11, 0x0b],
+        success: [0x8f, 0xc7, 0xb3],
+        danger: [0xeb, 0x9a, 0x84],
+        danger_soft: [0x2b, 0x13, 0x0d],
+        on_danger: [0x1a, 0x0a, 0x06],
+        danger_edge: [0xb8, 0x88, 0x77],
+        button_hover: [0x2c, 0x27, 0x1f],
+        veil: [0x1d, 0x1c, 0x19],
+        plinth_top: [0x23, 0x21, 0x1e],
+        plinth_foot: [0x12, 0x11, 0x0e],
+        well_top: [0x0d, 0x0c, 0x0a],
+        shadow: [0x00, 0x00, 0x00],
+        shadow_alpha: [0x99, 0xb3, 0xcc],
+    };
+
+    /// Ivory, its daylight twin, used when the system is in light mode.
+    pub const IVORY: Palette = Palette {
+        bg_sunken: [0xe9, 0xe0, 0xcf],
+        surface: [0xf9, 0xf5, 0xec],
+        surface_raised: [0xfd, 0xfb, 0xf6],
+        surface_overlay: [0xfd, 0xfb, 0xf6],
+        line_faint: [0xe4, 0xdb, 0xcb],
+        line: [0xd2, 0xc6, 0xb1],
+        line_strong: [0x8a, 0x80, 0x70],
+        line_highlight: [0xff, 0xff, 0xff, 0xcc],
+        line_shade: [0x3a, 0x2c, 0x14, 0x1f],
+        ink: [0x17, 0x14, 0x0f],
+        ink_muted: [0x57, 0x4f, 0x43],
+        ink_subtle: [0x6e, 0x65, 0x58],
+        accent: [0x7c, 0x5e, 0x2b],
+        accent_strong: [0x5f, 0x47, 0x20],
+        accent_soft: [0xef, 0xe2, 0xc4],
+        action: [0x0b, 0x0a, 0x09],
+        action_hover: [0x2a, 0x26, 0x21],
+        on_action: [0xf4, 0xe9, 0xcf],
+        success: [0x2a, 0x65, 0x53],
+        danger: [0x95, 0x35, 0x22],
+        danger_soft: [0xf6, 0xdf, 0xd6],
+        on_danger: [0xfd, 0xfb, 0xf6],
+        danger_edge: [0x93, 0x5a, 0x47],
+        button_hover: [0xed, 0xe7, 0xdd],
+        veil: [0xe7, 0xe3, 0xda],
+        plinth_top: [0xfd, 0xfb, 0xf7],
+        plinth_foot: [0xf7, 0xf3, 0xea],
+        well_top: [0xf1, 0xeb, 0xdf],
+        shadow: [0x3a, 0x2c, 0x14],
+        shadow_alpha: [0x26, 0x33, 0x40],
+    };
+
+    /// Where the plinth's middle stop sits, down its height.
     pub const PLINTH_MIDDLE: f32 = 0.48;
-    pub const CHROME_TOP: [u8; 3] = [0x16, 0x15, 0x13];
-    pub const CHROME_FOOT: [u8; 3] = [0x0c, 0x0b, 0x09];
-    pub const WELL_TOP: [u8; 3] = [0x0d, 0x0c, 0x0a];
-    pub const ACTION_TOP: [u8; 3] = [0xde, 0xc5, 0x96];
-    pub const ACTION_FOOT: [u8; 3] = [0xbc, 0xa3, 0x73];
-    /// Shadows as egui draws them (offset, blur, spread, black at this alpha): a resting raised
-    /// card (shadow-1), a floating menu or tooltip (shadow-2), a window or dialog (shadow-3).
-    pub const SHADOW_REST: ([i8; 2], u8, u8, u8) = ([0, 2], 6, 0, 0x99);
-    pub const SHADOW_FLOAT: ([i8; 2], u8, u8, u8) = ([0, 8], 22, 0, 0xb3);
-    pub const SHADOW_WINDOW: ([i8; 2], u8, u8, u8) = ([0, 18], 44, 0, 0xcc);
+    /// Shadows as egui draws them (offset, blur, spread): a resting card, a floating menu or
+    /// tooltip, a window or dialog. Their strength is the palette's.
+    pub const SHADOW_REST: ([i8; 2], u8, u8) = ([0, 2], 6, 0);
+    pub const SHADOW_FLOAT: ([i8; 2], u8, u8) = ([0, 8], 22, 0);
+    pub const SHADOW_WINDOW: ([i8; 2], u8, u8) = ([0, 18], 44, 0);
     pub const STROKE: f32 = 1.0;
     /// The keyboard focus ring and the text cursor (border-focus).
     pub const FOCUS_STROKE: f32 = 2.0;
@@ -1553,6 +1623,20 @@ pub mod style {
     /// Medium for buttons, DM Mono for figures, Cinzel for inscriptions.
     pub const HEADING_SIZE: f32 = 22.0;
     pub const SECTION_TITLE_SIZE: f32 = 20.0;
+    /// An empty state's or a dialog's heading.
+    pub const DISPLAY_SIZE: f32 = 28.0;
+    /// A dialog: its width and the room inside its edge.
+    pub const DIALOG_WIDTH: f32 = 420.0;
+    pub const DIALOG_PAD: i8 = 24;
+    /// The starting screen: the loader's size and how tall the loader and words stand together.
+    pub const SPINNER_SIZE: f32 = 36.0;
+    pub const STARTING_HEIGHT: f32 = 90.0;
+    /// An empty list: the size of the drawing in its niche.
+    pub const EMPTY_ICON_SIZE: f32 = 40.0;
+    /// An instance's card: the launcher lays them two to a row.
+    pub const CARDS_PER_ROW: usize = 2;
+    /// Frames a review render runs before it is taken (`style::review`).
+    pub const REVIEW_FRAMES: usize = 4;
     pub const BODY_SIZE: f32 = 14.0;
     pub const BUTTON_SIZE: f32 = 13.0;
     pub const SMALL_SIZE: f32 = 12.0;

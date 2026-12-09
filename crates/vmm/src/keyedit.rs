@@ -325,7 +325,10 @@ impl Editor {
             crate::config::EDITOR_MARKER_RGBA[2],
             crate::config::EDITOR_MARKER_RGBA[3],
         );
-        let stroke = Stroke::new(crate::config::EDITOR_STROKE, Color32::WHITE);
+        // Gold on obsidian whatever the window's theme: the markers lie over the game.
+        let gold = crate::style::color(crate::config::style::OBSIDIAN.accent);
+        let ink = crate::style::color(crate::config::style::OBSIDIAN.ink);
+        let stroke = Stroke::new(crate::config::EDITOR_STROKE, gold);
         // The picture takes clicks first; markers, made after it, sit on top and take drags.
         let response = ui.interact(rect, egui::Id::unique(OVERLAY_ID), egui::Sense::click());
         if response.clicked()
@@ -356,7 +359,7 @@ impl Editor {
                 egui::Align2::CENTER_CENTER,
                 short_name(&tap.key),
                 label.clone(),
-                Color32::WHITE,
+                ink,
             );
         }
         for (index, stick) in self.map.stick.iter_mut().enumerate() {
@@ -385,7 +388,7 @@ impl Editor {
                     egui::Align2::CENTER_CENTER,
                     short_name(key),
                     label.clone(),
-                    Color32::WHITE,
+                    ink,
                 );
             }
         }
@@ -406,7 +409,7 @@ impl Editor {
                 egui::Align2::CENTER_CENTER,
                 text::LOOK_MARK,
                 label.clone(),
-                Color32::WHITE,
+                ink,
             );
         }
     }
