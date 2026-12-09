@@ -58,6 +58,10 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   disk work in the background (an instance with 101 GB in use went from 211 GB to 101 GB on disk).
   Needs a host disk that can free part of a file (APFS on a Mac, ext4 or XFS on Linux); not yet on
   Windows.
+- **Storage size, up or down, apps kept.** **Settings, Storage** goes as high as the computer's disk
+  can hold for the instance. A bigger size is grown into at the next start (this needs the writable system); a smaller one shrinks
+  Android's data while it runs, and the rest is given back at the next start. Android refuses a
+  shrink its files do not fit in, and then nothing changes.
 - **Blocking ads and trackers** is yours to turn on: add a blocklist file (plain domains, hosts or
   adblock format, such as the lists of the StevenBlack or HaGeZi projects) under **Settings, Network**.
   Blocking a game's own servers can break its login or updates, and nothing here hides the emulator
