@@ -633,6 +633,9 @@ pub const GROW_MIN_BLOCKS: u64 = 4096;
 pub const SETUP_POLL: Duration = Duration::from_secs(2);
 /// How often Android's file cache is checked and, when too big, dropped.
 pub const CACHE_TRIM_PERIOD: Duration = Duration::from_secs(60);
+/// How long memory in zram must go untouched before it leaves RAM for the SSD (see
+/// `setup::ZRAM_WRITEBACK`): long enough that a game in front does not read it back mid-play.
+pub const ZRAM_WRITEBACK_PERIOD: Duration = Duration::from_secs(600);
 /// Android's file cache is dropped once it holds more than one part in this many of guest RAM.
 /// One sixteenth (512 MB of 8 GB): the host already caches the disk images, so the guest's copy
 /// mostly doubles it, and only the inactive part is ever dropped.
