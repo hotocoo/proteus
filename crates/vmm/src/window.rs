@@ -222,22 +222,25 @@ fn handle_wanted(inside: f32, shown: bool, busy: bool) -> bool {
 /// it: where it is drawn, and whether it was clicked.
 fn toolbar_handle_ui(ui: &egui::Ui, edge: egui::Rect, open: bool) -> (egui::Rect, bool) {
     let [width, height] = crate::config::TOOLBAR_HANDLE_SIZE;
-    let (label, hint) = if open {
+    let (icon, label, hint) = if open {
         (
+            crate::style::icons::CHEVRON_RIGHT,
             copy::gui::TOOLBAR_HANDLE_OPEN,
             copy::gui::TOOLBAR_HANDLE_OPEN_HINT,
         )
     } else {
-        (copy::gui::TOOLBAR_HANDLE, copy::gui::TOOLBAR_HANDLE_HINT)
+        (
+            crate::style::icons::CHEVRON_LEFT,
+            copy::gui::TOOLBAR_HANDLE,
+            copy::gui::TOOLBAR_HANDLE_HINT,
+        )
     };
     let response = egui::Area::new(ui.scope_id().with(copy::TOOLBAR_HANDLE_ID))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::RIGHT_CENTER)
         .fixed_pos(edge.right_center())
         .show(ui.ctx(), |ui| {
-            ui.add_sized([width, height], egui::Button::new(label))
-                .on_hover_text(hint)
-                .clicked()
+            crate::style::handle(ui, egui::vec2(width, height), icon, label, hint).clicked()
         });
     (response.response.rect, response.inner)
 }
@@ -928,7 +931,7 @@ impl App {
                         }
                     }
                     _ => {
-                        ui.centered_and_justified(|ui| ui.label(copy::gui::STARTING));
+                        crate::style::starting(ui, copy::gui::STARTING);
                     }
                 }
             });
