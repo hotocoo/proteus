@@ -17,7 +17,7 @@ use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
     GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
     GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT,
-    SHADER_CACHE_BYTES, ZRAM_WRITEBACK_PERIOD,
+    SHADER_CACHE_BYTES, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::session::PowerSwitch;
@@ -141,31 +141,25 @@ const ANON_ONLY_SWAPPINESS: u32 = 200;
 /// back into memory, the device is reset, and swap comes back on at the same size):
 /// - zstd instead of the image's lz4: in Wuthering Waves 2.3 times smaller rather than 1.9, at a
 ///   few microseconds more per page read back. A kernel without zstd keeps what it has.
-/// - a backing file on the data disk (`ZRAM_BACKING`, through a loop device), so memory nobody
-///   touched for a long while can leave RAM for the SSD (`zram_writeback`). Pages go there still
-///   compressed (`compressed_writeback`), and the file is compressed by f2fs too: 138 MB of
-///   written-back pages took 75 MB of the host's disk. The file is made again at every boot.
+/// - a backing partition of its own (`config::SWAP_PARTITION`), so memory nobody touched for a
+///   long while can leave RAM for the SSD (`ZRAM_WRITEBACK`). Pages go there still compressed
+///   (`compressed_writeback`), one 4 KiB slot each.
 fn zram_setup() -> String {
-    let dir = ZRAM_BACKING.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let swap = format!("/dev/block/by-name/{SWAP_PARTITION}");
     format!(
-        "su 0 sh -c 'z=/sys/block/zram0; [ -e $z/disksize ] || exit 0; \
+        "su 0 sh -c 'z=/sys/block/zram0; [ -e $z/disksize ] || exit 0; rm -rf {OLD_BACKING_DIR}; \
          zstd=; grep -q zstd $z/comp_algorithm && ! grep -q \"\\[zstd\\]\" $z/comp_algorithm && \
-         zstd=1; back=; [ -e $z/backing_dev ] && grep -q none $z/backing_dev && back=1; \
-         [ -n \"$zstd$back\" ] || exit 0; \
+         zstd=1; back=; [ -e $z/backing_dev ] && [ -b {swap} ] && grep -q none $z/backing_dev && \
+         back=1; [ -n \"$zstd$back\" ] || exit 0; \
          size=$(cat $z/disksize); swapoff /dev/block/zram0 || exit 0; echo 1 > $z/reset; \
          [ -n \"$zstd\" ] && echo zstd > $z/comp_algorithm; \
-         if [ -n \"$back\" ]; then mkdir -p {dir} && chmod 700 {dir} && \
-         chattr +c {dir} 2>/dev/null; rm -f {ZRAM_BACKING}; (umask 077; truncate -s $size \
-         {ZRAM_BACKING}) && \
-         l=$(losetup -fs {ZRAM_BACKING}) && echo $l > $z/backing_dev && \
-         echo 1 > $z/compressed_writeback 2>/dev/null; fi; \
+         [ -n \"$back\" ] && echo {swap} > $z/backing_dev && \
+         echo 1 > $z/compressed_writeback 2>/dev/null; \
          echo $size > $z/disksize; mkswap /dev/block/zram0 >/dev/null && swapon /dev/block/zram0'"
     )
 }
-/// Where zram's backing file lives: in Proteus's own folder, made again at every boot. Never
-/// under `/data/per_boot`: init empties that as the system user at every boot, cannot remove a
-/// file root made there, and restarts into recovery when it fails, which no boot then gets past.
-const ZRAM_BACKING: &str = "/data/proteus/zram/backing";
+/// Where a test build kept zram's backing file, on /data; gone from every boot now.
+const OLD_BACKING_DIR: &str = "/data/proteus/zram";
 /// Moves zram pages nobody touched since the last run to the SSD, then marks every page as
 /// untouched for the next run; the emulator runs it every `ZRAM_WRITEBACK_PERIOD`, so what leaves
 /// RAM was idle for at least that long. A write-back of 128,000 pages took 0.3 s. Nothing happens
@@ -832,12 +826,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zram_backing_stays_out_of_the_folder_init_empties_at_boot() {
-        // A root-made file there sent Android into recovery at every boot.
-        assert!(!ZRAM_BACKING.starts_with("/data/per_boot/"));
-        assert!(zram_setup().contains(&format!("rm -f {ZRAM_BACKING}")));
-        // It holds every app's swapped memory: root's alone.
-        assert!(zram_setup().contains("chmod 700") && zram_setup().contains("umask 077"));
+    fn zram_writes_back_to_its_own_partition_never_a_file_on_data() {
+        // A loop file on /data kept Android from unmounting it at shutdown.
+        let setup = zram_setup();
+        assert!(setup.contains(&format!(
+            "echo /dev/block/by-name/{SWAP_PARTITION} > $z/backing_dev"
+        )));
+        assert!(!setup.contains("losetup") && setup.contains(&format!("rm -rf {OLD_BACKING_DIR}")));
         assert!(ZRAM_WRITEBACK.contains("echo idle > $z/writeback; echo all > $z/idle"));
     }
 

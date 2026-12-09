@@ -39,6 +39,9 @@ enum Contents {
     Scratch { file: &'static str, bytes: u64 },
     /// As `Scratch`, sized by the user.
     Userdata { file: &'static str },
+    /// A file in the data directory made empty at every start, so the host gets back the space
+    /// its last run wrote; for what is worth nothing after a restart.
+    Fresh { file: &'static str, bytes: u64 },
 }
 
 /// The disk layout, in order. Names are what Android's fstab and verified boot look up under
@@ -128,6 +131,14 @@ const PARTITIONS: &[(&str, Contents)] = &[
         "userdata",
         Contents::Userdata {
             file: USERDATA_FILE,
+        },
+    ),
+    // After every partition Android's own layout has, so none of theirs is renumbered.
+    (
+        crate::config::SWAP_PARTITION,
+        Contents::Fresh {
+            file: "swap.img",
+            bytes: crate::config::SWAP_PARTITION_BYTES,
         },
     ),
 ];
@@ -351,6 +362,22 @@ fn scratch(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
     Ok(disk)
 }
 
+/// A partition whose contents never outlive a run: the file is emptied (its space goes back to
+/// the host) and made `bytes` long again, sparse.
+fn fresh(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(file_error(path))?;
+    file.set_len(bytes).map_err(file_error(path))?;
+    let mut disk = Disk::from_file(file, bytes, true);
+    disk.pad_to(SECTOR);
+    Ok(disk)
+}
+
 /// The data partition: made at `bytes`, or grown to it when it is smaller. Android grows its
 /// filesystem into the new room itself, at its next boot (`guest/f2fs-resize`, installed by
 /// setup). It is cut down to `bytes` only once Android has shrunk its filesystem to fit and setup
@@ -487,6 +514,7 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
                 image(&path)?
             }
             Contents::Scratch { file, bytes } => scratch(&options.data.join(file), *bytes)?,
+            Contents::Fresh { file, bytes } => fresh(&options.data.join(file), *bytes)?,
             Contents::Userdata { file } => {
                 userdata(&options.data.join(file), options.userdata_bytes)?
             }
@@ -619,6 +647,16 @@ mod tests {
         assert_eq!(len(&path), 8 * MIB);
         assert_eq!(&std::fs::read(&path).unwrap()[..4], b"kept");
         assert!(!shrunk.exists());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_swap_partition_starts_empty_at_every_start() {
+        let path = std::env::temp_dir().join(format!("proteus-fresh-{}", std::process::id()));
+        std::fs::write(&path, b"last run").unwrap();
+        let disk = fresh(&path, 4 * MIB).unwrap();
+        assert_eq!(disk.len(), 4 * MIB);
+        assert!(std::fs::read(&path).unwrap().iter().all(|byte| *byte == 0));
         let _ = std::fs::remove_file(&path);
     }
 
