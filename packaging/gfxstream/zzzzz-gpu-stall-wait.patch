@@ -1,0 +1,46 @@
+diff --git a/host/vulkan/compositor_vk.cpp b/host/vulkan/compositor_vk.cpp
+index 76f7844..b8df036 100644
+--- a/host/vulkan/compositor_vk.cpp
++++ b/host/vulkan/compositor_vk.cpp
+@@ -1696,8 +1696,10 @@ CompositorVk::CompositionFinishedWaitable CompositorVk::compose(
+ 
+             VkResult res = m_vk.vkWaitForFences(m_vkDevice, 1, &composeCompleteFence, VK_TRUE,
+                                                 kVkWaitForFencesTimeoutNsecs);
+-            if (res == VK_TIMEOUT) {
+-                // Retry. If device lost, hopefully this returns immediately.
++            // Proteus: another app on the Mac can stall the GPU (Metal's own watchdog ends its work
++            // after about 10 s), so keep waiting a while instead of aborting the VM.
++            for (int tries = 0; res == VK_TIMEOUT && tries < kGpuStallWaitTries; tries++) {
++                GFXSTREAM_ERROR("CompositorVk::compose: the GPU is busy elsewhere; still waiting");
+                 res = m_vk.vkWaitForFences(m_vkDevice, 1, &composeCompleteFence, VK_TRUE,
+                                            kVkWaitForFencesTimeoutNsecs);
+             }
+diff --git a/host/vulkan/compositor_vk.h b/host/vulkan/compositor_vk.h
+index 4ed6582..77c2578 100644
+--- a/host/vulkan/compositor_vk.h
++++ b/host/vulkan/compositor_vk.h
+@@ -89,6 +89,8 @@ namespace vk {
+ static constexpr const uint32_t kMaxLayersPerFrame = 48;
+ static constexpr const uint32_t kMaxImmediateDrawsPerFrame = 16;
+ static const uint64_t kVkWaitForFencesTimeoutNsecs = 5ULL * 1000ULL * 1000ULL * 1000ULL;
++// Proteus: further waits on a stalled GPU before giving up (see the waits on the fences).
++static constexpr int kGpuStallWaitTries = 12;
+ 
+ // Base used to grant visibility to members to the vk_util::* helper classes.
+ struct CompositorVkBase : public vk_util::MultiCrtp<CompositorVkBase,         //
+diff --git a/host/vulkan/display_vk.cpp b/host/vulkan/display_vk.cpp
+index f1a7b4a..b7d4e2a 100644
+--- a/host/vulkan/display_vk.cpp
++++ b/host/vulkan/display_vk.cpp
+@@ -801,7 +801,10 @@ DisplayVk::PostResult DisplayVk::postImpl(const Post& postCmd) {
+                                            imResources]() mutable {
+             VkResult res = m_vk.vkWaitForFences(m_vkDevice, 1, &postCompleteFence, VK_TRUE,
+                                                 kVkWaitForFencesTimeoutNsecs);
+-            if (res == VK_TIMEOUT) {
++            // Proteus: another app on the Mac can stall the GPU (Metal's own watchdog ends its work
++            // after about 10 s), so keep waiting a while instead of aborting the VM.
++            for (int tries = 0; res == VK_TIMEOUT && tries < kGpuStallWaitTries; tries++) {
++                GFXSTREAM_ERROR("DisplayVk::post: the GPU is busy elsewhere; still waiting");
+                 // Retry. If device lost, hopefully this returns immediately.
+                 res = m_vk.vkWaitForFences(m_vkDevice, 1, &postCompleteFence, VK_TRUE,
+                                            kVkWaitForFencesTimeoutNsecs);
