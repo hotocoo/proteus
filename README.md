@@ -52,6 +52,12 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   services and the on-device ad and learning services behind them, remote key provisioning (which
   calls Google's servers), device-lock financing, printing, screensavers, satellite messaging and
   demo apps. `proteus ctl <instance> shell pm enable <package>` brings one back.
+- **Storage that shrinks.** Space Android frees (an uninstalled game, a deleted download) is given
+  back to the Mac within seconds, so the instance's file on disk holds about what Android uses. The
+  first start after updating from an older version tidies the space freed before: a few minutes of
+  disk work in the background (an instance with 101 GB in use went from 211 GB to 101 GB on disk).
+  Needs a host disk that can free part of a file (APFS on a Mac, ext4 or XFS on Linux); not yet on
+  Windows.
 - **Blocking ads and trackers** is yours to turn on: add a blocklist file (plain domains, hosts or
   adblock format, such as the lists of the StevenBlack or HaGeZi projects) under **Settings, Network**.
   Blocking a game's own servers can break its login or updates, and nothing here hides the emulator
