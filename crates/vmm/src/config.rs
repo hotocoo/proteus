@@ -399,7 +399,7 @@ pub const MATCH_REFRESH_IN_FULLSCREEN: bool = true;
 pub const TOOLBAR_MARGIN: f32 = 6.0;
 pub const PANEL_WIDTH: f32 = 340.0;
 /// Room a panel row keeps beside a text field for its label or button, and the narrowest field.
-pub const PANEL_LABEL_ROOM: f32 = 110.0;
+pub const PANEL_LABEL_ROOM: f32 = 120.0;
 pub const PANEL_FIELD_MIN: f32 = 80.0;
 /// Rows the macro editor shows.
 pub const MACRO_EDITOR_ROWS: usize = 12;

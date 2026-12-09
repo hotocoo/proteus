@@ -2418,6 +2418,8 @@ mod tests {
                 },
                 (gui, None),
             );
+        // In the windows' theme, whose fonts and sizes decide what fits.
+        crate::style::apply(&harness.ctx);
         harness.run();
         let (panel, right) = harness.state().1.unwrap();
         assert!(
@@ -2447,6 +2449,8 @@ mod tests {
                 },
                 (gui, None),
             );
+        // In the windows' theme, whose fonts and sizes decide what fits.
+        crate::style::apply(&harness.ctx);
         harness.run();
         let (toolbar, area) = harness.state().1.unwrap();
         assert!(

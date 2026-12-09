@@ -137,7 +137,7 @@ fn visuals() -> egui::Visuals {
     visuals.selection.bg_fill = color(tune::ACCENT_SOFT);
     visuals.selection.stroke = Stroke::new(tune::STROKE, color(tune::ACCENT));
     visuals.text_cursor.stroke = Stroke::new(tune::FOCUS_STROKE, color(tune::ACCENT));
-    // A slider is a gold run up to a round thumb.
+    // A slider's run up to its round thumb is tinted gold.
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
     let radius = CornerRadius::same(tune::RADIUS);

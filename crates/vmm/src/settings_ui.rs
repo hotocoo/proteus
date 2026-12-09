@@ -681,7 +681,7 @@ mod tests {
         let form = Form::open_in(root.clone(), "phone").unwrap();
         // Laid out as the window's Settings panel lays it out.
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1200.0, 2400.0))
+            .with_size(egui::vec2(1200.0, 3200.0))
             .build_ui_state(
                 |ui, (form, inner, content): &mut (Form, f32, f32)| {
                     egui::Panel::right("panel")
@@ -696,6 +696,8 @@ mod tests {
                 },
                 (form, 0.0, 0.0),
             );
+        // Laid out in the windows' theme: its fonts and padding decide what fits.
+        crate::style::apply(&harness.ctx);
         // A long blocklist path stays inside the panel too.
         harness.state_mut().0.blocklists = format!("/{}/list.txt", "folder".repeat(40));
         harness.run();
