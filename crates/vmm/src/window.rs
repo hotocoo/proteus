@@ -255,6 +255,28 @@ fn toolbar_panel(ui: &mut egui::Ui, gui: &mut Gui, effects: &mut Vec<Effect>) ->
         .rect
 }
 
+/// The toolbar over the picture's right edge, for full screen; returns where it is.
+fn toolbar_overlay(ui: &mut egui::Ui, gui: &mut Gui, effects: &mut Vec<Effect>) -> egui::Rect {
+    let area = ui.max_rect();
+    egui::Area::new(ui.scope_id().with(copy::TOOLBAR_ID))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(area.right_top())
+        .show(ui.ctx(), |ui| {
+            let margin = crate::config::TOOLBAR_MARGIN;
+            egui::Frame::side_top_panel(ui.style())
+                .inner_margin(margin)
+                .stroke(egui::Stroke::NONE)
+                .show(ui, |ui| {
+                    ui.set_width(TOOLBAR_WIDTH - 2.0 * margin);
+                    ui.set_height(area.height() - 2.0 * margin);
+                    egui::ScrollArea::vertical().show(ui, |ui| gui.toolbar(ui, effects));
+                });
+        })
+        .response
+        .rect
+}
+
 /// Whether a press or release of the mouse's back button goes to Android as Back: when the key
 /// map does not take it, and always for the release of a Back Android has down.
 fn back_goes_to_android(taken: bool, pressed: bool, back_down: bool) -> bool {
@@ -480,6 +502,8 @@ struct App {
     /// Whether the toolbar's handle is out at the picture's right edge, and where it was drawn.
     toolbar_handle: bool,
     handle_rect: Option<egui::Rect>,
+    /// Where the toolbar lies over the picture in full screen, if it is out there.
+    overlay_rect: Option<egui::Rect>,
     /// The finger the wheel scrolls with, while there is no key map.
     wheel: crate::wheel::WheelDrag,
     /// Whether Num Lock is on in Android, as far as the keys sent there say.
@@ -634,10 +658,12 @@ impl App {
     fn pointer_pixel(&self) -> Option<(u32, u32)> {
         let (rect, size) = self.picture?;
         let point = self.pointer_points()?;
-        // The toolbar's handle, out over the picture's edge, takes the clicks and the wheel there.
-        if self
-            .handle_rect
-            .is_some_and(|handle| handle.contains(point))
+        // The toolbar's handle, and the toolbar over the picture in full screen, take the clicks
+        // and the wheel there.
+        if [self.handle_rect, self.overlay_rect]
+            .iter()
+            .flatten()
+            .any(|rect| rect.contains(point))
         {
             return None;
         }
@@ -811,6 +837,8 @@ impl App {
         let toolbar_shown = &mut self.toolbar_shown;
         let toolbar_handle = self.toolbar_handle;
         let mut handle_rect = None;
+        let mut overlay_rect = None;
+        let fullscreen = shown.window.fullscreen().is_some();
         let gui = &mut self.gui;
         let texture = &self.picture_texture;
         let editor = &mut self.editor;
@@ -841,15 +869,22 @@ impl App {
             }
             // The toolbar, once asked for, beside the picture's right edge; it takes no room
             // otherwise.
-            if *toolbar_shown {
+            // Full screen cannot widen, and taking the picture's room would make Android change
+            // shape (some games restart for that): there the toolbar lies over the picture's edge.
+            if *toolbar_shown && fullscreen {
+                overlay_rect = Some(toolbar_overlay(ui, gui, &mut effects));
+            } else if *toolbar_shown {
                 toolbar_panel(ui, gui, &mut effects);
             }
             // The pointer at the picture's right edge brings out only a small handle
             // (`reveal_toolbar`); a click on it shows or hides the toolbar, so the toolbar never
             // comes and goes by itself.
             if toolbar_handle {
-                let (rect, clicked) =
-                    toolbar_handle_ui(ui, ui.available_rect_before_wrap(), *toolbar_shown);
+                let mut edge = ui.available_rect_before_wrap();
+                if let Some(overlay) = overlay_rect {
+                    edge.max.x = overlay.left();
+                }
+                let (rect, clicked) = toolbar_handle_ui(ui, edge, *toolbar_shown);
                 handle_rect = Some(rect);
                 if clicked {
                     *toolbar_shown = !*toolbar_shown;
@@ -905,6 +940,7 @@ impl App {
         self.picture = picture;
         self.shown_part = shown_part;
         self.handle_rect = handle_rect;
+        self.overlay_rect = overlay_rect;
         self.space = seen_space;
         for effect in effects {
             self.effect(effect);
@@ -938,7 +974,11 @@ impl App {
         } else {
             0.0
         };
-        let toolbar = if self.toolbar_shown {
+        let fullscreen = self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.window.fullscreen().is_some());
+        let toolbar = if self.toolbar_shown && !fullscreen {
             f64::from(TOOLBAR_WIDTH)
         } else {
             0.0
@@ -970,7 +1010,12 @@ impl App {
     /// so the picture keeps its size (and Android its shape). Says whether it asked for a resize.
     fn fit_side(&mut self) -> bool {
         let side = self.side_width();
-        let Some(shown) = self.shown.as_ref().filter(|_| side != self.side_shown) else {
+        // Full screen keeps its size; the window catches up once it leaves.
+        let Some(shown) = self
+            .shown
+            .as_ref()
+            .filter(|shown| side != self.side_shown && shown.window.fullscreen().is_none())
+        else {
             return false;
         };
         let change = side - self.side_shown;
@@ -2039,6 +2084,7 @@ impl WindowLoop {
             toolbar_shown: false,
             toolbar_handle: false,
             handle_rect: None,
+            overlay_rect: None,
             wheel: crate::wheel::WheelDrag::default(),
             num_lock: false,
             #[cfg(target_os = "macos")]
@@ -2384,6 +2430,36 @@ mod tests {
             assert!(
                 panel.contains_rect(button),
                 "{label} inside the toolbar: {button:?} in {panel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_full_screen_the_toolbar_lies_over_the_right_edge_with_every_button_inside() {
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
+        let gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 900.0))
+            .build_ui_state(
+                |ui, (gui, seen): &mut (Gui, Option<(egui::Rect, egui::Rect)>)| {
+                    let area = ui.max_rect();
+                    *seen = Some((toolbar_overlay(ui, gui, &mut Vec::new()), area));
+                },
+                (gui, None),
+            );
+        harness.run();
+        let (toolbar, area) = harness.state().1.unwrap();
+        assert!(
+            (toolbar.right() - area.right()).abs() <= 1.0
+                && (toolbar.width() - TOOLBAR_WIDTH).abs() <= 1.0
+                && area.contains_rect(toolbar),
+            "inside the right edge, toolbar wide: {toolbar:?} in {area:?}"
+        );
+        for label in [copy::gui::BACK, copy::gui::VOLUME_UP, copy::gui::TURN_RIGHT] {
+            let button = egui_kittest::kittest::Queryable::get_by_label(&harness, label).rect();
+            assert!(
+                toolbar.contains_rect(button),
+                "{label}: {button:?} in {toolbar:?}"
             );
         }
     }
