@@ -364,6 +364,7 @@ pub const LAUNCHER_TITLE: &str = "Proteus";
 pub const LAUNCHER_HEADER_ID: &str = "launcher header";
 pub const TOOLBAR_ID: &str = "toolbar";
 pub const DOCK_ID: &str = "dock";
+pub const SIDE_HEADER_ID: &str = "side header";
 pub const FIGURES_ID: &str = "figures";
 pub const TOOLBAR_HANDLE_ID: &str = "toolbar handle";
 pub const PANEL_ID: &str = "panel";
@@ -983,6 +984,11 @@ pub mod gui {
         "Stops every app's background processes, freeing memory";
     pub const BACKGROUND_CLOSED: &str = "Background apps closed.";
     pub const OPEN: &str = "Open";
+    pub const IN_FRONT: &str = "In front";
+    pub const RESTART: &str = "Restart";
+    pub const RESTART_HINT: &str = "Shut Android down and start it again";
+    /// The side's head when the emulator was started from the command line, not as an instance.
+    pub const NO_INSTANCE_NAME: &str = "Proteus";
     pub const FORCE_STOP: &str = "Force stop";
     pub const RENDER_SCALE: &str = "Render:";
     pub const RENDER_SCALE_HINT: &str = "Draw this game smaller and let Android scale it up: \

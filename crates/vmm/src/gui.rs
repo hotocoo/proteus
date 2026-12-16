@@ -326,6 +326,8 @@ struct Capture {
 }
 
 pub struct Gui {
+    /// The app Android has in front, once the window has heard.
+    pub foreground: Option<String>,
     controller: Arc<Controller>,
     notify: Arc<dyn Fn(Notice) + Send + Sync>,
     /// The instance this window belongs to, if it was started as one.
@@ -379,6 +381,7 @@ impl Gui {
             .join(config::MACROS_DIR);
         let places = home().map(|home| read_places(&home.join(config::PLACES_FILE)));
         Self {
+            foreground: None,
             controller,
             notify,
             instance,
@@ -511,6 +514,26 @@ impl Gui {
         .flatten()
         .collect();
         style::figures(ui, &figures);
+    }
+
+    /// The side's head: the instance's name in gold capitals and, for an instance, Restart.
+    pub fn header(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
+        ui.horizontal(|ui| {
+            style::inscription(
+                ui,
+                self.instance.as_deref().unwrap_or(text::NO_INSTANCE_NAME),
+            );
+            if self.instance.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let size = Vec2::splat(config::style::ICON_BUTTON);
+                    if style::tool(ui, size, icons::REFRESH, text::RESTART, text::RESTART_HINT)
+                        .clicked()
+                    {
+                        effects.push(Effect::Restart);
+                    }
+                });
+            }
+        });
     }
 
     /// Android's keys, one under the other in their groups, beside the picture.
@@ -688,9 +711,23 @@ impl Gui {
                 });
             }
         });
+        // The app in front, as the window last heard, with what can be done to it.
+        if let Some(package) = self.foreground.clone() {
+            ui.separator();
+            style::inscription(ui, text::IN_FRONT);
+            self.package_row(ui, &package);
+        }
         let packages = self.apps.packages.clone();
         for package in packages {
             ui.separator();
+            self.package_row(ui, &package);
+        }
+    }
+
+    /// An app's package name and its actions: open, force stop, render scale, clear, uninstall.
+    fn package_row(&mut self, ui: &mut Ui, package: &str) {
+        let package = package.to_owned();
+        {
             ui.label(RichText::new(&package).monospace());
             ui.horizontal_wrapped(|ui| {
                 let quoted = adb::quote(&package);
@@ -1477,8 +1514,15 @@ mod tests {
     #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
     fn review_toolbar_and_panels() {
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
-        let mut gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
+        // Review data, for the picture only: an instance's name and an app in front.
+        let mut gui = Gui::new(
+            Arc::new(Controller::default()),
+            notify,
+            Some("android".to_owned()),
+            None,
+        );
         gui.fps = Some(60.0);
+        gui.foreground = Some("com.android.settings".to_owned());
         for (panel, label, _) in PANELS {
             gui.open = Some(panel);
             let mut harness = egui_kittest::Harness::builder()

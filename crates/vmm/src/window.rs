@@ -264,6 +264,9 @@ pub(crate) fn toolbar_panel(
         .exact_size(TOOLBAR_WIDTH + panel)
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
+            egui::Panel::top(copy::SIDE_HEADER_ID)
+                .resizable(false)
+                .show(ui, |ui| gui.header(ui, effects));
             egui::Panel::bottom(copy::FIGURES_ID)
                 .resizable(false)
                 .show(ui, |ui| gui.figures(ui));
@@ -1489,6 +1492,7 @@ impl App {
     /// Changes to the key map for `package`, lifting the old map's fingers first.
     fn follow(&mut self, package: &str) {
         self.foreground = Some(package.to_owned());
+        self.gui.foreground = Some(package.to_owned());
         // The map being edited stays in charge until the editor closes.
         let (Some(dir), None) = (&self.profiles, &self.editor) else {
             return;
