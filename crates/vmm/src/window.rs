@@ -245,17 +245,68 @@ fn toolbar_handle_ui(ui: &egui::Ui, edge: egui::Rect, open: bool) -> (egui::Rect
     (response.response.rect, response.inner)
 }
 
-/// The toolbar beside the picture's right edge, as wide as `TOOLBAR_WIDTH`; returns where it is.
-fn toolbar_panel(ui: &mut egui::Ui, gui: &mut Gui, effects: &mut Vec<Effect>) -> egui::Rect {
+/// What stands beside the picture's right edge once the toolbar is out: Android's keys next to
+/// the picture, the open panel (or the key map editor) beyond them, the panels' dock at the
+/// window's edge and the figures under them all; `TOOLBAR_WIDTH` wide plus the panel's width.
+pub(crate) fn toolbar_panel(
+    ui: &mut egui::Ui,
+    gui: &mut Gui,
+    editor: &mut Option<Editor>,
+    effects: &mut Vec<Effect>,
+) -> egui::Rect {
+    let panel = if editor.is_some() || gui.open.is_some() {
+        PANEL_WIDTH
+    } else {
+        0.0
+    };
     egui::Panel::right(copy::TOOLBAR_ID)
         .resizable(false)
-        .exact_size(TOOLBAR_WIDTH)
+        .exact_size(TOOLBAR_WIDTH + panel)
+        .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            // Scrolls when the window is shorter than the buttons.
-            egui::ScrollArea::vertical().show(ui, |ui| gui.toolbar(ui, effects));
+            egui::Panel::bottom(copy::FIGURES_ID)
+                .resizable(false)
+                .show(ui, |ui| gui.figures(ui));
+            egui::Panel::right(copy::DOCK_ID)
+                .resizable(false)
+                .exact_size(crate::config::style::RAIL_WIDTH)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| gui.dock(ui));
+                });
+            panel_column(ui, gui, editor, effects);
+            egui::CentralPanel::default().show(ui, |ui| {
+                // Scrolls when the window is shorter than the keys.
+                egui::ScrollArea::vertical().show(ui, |ui| gui.rail(ui, effects));
+            });
         })
         .response
         .rect
+}
+
+/// The open panel's column, or the key map editor's, if one is open.
+fn panel_column(
+    ui: &mut egui::Ui,
+    gui: &mut Gui,
+    editor: &mut Option<Editor>,
+    effects: &mut Vec<Effect>,
+) {
+    if let Some(editor) = editor.as_mut() {
+        egui::Panel::right(copy::PANEL_ID)
+            .resizable(false)
+            .exact_size(PANEL_WIDTH)
+            // Scrolls like the other panels, so rows wrap inside it instead of pushing it over
+            // the toolbar.
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| editor.panel(ui, effects))
+            });
+    } else if gui.open.is_some() {
+        egui::Panel::right(copy::PANEL_ID)
+            .resizable(false)
+            .exact_size(PANEL_WIDTH)
+            .show(ui, |ui| {
+                gui.panel(ui, effects);
+            });
+    }
 }
 
 /// The toolbar over the picture's right edge, for full screen; returns where it is.
@@ -853,31 +904,18 @@ impl App {
             // Controls sit beside the picture, never over it; the window grows by their width
             // (`fit_side`), so the picture keeps its size. An open panel is at the far edge and
             // the toolbar next to the picture, so opening a panel moves neither of them.
-            if let Some(editor) = editor.as_mut() {
-                egui::Panel::right(copy::PANEL_ID)
-                    .resizable(false)
-                    .exact_size(PANEL_WIDTH)
-                    // Scrolls like the other panels, so rows wrap inside it instead of
-                    // pushing it over the toolbar.
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical().show(ui, |ui| editor.panel(ui, &mut effects))
-                    });
-            } else if gui.open.is_some() {
-                egui::Panel::right(copy::PANEL_ID)
-                    .resizable(false)
-                    .exact_size(PANEL_WIDTH)
-                    .show(ui, |ui| {
-                        gui.panel(ui, &mut effects);
-                    });
-            }
-            // The toolbar, once asked for, beside the picture's right edge; it takes no room
-            // otherwise.
-            // Full screen cannot widen, and taking the picture's room would make Android change
-            // shape (some games restart for that): there the toolbar lies over the picture's edge.
-            if *toolbar_shown && fullscreen {
-                overlay_rect = Some(toolbar_overlay(ui, gui, &mut effects));
-            } else if *toolbar_shown {
-                toolbar_panel(ui, gui, &mut effects);
+            // The toolbar, once asked for, beside the picture's right edge, with the open panel
+            // between its keys and its dock; it takes no room otherwise. Full screen cannot
+            // widen, and taking the picture's room would make Android change shape (some games
+            // restart for that): there the toolbar lies over the picture's edge, and an open
+            // panel stands at the far edge as before.
+            if *toolbar_shown && !fullscreen {
+                toolbar_panel(ui, gui, editor, &mut effects);
+            } else {
+                panel_column(ui, gui, editor, &mut effects);
+                if *toolbar_shown {
+                    overlay_rect = Some(toolbar_overlay(ui, gui, &mut effects));
+                }
             }
             // The pointer at the picture's right edge brings out only a small handle
             // (`reveal_toolbar`); a click on it shows or hides the toolbar, so the toolbar never
@@ -2417,7 +2455,7 @@ mod tests {
             .build_ui_state(
                 |ui, (gui, seen): &mut (Gui, Option<(egui::Rect, f32)>)| {
                     let right = ui.available_rect_before_wrap().right();
-                    *seen = Some((toolbar_panel(ui, gui, &mut Vec::new()), right));
+                    *seen = Some((toolbar_panel(ui, gui, &mut None, &mut Vec::new()), right));
                 },
                 (gui, None),
             );
@@ -2430,7 +2468,13 @@ mod tests {
                 && (panel.width() - TOOLBAR_WIDTH).abs() <= 1.0,
             "at the right edge, as wide as the toolbar: {panel:?} right {right}"
         );
-        for label in [copy::gui::BACK, copy::gui::VOLUME_UP, copy::gui::TURN_RIGHT] {
+        for label in [
+            copy::gui::BACK,
+            copy::gui::VOLUME_UP,
+            copy::gui::TURN_RIGHT,
+            copy::gui::APPS,
+            copy::gui::SETTINGS,
+        ] {
             let button = egui_kittest::kittest::Queryable::get_by_label(&harness, label).rect();
             assert!(
                 panel.contains_rect(button),

@@ -341,9 +341,30 @@ pub fn jump_to(ctx: &egui::Context, title: &str) {
 
 /// A titled card holding a group of controls; it scrolls into view when `jump_to` names it.
 pub fn section<R>(ui: &mut Ui, title_text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    numbered(ui, None, title_text, add)
+}
+
+/// A `section` with its number (a numeral in quiet Cinzel) above its title.
+pub fn numbered<R>(
+    ui: &mut Ui,
+    numeral: Option<&str>,
+    title_text: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.add_space(tune::SECTION_GAP);
     let mut out = None;
     let rect = on(ui, plinth, |ui| {
+        if let Some(numeral) = numeral {
+            let ink = color(palette(ui.visuals()).ink_subtle);
+            ui.label(
+                RichText::new(numeral)
+                    .font(FontId::new(
+                        tune::INSCRIPTION_SIZE,
+                        family(ui.ctx(), INSCRIPTION),
+                    ))
+                    .color(ink),
+            );
+        }
         title(ui, title_text, tune::SECTION_TITLE_SIZE);
         ui.add_space(tune::GAP);
         out = Some(add(ui));
@@ -366,6 +387,251 @@ pub fn plinth_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
     on(ui, plinth, |ui| out = Some(add(ui)));
     out.expect("the card's contents were laid out")
+}
+
+/// A card on a plinth whose edge is gold when `lit` (the chosen one of several).
+pub fn lit_card<R>(ui: &mut Ui, lit: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    let rect = on(ui, plinth, |ui| out = Some(add(ui)));
+    if lit {
+        let gold = color(palette(ui.visuals()).accent);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(tune::CARD_RADIUS),
+            Stroke::new(tune::STROKE, gold),
+            StrokeKind::Inside,
+        );
+    }
+    out.expect("the card's contents were laid out")
+}
+
+/// A short status in a pill: a dot and `word`, in patina when `good`, quiet otherwise.
+pub fn badge(ui: &mut Ui, word: &str, good: bool) {
+    let p = palette(ui.visuals());
+    let ink = color(if good { p.success } else { p.ink_subtle });
+    let galley =
+        ui.painter()
+            .layout_no_wrap(word.to_owned(), FontId::proportional(tune::SMALL_SIZE), ink);
+    let dot = 2.0 * tune::BADGE_DOT;
+    let size = Vec2::new(
+        tune::BADGE_PAD + dot + tune::BADGE_PAD / 2.0 + galley.size().x + tune::BADGE_PAD,
+        tune::BADGE_HEIGHT,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, word));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let round = CornerRadius::same((tune::BADGE_HEIGHT / 2.0) as u8);
+        painter.rect(
+            rect,
+            round,
+            ink.gamma_multiply(tune::BADGE_GROUND),
+            Stroke::new(tune::STROKE, ink.gamma_multiply(2.0 * tune::BADGE_GROUND)),
+            StrokeKind::Inside,
+        );
+        let centre = Pos2::new(
+            rect.left() + tune::BADGE_PAD + tune::BADGE_DOT,
+            rect.center().y,
+        );
+        painter.circle_filled(centre, tune::BADGE_DOT, ink);
+        painter.galley(
+            Pos2::new(
+                centre.x + tune::BADGE_DOT + tune::BADGE_PAD / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            ink,
+        );
+    }
+}
+
+/// A segmented control: `options` (icon, name) side by side in a well, the chosen one raised and
+/// gold. True when the choice changed.
+pub fn segmented(ui: &mut Ui, options: &[(Icon, &str)], chosen: &mut usize) -> bool {
+    let p = palette(ui.visuals());
+    let font = FontId::new(tune::BUTTON_SIZE, family(ui.ctx(), LABEL));
+    let backdrop = ui.painter().add(Shape::Noop);
+    let mut changed = false;
+    let mut whole = Rect::NOTHING;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // A right-to-left row lays the first last; the options still read left to right.
+        let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
+        let order: Vec<usize> = if backwards {
+            (0..options.len()).rev().collect()
+        } else {
+            (0..options.len()).collect()
+        };
+        for index in order {
+            let (icon_of, name) = &options[index];
+            let on = index == *chosen;
+            let ink = color(if on { p.accent } else { p.ink_muted });
+            let words = ui
+                .painter()
+                .layout_no_wrap((*name).to_owned(), font.clone(), ink);
+            let pad = (tune::ROW_HEIGHT - tune::ICON_SMALL) / 2.0;
+            let size = Vec2::new(
+                pad + tune::ICON_SMALL + pad / 2.0 + words.size().x + pad,
+                tune::ROW_HEIGHT,
+            );
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, *name)
+            });
+            whole = whole.union(rect);
+            let painter = ui.painter();
+            if on {
+                painter.extend(plinth(p, rect.shrink(tune::STROKE)));
+            } else if response.hovered() {
+                painter.rect_filled(rect, CornerRadius::same(tune::RADIUS), color(p.veil));
+            }
+            focus(painter, p, rect, &response);
+            let square =
+                Rect::from_min_size(rect.min + Vec2::splat(pad), Vec2::splat(tune::ICON_SMALL));
+            icon(painter, square, icon_of, ink);
+            painter.galley(
+                Pos2::new(
+                    square.right() + pad / 2.0,
+                    rect.center().y - words.size().y / 2.0,
+                ),
+                words,
+                ink,
+            );
+            if response.clicked() && !on {
+                *chosen = index;
+                changed = true;
+            }
+        }
+    });
+    ui.painter().set(backdrop, Shape::Vec(well(p, whole)));
+    changed
+}
+
+/// An arched niche cut into the surface, `height` tall and as wide as the space, with `icon`
+/// standing in it: gold and lit from within when `lit`. Clickable.
+pub fn niche(ui: &mut Ui, height: f32, icon_of: Icon, lit: bool, label: &str) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
+        let painter = ui.painter();
+        let arch = (rect.width() / 2.0).min(height).min(f32::from(u8::MAX)) as u8;
+        let corners = CornerRadius {
+            nw: arch,
+            ne: arch,
+            sw: tune::CARD_RADIUS,
+            se: tune::CARD_RADIUS,
+        };
+        painter.rect(
+            rect,
+            corners,
+            color(p.well_top),
+            Stroke::new(tune::STROKE, color(p.line_faint)),
+            StrokeKind::Inside,
+        );
+        let ink = if lit {
+            let glow = color(p.accent).gamma_multiply(tune::BADGE_GROUND);
+            painter.circle_filled(
+                Pos2::new(rect.center().x, rect.bottom() - tune::NICHE_ICON / 2.0),
+                tune::NICHE_ICON / 2.0 + tune::GAP,
+                glow,
+            );
+            color(p.accent)
+        } else {
+            color(p.ink_subtle)
+        };
+        let square = Rect::from_center_size(
+            Pos2::new(
+                rect.center().x,
+                rect.bottom() - tune::GAP - tune::NICHE_ICON / 2.0,
+            ),
+            Vec2::splat(tune::NICHE_ICON),
+        );
+        icon(painter, square, icon_of, ink);
+        focus(painter, p, rect, &response);
+    }
+    response
+}
+
+/// A dashed tile `size` big, offering what `title` names (with `hint` under it); clickable.
+pub fn dashed_tile(ui: &mut Ui, size: Vec2, title_text: &str, hint_text: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title_text));
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(tune::CARD_RADIUS), color(p.veil));
+        }
+        let edge = Stroke::new(tune::STROKE, color(p.line_strong));
+        let corners = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(
+            &corners,
+            edge,
+            tune::DASH,
+            tune::DASH_GAP,
+        ));
+        focus(painter, p, rect, &response);
+        let middle = rect.center();
+        let square = Rect::from_center_size(
+            middle - Vec2::new(0.0, tune::ICON_SIZE + tune::GAP),
+            Vec2::splat(tune::ICON_SIZE * 1.5),
+        );
+        icon(painter, square, icons::PLUS, color(p.accent));
+        painter.text(
+            middle,
+            egui::Align2::CENTER_CENTER,
+            title_text,
+            FontId::new(tune::BUTTON_SIZE, family(ui.ctx(), LABEL)),
+            color(p.ink),
+        );
+        painter.text(
+            middle + Vec2::new(0.0, tune::ICON_SIZE),
+            egui::Align2::CENTER_CENTER,
+            hint_text,
+            FontId::proportional(tune::SMALL_SIZE),
+            color(p.ink_muted),
+        );
+    }
+    response
+}
+
+/// A note across the page: the info mark in gold, `title_text` and `body` beside it, in a well.
+pub fn alert(ui: &mut Ui, title_text: &str, body: &str) {
+    let p = palette(ui.visuals());
+    well_card(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(tune::ICON_SIZE), Sense::hover());
+            icon(ui.painter(), mark, icons::INFO, color(p.accent));
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(title_text)
+                        .font(FontId::new(tune::BODY_SIZE, family(ui.ctx(), LABEL)))
+                        .color(color(p.ink)),
+                );
+                hint(ui, body);
+            });
+        });
+    });
+}
+
+/// Terms and their values, one under the other; a `mono` value is set in DM Mono.
+pub fn terms(ui: &mut Ui, items: &[(&str, String, bool)]) {
+    let p = palette(ui.visuals());
+    for (term, value, mono) in items {
+        ui.label(RichText::new(*term).small().color(color(p.ink_subtle)));
+        let value = RichText::new(value).color(color(p.ink));
+        ui.add(egui::Label::new(if *mono { value.monospace() } else { value }).truncate());
+        ui.add_space(tune::GAP / 2.0);
+    }
 }
 
 /// A sunken panel, for what sits below the surface: the figures, an empty list.
@@ -470,6 +736,39 @@ pub fn tool(ui: &mut Ui, size: Vec2, icon_of: Icon, label: &str, hint: &str) -> 
         icon(painter, square, icon_of, ink);
     }
     response.on_hover_text(hint)
+}
+
+/// A panel's button in the dock: its icon alone (its name on hover); the open one on gold with a
+/// gold marker at its inner edge.
+pub fn dock(ui: &mut Ui, icon_of: Icon, label: &str, open: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(tune::DOCK_BUTTON), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, label)
+    });
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
+        let painter = ui.painter();
+        let corners = CornerRadius::same(tune::RADIUS);
+        let ink = if open {
+            painter.rect_filled(rect, corners, color(p.accent_soft));
+            painter.rect_filled(
+                Rect::from_min_size(rect.min, Vec2::new(tune::NAV_MARKER, rect.height())),
+                CornerRadius::ZERO,
+                color(p.accent),
+            );
+            painter.add(highlight(p, rect));
+            color(p.accent)
+        } else if response.hovered() {
+            painter.rect_filled(rect, corners, color(p.veil));
+            color(p.ink)
+        } else {
+            color(p.ink_muted)
+        };
+        focus(painter, p, rect, &response);
+        let square = Rect::from_center_size(rect.center(), Vec2::splat(tune::ICON_SIZE));
+        icon(painter, square, icon_of, ink);
+    }
+    response.on_hover_text(label)
 }
 
 /// A row naming a panel, its icon first; the open one sits on gold with a gold marker.
@@ -646,13 +945,6 @@ pub fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
 pub fn label(ui: &mut Ui, name: &str) {
     let ink = color(palette(ui.visuals()).ink_muted);
     ui.label(RichText::new(name).color(ink));
-}
-
-/// A short coloured word for a state: good (patina) or idle (subtle).
-pub fn state(ui: &mut Ui, word: &str, good: bool) {
-    let p = palette(ui.visuals());
-    let shade = if good { p.success } else { p.ink_subtle };
-    ui.label(RichText::new(word).small().color(color(shade)));
 }
 
 /// A line of quieter text under a setting.

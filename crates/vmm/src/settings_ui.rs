@@ -169,287 +169,365 @@ impl Form {
             style::hint(ui, text::NO_SETTING_FOUND);
         }
         let settings = &mut self.settings;
+        // Cards in two columns on a wide page, each to the shorter one; one column otherwise.
+        let width = ui.available_width();
+        let two = width >= tune::TWO_COLUMNS_FROM;
+        let column = if two {
+            (width - tune::GAP) / 2.0
+        } else {
+            width
+        };
+        let top = ui.cursor().min;
+        let child = |ui: &mut Ui, x: f32| {
+            ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(
+                        top + egui::vec2(x, 0.0),
+                        egui::vec2(column, f32::INFINITY),
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            )
+        };
+        let mut left = child(ui, 0.0);
+        let mut right = child(ui, column + tune::GAP);
+        let mut numeral = text::NUMERALS.iter();
+        let mut place = |left: &mut Ui, right: &mut Ui| -> (Option<&'static str>, bool) {
+            let go_right = two && right.min_rect().bottom() < left.min_rect().bottom();
+            (numeral.next().copied(), go_right)
+        };
 
         if shows(text::ROM) {
-            style::section(ui, text::ROM, |ui| {
-                style::hint(ui, text::ROM_HINT);
-                style::label(ui, text::IMAGE_FOLDER);
-                edited |= style::path(
-                    ui,
-                    text::IMAGE_FOLDER,
-                    &mut settings.android,
-                    Pick::Folder,
-                    text::IMAGE_FOLDER_HINT,
-                );
-                style::label(ui, text::KERNEL);
-                edited |= style::path(
-                    ui,
-                    text::KERNEL,
-                    &mut settings.kernel,
-                    Pick::File,
-                    text::KERNEL_HINT,
-                );
-            });
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::ROM, |ui| {
+                    style::hint(ui, text::ROM_HINT);
+                    style::label(ui, text::IMAGE_FOLDER);
+                    edited |= style::path(
+                        ui,
+                        text::IMAGE_FOLDER,
+                        &mut settings.android,
+                        Pick::Folder,
+                        text::IMAGE_FOLDER_HINT,
+                    );
+                    style::label(ui, text::KERNEL);
+                    edited |= style::path(
+                        ui,
+                        text::KERNEL,
+                        &mut settings.kernel,
+                        Pick::File,
+                        text::KERNEL_HINT,
+                    );
+                });
+            }
         }
 
         if shows(text::PERFORMANCE) {
-            style::section(ui, text::PERFORMANCE, |ui| {
-                style::label(ui, text::PRESETS);
-                ui.horizontal_wrapped(|ui| {
-                    for (label, preset) in [
-                        (text::PRESET_GAMING, &config::PRESET_GAMING),
-                        (text::PRESET_BALANCED, &config::PRESET_BALANCED),
-                        (text::PRESET_LOW_END, &config::PRESET_LOW_END),
-                    ] {
-                        if ui.button(label).clicked() {
-                            apply_preset(settings, preset);
-                            edited = true;
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::PERFORMANCE, |ui| {
+                    style::label(ui, text::PRESETS);
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, preset) in [
+                            (text::PRESET_GAMING, &config::PRESET_GAMING),
+                            (text::PRESET_BALANCED, &config::PRESET_BALANCED),
+                            (text::PRESET_LOW_END, &config::PRESET_LOW_END),
+                        ] {
+                            if ui.button(label).clicked() {
+                                apply_preset(settings, preset);
+                                edited = true;
+                            }
                         }
-                    }
+                    });
+                    style::hint(ui, text::PRESETS_HINT);
+                    edited |= ui
+                        .add(
+                            egui::Slider::new(&mut settings.ram_mib, config::RAM_MIB_RANGE)
+                                .step_by(config::RAM_MIB_STEP)
+                                .suffix(text::MIB)
+                                .text(text::MEMORY),
+                        )
+                        .changed();
+                    edited |= ui
+                        .add(
+                            egui::Slider::new(&mut settings.vcpus, config::VCPUS_RANGE)
+                                .text(text::CPUS),
+                        )
+                        .changed();
+                    style::hint(ui, &self.host_hint);
                 });
-                style::hint(ui, text::PRESETS_HINT);
-                edited |= ui
-                    .add(
-                        egui::Slider::new(&mut settings.ram_mib, config::RAM_MIB_RANGE)
-                            .step_by(config::RAM_MIB_STEP)
-                            .suffix(text::MIB)
-                            .text(text::MEMORY),
-                    )
-                    .changed();
-                edited |= ui
-                    .add(
-                        egui::Slider::new(&mut settings.vcpus, config::VCPUS_RANGE)
-                            .text(text::CPUS),
-                    )
-                    .changed();
-                style::hint(ui, &self.host_hint);
-            });
+            }
         }
 
         if shows(text::SCREEN) {
-            style::section(ui, text::SCREEN, |ui| {
-                for (label, size) in DISPLAY_PRESETS {
-                    edited |= ui
-                        .radio_value(&mut settings.display, size, text::preset(label, size))
-                        .changed();
-                }
-                ui.horizontal(|ui| {
-                    let custom = &mut self.custom_display;
-                    ui.label(text::CUSTOM);
-                    ui.add(egui::DragValue::new(&mut custom.0).range(config::DISPLAY_RANGE))
-                        .accessible_name(text::CUSTOM_WIDTH);
-                    ui.label(text::BY);
-                    ui.add(egui::DragValue::new(&mut custom.1).range(config::DISPLAY_RANGE))
-                        .accessible_name(text::CUSTOM_HEIGHT);
-                    if ui.button(text::USE_SIZE).clicked() {
-                        settings.display = *custom;
-                        edited = true;
-                    }
-                });
-                style::hint(ui, text::SCREEN_HINT);
-                style::label(ui, text::FRAME_RATE);
-                ui.horizontal_wrapped(|ui| {
-                    for rate in
-                        std::iter::once(config::NATIVE_REFRESH).chain(config::REFRESH_CHOICES)
-                    {
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::SCREEN, |ui| {
+                    for (label, size) in DISPLAY_PRESETS {
                         edited |= ui
-                            .radio_value(&mut settings.refresh_hz, rate, text::hz(rate))
+                            .radio_value(&mut settings.display, size, text::preset(label, size))
                             .changed();
                     }
+                    ui.horizontal(|ui| {
+                        let custom = &mut self.custom_display;
+                        ui.label(text::CUSTOM);
+                        ui.add(egui::DragValue::new(&mut custom.0).range(config::DISPLAY_RANGE))
+                            .accessible_name(text::CUSTOM_WIDTH);
+                        ui.label(text::BY);
+                        ui.add(egui::DragValue::new(&mut custom.1).range(config::DISPLAY_RANGE))
+                            .accessible_name(text::CUSTOM_HEIGHT);
+                        if ui.button(text::USE_SIZE).clicked() {
+                            settings.display = *custom;
+                            edited = true;
+                        }
+                    });
+                    style::hint(ui, text::SCREEN_HINT);
+                    style::label(ui, text::FRAME_RATE);
+                    ui.horizontal_wrapped(|ui| {
+                        for rate in
+                            std::iter::once(config::NATIVE_REFRESH).chain(config::REFRESH_CHOICES)
+                        {
+                            edited |= ui
+                                .radio_value(&mut settings.refresh_hz, rate, text::hz(rate))
+                                .changed();
+                        }
+                    });
+                    style::hint(ui, text::FRAME_RATE_HINT);
+                    style::label(ui, text::SCREEN_SHAPE);
+                    ui.horizontal_wrapped(|ui| {
+                        for (shape, _) in config::SCREEN_SHAPES {
+                            let label = if shape == config::SCREEN_SHAPE_FREE {
+                                text::SCREEN_SHAPE_FREE
+                            } else {
+                                shape
+                            };
+                            edited |= ui
+                                .radio_value(&mut settings.screen_shape, shape.to_owned(), label)
+                                .changed();
+                        }
+                    });
+                    style::hint(ui, text::SCREEN_SHAPE_HINT);
                 });
-                style::hint(ui, text::FRAME_RATE_HINT);
-                style::label(ui, text::SCREEN_SHAPE);
-                ui.horizontal_wrapped(|ui| {
-                    for (shape, _) in config::SCREEN_SHAPES {
-                        let label = if shape == config::SCREEN_SHAPE_FREE {
-                            text::SCREEN_SHAPE_FREE
-                        } else {
-                            shape
-                        };
-                        edited |= ui
-                            .radio_value(&mut settings.screen_shape, shape.to_owned(), label)
-                            .changed();
-                    }
-                });
-                style::hint(ui, text::SCREEN_SHAPE_HINT);
-            });
+            }
         }
 
         if shows(text::GRAPHICS_AND_SOUND) {
-            style::section(ui, text::GRAPHICS_AND_SOUND, |ui| {
-                edited |= ui.checkbox(&mut settings.gpu, text::USE_GPU).changed();
-                style::hint(ui, text::GPU_HINT);
-                style::row(ui, text::SOUND, |ui| {
-                    for (value, label) in [
-                        (Sound::On, text::SOUND_ON),
-                        (Sound::Muted, text::SOUND_MUTED),
-                        (Sound::Off, text::SOUND_OFF),
-                    ] {
-                        edited |= ui.radio_value(&mut settings.sound, value, label).changed();
-                    }
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::GRAPHICS_AND_SOUND, |ui| {
+                    edited |= ui.checkbox(&mut settings.gpu, text::USE_GPU).changed();
+                    style::hint(ui, text::GPU_HINT);
+                    style::row(ui, text::SOUND, |ui| {
+                        for (value, label) in [
+                            (Sound::On, text::SOUND_ON),
+                            (Sound::Muted, text::SOUND_MUTED),
+                            (Sound::Off, text::SOUND_OFF),
+                        ] {
+                            edited |= ui.radio_value(&mut settings.sound, value, label).changed();
+                        }
+                    });
                 });
-            });
+            }
         }
 
         if shows(text::CONTROLS) {
-            style::section(ui, text::CONTROLS, |ui| {
-                style::row(ui, text::GAMEPAD, |ui| {
-                    for (value, label) in [
-                        (Gamepad::Auto, text::GAMEPAD_AUTO),
-                        (Gamepad::Always, text::GAMEPAD_ALWAYS),
-                        (Gamepad::Never, text::GAMEPAD_NEVER),
-                    ] {
-                        edited |= ui
-                            .radio_value(&mut settings.gamepad, value, label)
-                            .changed();
-                    }
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::CONTROLS, |ui| {
+                    style::row(ui, text::GAMEPAD, |ui| {
+                        for (value, label) in [
+                            (Gamepad::Auto, text::GAMEPAD_AUTO),
+                            (Gamepad::Always, text::GAMEPAD_ALWAYS),
+                            (Gamepad::Never, text::GAMEPAD_NEVER),
+                        ] {
+                            edited |= ui
+                                .radio_value(&mut settings.gamepad, value, label)
+                                .changed();
+                        }
+                    });
+                    style::label(ui, text::KEYMAP_FILE);
+                    edited |= style::path(
+                        ui,
+                        text::KEYMAP_FILE,
+                        &mut settings.keymap,
+                        Pick::File,
+                        text::KEYMAP_PATH_HINT,
+                    );
+                    style::label(ui, text::KEYMAP_FOLDER);
+                    edited |= style::path(
+                        ui,
+                        text::KEYMAP_FOLDER,
+                        &mut settings.keymap_dir,
+                        Pick::Folder,
+                        text::KEYMAP_FOLDER_HINT,
+                    );
+                    style::label(ui, text::SYNC);
+                    style::hint(ui, text::SYNC_HINT);
+                    edited |= sync_picker(ui, &self.others, &mut self.sync);
                 });
-                style::label(ui, text::KEYMAP_FILE);
-                edited |= style::path(
-                    ui,
-                    text::KEYMAP_FILE,
-                    &mut settings.keymap,
-                    Pick::File,
-                    text::KEYMAP_PATH_HINT,
-                );
-                style::label(ui, text::KEYMAP_FOLDER);
-                edited |= style::path(
-                    ui,
-                    text::KEYMAP_FOLDER,
-                    &mut settings.keymap_dir,
-                    Pick::Folder,
-                    text::KEYMAP_FOLDER_HINT,
-                );
-                style::label(ui, text::SYNC);
-                style::hint(ui, text::SYNC_HINT);
-                edited |= sync_picker(ui, &self.others, &mut self.sync);
-            });
+            }
         }
 
         if shows(text::NETWORK) {
-            style::section(ui, text::NETWORK, |ui| {
-                edited |= ui
-                    .checkbox(&mut settings.network, text::NETWORK_ON)
-                    .changed();
-                edited |= ui
-                    .checkbox(&mut settings.allow_quic, text::ALLOW_QUIC)
-                    .changed();
-                edited |= ui
-                    .checkbox(&mut settings.host_loopback, text::HOST_LOOPBACK)
-                    .on_hover_text(text::HOST_LOOPBACK_HINT)
-                    .changed();
-                style::row(ui, text::ADB_PORT, |ui| {
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::NETWORK, |ui| {
                     edited |= ui
-                        .add(
-                            egui::DragValue::new(&mut settings.adb_port)
-                                .range(config::ADB_PORT_RANGE),
-                        )
-                        .accessible_name(text::ADB_PORT)
+                        .checkbox(&mut settings.network, text::NETWORK_ON)
                         .changed();
+                    edited |= ui
+                        .checkbox(&mut settings.allow_quic, text::ALLOW_QUIC)
+                        .changed();
+                    edited |= ui
+                        .checkbox(&mut settings.host_loopback, text::HOST_LOOPBACK)
+                        .on_hover_text(text::HOST_LOOPBACK_HINT)
+                        .changed();
+                    style::row(ui, text::ADB_PORT, |ui| {
+                        edited |= ui
+                            .add(
+                                egui::DragValue::new(&mut settings.adb_port)
+                                    .range(config::ADB_PORT_RANGE),
+                            )
+                            .accessible_name(text::ADB_PORT)
+                            .changed();
+                    });
+                    style::label(ui, text::BLOCKLISTS);
+                    edited |= style::path_list(
+                        ui,
+                        text::BLOCKLISTS,
+                        &mut self.blocklists,
+                        Pick::File,
+                        text::ONE_FILE_PER_LINE,
+                    );
+                    style::label(ui, text::ALLOWLISTS);
+                    edited |= style::path_list(
+                        ui,
+                        text::ALLOWLISTS,
+                        &mut self.allowlists,
+                        Pick::File,
+                        text::ONE_FILE_PER_LINE,
+                    );
                 });
-                style::label(ui, text::BLOCKLISTS);
-                edited |= style::path_list(
-                    ui,
-                    text::BLOCKLISTS,
-                    &mut self.blocklists,
-                    Pick::File,
-                    text::ONE_FILE_PER_LINE,
-                );
-                style::label(ui, text::ALLOWLISTS);
-                edited |= style::path_list(
-                    ui,
-                    text::ALLOWLISTS,
-                    &mut self.allowlists,
-                    Pick::File,
-                    text::ONE_FILE_PER_LINE,
-                );
-            });
+            }
         }
 
         if shows(text::DATA) {
-            style::section(ui, text::DATA, |ui| {
-                let range = storage_range(
-                    self.storage_room,
-                    self.userdata_now,
-                    settings.userdata_gib,
-                    settings.writable_system,
-                );
-                let top = *range.end();
-                edited |= ui
-                    .add(
-                        egui::Slider::new(&mut settings.userdata_gib, range)
-                            .suffix(text::GIB)
-                            .text(text::DATA_SIZE),
-                    )
-                    .changed();
-                if self.storage_room.is_some() {
-                    style::hint(ui, &text::data_size_room(top));
-                }
-                match self.userdata_now {
-                    Some(bytes) => {
-                        let now = config::storage_gb(bytes, settings.writable_system);
-                        style::hint(ui, &text::data_size_now(now));
-                        if settings.userdata_gib < now {
-                            style::hint(ui, text::DATA_SIZE_NEEDS_RESET);
-                        } else if settings.userdata_gib > now {
-                            style::hint(
-                                ui,
-                                if settings.writable_system {
-                                    text::DATA_SIZE_GROWS
-                                } else {
-                                    text::DATA_SIZE_GROWS_NEEDS_WRITABLE
-                                },
-                            );
-                        }
-                    }
-                    None => style::hint(ui, text::DATA_SIZE_HINT),
-                }
-                edited |= ui
-                    .checkbox(&mut settings.writable_system, text::WRITABLE_SYSTEM)
-                    .changed();
-                style::hint(ui, text::WRITABLE_SYSTEM_HINT);
-                if settings.gpu {
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::DATA, |ui| {
+                    let range = storage_range(
+                        self.storage_room,
+                        self.userdata_now,
+                        settings.userdata_gib,
+                        settings.writable_system,
+                    );
+                    let top = *range.end();
                     edited |= ui
-                        .checkbox(&mut settings.wait_for_shaders, text::WAIT_FOR_SHADERS)
+                        .add(
+                            egui::Slider::new(&mut settings.userdata_gib, range)
+                                .suffix(text::GIB)
+                                .text(text::DATA_SIZE),
+                        )
                         .changed();
-                    style::hint(ui, text::WAIT_FOR_SHADERS_HINT);
-                }
-                ui.add_space(tune::GAP);
-                if style::danger_quiet(ui, text::FACTORY_RESET) {
-                    self.confirm_reset = true;
-                }
-            });
+                    if self.storage_room.is_some() {
+                        style::hint(ui, &text::data_size_room(top));
+                    }
+                    match self.userdata_now {
+                        Some(bytes) => {
+                            let now = config::storage_gb(bytes, settings.writable_system);
+                            style::hint(ui, &text::data_size_now(now));
+                            if settings.userdata_gib < now {
+                                style::hint(ui, text::DATA_SIZE_NEEDS_RESET);
+                            } else if settings.userdata_gib > now {
+                                style::hint(
+                                    ui,
+                                    if settings.writable_system {
+                                        text::DATA_SIZE_GROWS
+                                    } else {
+                                        text::DATA_SIZE_GROWS_NEEDS_WRITABLE
+                                    },
+                                );
+                            }
+                        }
+                        None => style::hint(ui, text::DATA_SIZE_HINT),
+                    }
+                    edited |= ui
+                        .checkbox(&mut settings.writable_system, text::WRITABLE_SYSTEM)
+                        .changed();
+                    style::hint(ui, text::WRITABLE_SYSTEM_HINT);
+                    if settings.gpu {
+                        edited |= ui
+                            .checkbox(&mut settings.wait_for_shaders, text::WAIT_FOR_SHADERS)
+                            .changed();
+                        style::hint(ui, text::WAIT_FOR_SHADERS_HINT);
+                    }
+                });
+            }
         }
 
         if shows(text::ADVANCED) {
-            style::section(ui, text::ADVANCED, |ui| {
-                style::label(ui, text::LOG_LEVEL);
-                ui.horizontal_wrapped(|ui| {
-                    edited |= ui
-                        .radio_value(&mut settings.log_level, String::new(), text::LOG_DEFAULT)
-                        .changed();
-                    for level in config::LOG_LEVELS {
+            {
+                let (n, r) = place(&mut left, &mut right);
+                let ui = if r { &mut right } else { &mut left };
+                style::numbered(ui, n, text::ADVANCED, |ui| {
+                    style::label(ui, text::LOG_LEVEL);
+                    ui.horizontal_wrapped(|ui| {
                         edited |= ui
-                            .radio_value(&mut settings.log_level, level.to_owned(), level)
+                            .radio_value(&mut settings.log_level, String::new(), text::LOG_DEFAULT)
                             .changed();
-                    }
+                        for level in config::LOG_LEVELS {
+                            edited |= ui
+                                .radio_value(&mut settings.log_level, level.to_owned(), level)
+                                .changed();
+                        }
+                    });
+                    style::label(ui, text::OTHER_OPTIONS);
+                    edited |= ui
+                        .add(
+                            egui::TextEdit::multiline(&mut self.other)
+                                // Command-line options: DM Mono keeps their double hyphens apart.
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(config::LIST_ROWS)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .accessible_name(text::OTHER_OPTIONS)
+                        .changed();
+                    style::hint(ui, text::OTHER_OPTIONS_HINT);
+                    ui.label(egui::RichText::new(text::HELP_COMMAND).monospace());
                 });
-                style::label(ui, text::OTHER_OPTIONS);
-                edited |= ui
-                    .add(
-                        egui::TextEdit::multiline(&mut self.other)
-                            // Command-line options: DM Mono keeps their double hyphens apart.
-                            .font(egui::TextStyle::Monospace)
-                            .desired_rows(config::LIST_ROWS)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .accessible_name(text::OTHER_OPTIONS)
-                    .changed();
-                style::hint(ui, text::OTHER_OPTIONS_HINT);
-                ui.label(egui::RichText::new(text::HELP_COMMAND).monospace());
-            });
+            }
         }
 
+        // The page goes on below the taller column.
+        // One column leaves the right one empty, a point that must not widen the page.
+        let used = if two {
+            left.min_rect().union(right.min_rect())
+        } else {
+            left.min_rect()
+        };
+        ui.advance_cursor_after_rect(used);
+        if shows(text::DATA) {
+            ui.add_space(tune::SECTION_GAP);
+            style::well_card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        style::title(ui, text::RESET_TITLE, tune::SECTION_TITLE_SIZE);
+                        style::hint(ui, text::RESET_SURE);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if style::danger_quiet(ui, text::FACTORY_RESET) {
+                            self.confirm_reset = true;
+                        }
+                    });
+                });
+            });
+        }
         if edited {
             self.saved = false;
         }
@@ -491,29 +569,35 @@ impl Form {
         let mut action = None;
         ui.add_space(tune::GAP);
         ui.horizontal(|ui| {
-            let label = if running {
-                text::SAVE_AND_RESTART
-            } else {
-                text::SAVE
-            };
-            if !self.saved && style::primary(ui, label) {
-                match self.save() {
-                    Ok(()) => {
-                        self.saved = true;
-                        self.status = text::SETTINGS_SAVED.to_owned();
-                        if running {
-                            action = Some(Action::Restart);
+            if !self.saved {
+                style::hint(ui, text::UNSAVED_CHANGES);
+            }
+            // Undo and Save at the right, Save outermost, as the design's foot has them.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if running {
+                    text::SAVE_AND_RESTART
+                } else {
+                    text::SAVE
+                };
+                if !self.saved && style::primary(ui, label) {
+                    match self.save() {
+                        Ok(()) => {
+                            self.saved = true;
+                            self.status = text::SETTINGS_SAVED.to_owned();
+                            if running {
+                                action = Some(Action::Restart);
+                            }
                         }
+                        Err(why) => self.status = why,
                     }
-                    Err(why) => self.status = why,
                 }
-            }
-            if !self.saved && ui.button(text::REVERT).clicked() {
-                match Self::open_in(self.root.clone(), &self.name) {
-                    Ok(form) => *self = form,
-                    Err(why) => self.status = why,
+                if !self.saved && ui.button(text::REVERT).clicked() {
+                    match Self::open_in(self.root.clone(), &self.name) {
+                        Ok(form) => *self = form,
+                        Err(why) => self.status = why,
+                    }
                 }
-            }
+            });
         });
         if !self.status.is_empty() {
             style::hint(ui, &self.status);

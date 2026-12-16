@@ -494,8 +494,8 @@ impl Gui {
     }
 
     /// The toolbar down the window's right edge: the figures in a well, Android's keys three to a
-    /// row, then a row for each panel.
-    pub fn toolbar(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
+    /// The figures: frame rate, its 1% lows, CPU, GPU and memory, in a sunken well.
+    pub fn figures(&self, ui: &mut Ui) {
         let figures: Vec<(String, &str)> = [
             self.fps.map(|fps| (text::fps(fps), text::FPS_HINT)),
             self.low_fps
@@ -510,33 +510,23 @@ impl Gui {
         .into_iter()
         .flatten()
         .collect();
+        style::figures(ui, &figures);
+    }
+
+    /// Android's keys, one under the other in their groups, beside the picture.
+    pub fn rail(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
         let mut pressed = None;
-        let mut chosen = None;
         ui.vertical(|ui| {
-            let width = ui.available_width();
-            style::figures(ui, &figures);
-            let per_row = config::style::TOOLS_PER_ROW;
-            let gap = config::style::TOOL_GAP;
-            let size = Vec2::new(
-                (width - gap * (per_row - 1) as f32) / per_row as f32,
-                config::style::TOOL_HEIGHT,
-            );
-            for group in TOOLS {
-                for row in group.chunks(per_row) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for &(icon, label, hint, tool) in row {
-                            if style::tool(ui, size, icon, label, hint).clicked() {
-                                pressed = Some(tool);
-                            }
-                        }
-                    });
+            ui.spacing_mut().item_spacing.y = config::style::TOOL_GAP;
+            let size = Vec2::new(ui.available_width(), config::style::TOOL_HEIGHT);
+            for (index, group) in TOOLS.iter().enumerate() {
+                if index > 0 {
+                    ui.separator();
                 }
-                ui.separator();
-            }
-            for (panel, label, icon) in PANELS {
-                if style::nav(ui, width, icon, label, self.open == Some(panel)).clicked() {
-                    chosen = Some(panel);
+                for &(icon, label, hint, tool) in group.iter() {
+                    if style::tool(ui, size, icon, label, hint).clicked() {
+                        pressed = Some(tool);
+                    }
                 }
             }
         });
@@ -557,20 +547,50 @@ impl Gui {
             }),
             None => {}
         }
-        if let Some(panel) = chosen {
-            let open = self.open == Some(panel);
-            self.open = (!open).then_some(panel);
-            // What a panel offers to pick from is looked up as it opens.
-            match self.open {
-                Some(Panel::Settings) => self.load_settings(),
-                Some(Panel::Apps) => self.list_apps(),
-                Some(Panel::Keys) => self.list_keymaps(),
-                _ => {}
+    }
+
+    /// The panels, one icon each, at the window's outer edge: a click opens one, or closes it.
+    pub fn dock(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        ui.vertical_centered(|ui| {
+            for (panel, label, icon) in PANELS {
+                if style::dock(ui, icon, label, self.open == Some(panel)).clicked() {
+                    chosen = Some(panel);
+                }
             }
+        });
+        let Some(panel) = chosen else {
+            return;
+        };
+        let open = self.open == Some(panel);
+        self.open = (!open).then_some(panel);
+        // The panel offers what it picks from, looked up as it opens.
+        match self.open {
+            Some(Panel::Settings) => self.load_settings(),
+            Some(Panel::Apps) => self.list_apps(),
+            Some(Panel::Keys) => self.list_keymaps(),
+            _ => {}
         }
     }
 
-    /// The status message and how much longer to show it; nothing once it has been up for
+    /// Figures, keys and panels together, for the toolbar laid over the picture in full screen.
+    pub fn toolbar(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
+        self.figures(ui);
+        let half = (ui.available_width() - config::style::TOOL_GAP) / 2.0;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = config::style::TOOL_GAP;
+            let column = egui::Layout::top_down(egui::Align::Center);
+            ui.allocate_ui_with_layout(Vec2::new(half, 0.0), column, |ui| {
+                ui.set_width(half);
+                self.rail(ui, effects);
+            });
+            ui.allocate_ui_with_layout(Vec2::new(half, 0.0), column, |ui| {
+                ui.set_width(half);
+                self.dock(ui);
+            });
+        });
+    }
+
     /// `STATUS_SHOWN`, or when there is nothing to say.
     pub fn status(&self) -> Option<(&str, std::time::Duration)> {
         let mut seen = self.status_seen.borrow_mut();
@@ -1468,17 +1488,13 @@ mod tests {
                 ))
                 .build_ui_state(
                     |ui, gui: &mut Gui| {
+                        // As the window lays it out, the picture's room left black.
                         let mut effects = Vec::new();
-                        egui::Panel::right("toolbar")
-                            .resizable(false)
-                            .exact_size(config::TOOLBAR_WIDTH)
-                            .show(ui, |ui| gui.toolbar(ui, &mut effects));
-                        egui::Panel::right("panel")
-                            .resizable(false)
-                            .exact_size(config::PANEL_WIDTH)
-                            .show(ui, |ui| {
-                                gui.panel(ui, &mut effects);
-                            });
+                        crate::window::toolbar_panel(ui, gui, &mut None, &mut effects);
+                        egui::CentralPanel::no_frame().show(ui, |ui| {
+                            ui.painter()
+                                .rect_filled(ui.max_rect(), 0.0, egui::Color32::BLACK);
+                        });
                     },
                     gui,
                 );

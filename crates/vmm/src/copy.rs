@@ -363,6 +363,8 @@ pub fn window_touch(window_x: f64, window_y: f64, x: u32, y: u32) -> String {
 pub const LAUNCHER_TITLE: &str = "Proteus";
 pub const LAUNCHER_HEADER_ID: &str = "launcher header";
 pub const TOOLBAR_ID: &str = "toolbar";
+pub const DOCK_ID: &str = "dock";
+pub const FIGURES_ID: &str = "figures";
 pub const TOOLBAR_HANDLE_ID: &str = "toolbar handle";
 pub const PANEL_ID: &str = "panel";
 pub const NEW_INSTANCE_ID: &str = "new instance";
@@ -371,6 +373,8 @@ pub const RESET_ID: &str = "factory reset";
 pub const SAVE_BAR_ID: &str = "save bar";
 pub const SECTIONS_ID: &str = "settings sections";
 pub const STATUS_ID: &str = "status";
+pub const ASIDE_ID: &str = "launcher aside";
+pub const INSTANCE_TABLE_ID: &str = "instance table";
 
 pub fn window_failed(err: &dyn Display) -> String {
     format!("the window could not be opened (use --headless to run without one): {err}")
@@ -725,6 +729,26 @@ pub mod gui {
     pub const LAUNCHER_SUBTITLE: &str =
         "Each instance is a phone of its own: its own apps, data and settings.";
     pub const INSTANCES: &str = "Instances";
+    pub const LIBRARY: &str = "Library";
+    pub const INSTANCE: &str = "Instance";
+    pub const SEARCH_INSTANCES: &str = "Search instances";
+    pub const NO_INSTANCE_FOUND: &str = "No instance matches that.";
+    pub const GRID: &str = "Grid";
+    pub const LIST: &str = "List";
+    pub const SELECTED: &str = "Selected";
+    pub const MORE_ACTIONS: &str = "More actions";
+    pub const NEW_TILE_HINT: &str = "Make one from an Android image folder.";
+    pub const IMAGE_COLUMN: &str = "Android image";
+    pub const STATUS_COLUMN: &str = "Status";
+    pub const STORAGE: &str = "Storage";
+    pub const GRAPHICS: &str = "Graphics";
+    pub const GRAPHICS_GPU: &str = "This computer's GPU";
+    pub const GRAPHICS_CPU: &str = "Drawn by the CPU";
+    pub const ADB: &str = "adb";
+    pub const CHANGES_WAIT: &str = "Changes wait for a restart";
+    pub const CHANGES_WAIT_BODY: &str = "This instance is running. Save and restart applies them; Undo changes puts every field back.";
+    pub const UNSAVED_CHANGES: &str = "Unsaved changes";
+    pub const NO_IMAGE: &str = "No image folder";
     pub const NO_INSTANCES_TITLE: &str = "No instances yet";
     pub const NO_INSTANCES: &str = "None yet. Make one from an Android image folder.";
     pub const CANCEL_NEW: &str = "Cancel";
@@ -742,13 +766,12 @@ pub mod gui {
     pub const GET_ANDROID: &str = "Getting an Android image";
     pub const GET_ANDROID_HINT: &str = if cfg!(target_arch = "x86_64") {
         "Open this page, pick a green build of aosp_cf_x86_64_only_phone-userdebug, download \
-        aosp_cf_x86_64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder. \
-        Choose that folder above."
+        aosp_cf_x86_64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder."
     } else {
         "Open this page, pick a green build of aosp_cf_arm64_only_phone-userdebug, download \
-        aosp_cf_arm64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder. \
-        Choose that folder above."
+        aosp_cf_arm64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder."
     };
+    pub const CHOOSE_ABOVE: &str = "Choose that folder above.";
     pub const COPY: &str = "Copy";
     pub const RESTART_FROM_WINDOW: &str =
         "Saved. Stop and start the instance, or use Restart in its window, to apply.";
@@ -883,6 +906,8 @@ pub mod gui {
     }
     pub const FACTORY_RESET: &str = "Factory reset…";
     pub const RESET_TITLE: &str = "Factory reset";
+    /// The numbers of the settings' sections, in the order they are laid out.
+    pub const NUMERALS: [&str; 8] = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
     pub const RESET_SURE: &str = "Every app and file in this instance will be deleted.";
     pub const RESET_CONFIRM: &str = "Erase everything";
     pub const KEEP: &str = "Keep";
@@ -1162,8 +1187,26 @@ pub mod gui {
         format!("{label} ({}×{})", size.0, size.1)
     }
 
+    /// Where adb reaches an instance, or that it is off (port 0).
+    pub fn adb_address(port: u16) -> String {
+        if port == 0 {
+            "Off".to_owned()
+        } else {
+            format!("127.0.0.1:{port}")
+        }
+    }
+
+    /// An instance's Android image folder's name and its storage size, for its card.
+    pub fn card_line(image: &str, gib: u64) -> String {
+        let folder = std::path::Path::new(image).file_name().map_or_else(
+            || NO_IMAGE.to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        format!("{folder} · {gib}{GIB}")
+    }
+
     pub fn settings_for(name: &str) -> String {
-        format!("Instance \"{name}\"")
+        format!("Settings for {name}")
     }
 
     pub fn saved(path: &Path) -> String {

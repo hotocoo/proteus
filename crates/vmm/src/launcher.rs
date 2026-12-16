@@ -20,12 +20,17 @@ use crate::style::{self, Pick};
 use crate::{copy, instance, update};
 
 /// One instance as the list shows it.
+#[derive(Default)]
 struct Entry {
     name: String,
     running: bool,
     image: String,
     /// Has its own writable copy of the system partitions, which Google's apps need.
     writable_system: bool,
+    /// Its data disk's size in GB, whether it draws with the GPU, and its adb port, as saved.
+    storage_gib: u64,
+    gpu: bool,
+    adb_port: u16,
 }
 
 #[derive(Default)]
@@ -60,6 +65,10 @@ struct Launcher {
     /// Instances this launcher started, while their program runs: Start stays off for them even
     /// before their control socket is up, so a second click cannot start a second copy.
     started: std::collections::HashMap<String, std::process::Child>,
+    /// The instance the aside describes, the search box, and grid (0) or list (1).
+    selected: Option<String>,
+    search: String,
+    view: usize,
 }
 
 /// A question to the guest running on its own thread, and its answer.
@@ -201,7 +210,10 @@ impl Launcher {
                         .as_ref()
                         .map(|s| s.android.clone())
                         .unwrap_or_default(),
-                    writable_system: settings.is_some_and(|s| s.writable_system),
+                    writable_system: settings.as_ref().is_some_and(|s| s.writable_system),
+                    storage_gib: settings.as_ref().map_or(0, |s| s.userdata_gib),
+                    gpu: settings.as_ref().is_some_and(|s| s.gpu),
+                    adb_port: settings.as_ref().map_or(0, |s| s.adb_port),
                 }
             })
             .collect();
@@ -212,37 +224,28 @@ impl Launcher {
 
     fn ui(&mut self, ui: &mut Ui) {
         self.refresh();
-        egui::Panel::top(copy::LAUNCHER_HEADER_ID).show(ui, |ui| {
-            ui.add_space(tune::GAP);
-            style::inscription(ui, copy::LAUNCHER_TITLE);
-            ui.horizontal(|ui| {
-                ui.heading(text::LAUNCHER_TITLE);
-                ui.add_space(tune::GAP);
-                let idle = self.updating.is_none();
-                let label = if idle { text::UPDATE } else { text::UPDATING };
-                let clicked = ui
-                    .add_enabled(idle, egui::Button::new(label))
-                    .on_hover_text(text::UPDATE_HINT)
-                    .clicked();
-                if clicked {
-                    self.updating = Some(std::thread::spawn(update::update));
-                }
-                // An empty launcher offers it in its empty state instead.
-                if !self.entries.is_empty() {
-                    let room = egui::vec2(ui.available_width(), tune::ROW_HEIGHT);
-                    let end = egui::Layout::right_to_left(egui::Align::Center);
-                    ui.allocate_ui_with_layout(room, end, |ui| {
-                        if style::primary(ui, text::NEW_INSTANCE) {
-                            self.creating = true;
-                            // The dialog shows what its own Create and start said, not older news.
-                            self.status.clear();
-                        }
-                    });
-                }
+        self.finish_jobs(ui.ctx());
+        egui::Panel::top(copy::LAUNCHER_HEADER_ID).show(ui, |ui| self.header(ui));
+        if !self.status.is_empty() {
+            egui::Panel::bottom(copy::STATUS_ID).show(ui, |ui| {
+                ui.add_space(tune::GAP / 2.0);
+                ui.label(&self.status);
+                ui.add_space(tune::GAP / 2.0);
             });
-            style::hint(ui, text::LAUNCHER_SUBTITLE);
-            ui.add_space(tune::GAP);
-        });
+        }
+        if self.form.is_some() {
+            self.settings_page(ui);
+        } else {
+            self.library(ui);
+        }
+        self.create(ui.ctx());
+        self.delete_dialog(ui.ctx());
+    }
+
+    /// Takes the answers of the update, Google and Play Protect jobs once they are in; while one
+    /// runs, the window looks again shortly.
+    fn finish_jobs(&mut self, ctx: &egui::Context) {
+        let soon = Duration::from_millis(250);
         if self.updating.as_ref().is_some_and(|job| job.is_finished())
             && let Some(job) = self.updating.take()
         {
@@ -253,7 +256,7 @@ impl Launcher {
                 Err(_) => copy::UPDATE_STOPPED.to_owned(),
             };
         } else if self.updating.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(soon);
         }
         if self
             .adding_google
@@ -267,7 +270,7 @@ impl Launcher {
                 Err(_) => text::google_failed(&name, copy::UPDATE_STOPPED),
             };
         } else if self.adding_google.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(soon);
         }
         if self
             .play_protect_job
@@ -286,24 +289,52 @@ impl Launcher {
                 (_, Err(_)) => copy::UPDATE_STOPPED.to_owned(),
             };
         } else if self.play_protect_job.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(soon);
         }
-        if !self.status.is_empty() {
-            egui::Panel::bottom(copy::STATUS_ID).show(ui, |ui| {
-                ui.label(&self.status);
+    }
+
+    /// The window's head: the arch and name at the left; search and Update at the right.
+    fn header(&mut self, ui: &mut Ui) {
+        ui.add_space(tune::GAP);
+        ui.horizontal(|ui| {
+            let gold = style::color(style::palette(ui.visuals()).accent);
+            let (mark, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(tune::MARK_SIZE), egui::Sense::hover());
+            style::icon(ui.painter(), mark, style::icons::ARCH, gold);
+            style::inscription(ui, copy::LAUNCHER_TITLE);
+            style::hint(ui, text::LAUNCHER_TITLE);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let idle = self.updating.is_none();
+                let label = if idle { text::UPDATE } else { text::UPDATING };
+                let clicked = ui
+                    .add_enabled(idle, egui::Button::new(label))
+                    .on_hover_text(text::UPDATE_HINT)
+                    .clicked();
+                if clicked {
+                    self.updating = Some(std::thread::spawn(update::update));
+                }
+                if self.form.is_none() && !self.entries.is_empty() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text(text::SEARCH_INSTANCES)
+                            .desired_width(tune::SEARCH_WIDTH),
+                    )
+                    .accessible_name(text::SEARCH_INSTANCES);
+                }
             });
-        }
-        // An instance's settings keep Save at the window's foot, below them as they scroll.
-        let running = self.form.as_ref().is_some_and(|form| {
-            self.entries
-                .iter()
-                .any(|e| e.name == form.name() && e.running)
         });
-        if let Some(form) = self
-            .form
-            .as_mut()
-            .filter(|form| form.save_bar_shown(running))
-        {
+        ui.add_space(tune::GAP);
+    }
+
+    /// An instance's settings: their sections by name at the left (a click brings one into
+    /// view), the form, and Save at the window's foot, below them as they scroll.
+    fn settings_page(&mut self, ui: &mut Ui) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        let name = form.name().to_owned();
+        let running = self.entries.iter().any(|e| e.name == name && e.running);
+        if form.save_bar_shown(running) {
             let saved = egui::Panel::bottom(copy::SAVE_BAR_ID)
                 .show(ui, |ui| form.save_bar(ui, running))
                 .inner;
@@ -311,53 +342,320 @@ impl Launcher {
                 self.status = text::RESTART_FROM_WINDOW.to_owned();
             }
         }
-        // Beside an instance's settings, their sections by name: a click brings one into view.
-        if self.form.is_some() {
-            egui::Panel::left(copy::SECTIONS_ID)
-                .resizable(false)
-                .exact_size(tune::SECTION_NAV_WIDTH)
-                .show(ui, |ui| {
-                    ui.add_space(tune::SECTION_GAP);
-                    let width = ui.available_width();
-                    for (title, icon) in crate::settings_ui::SECTIONS {
-                        if style::nav(ui, width, icon, title, false).clicked() {
-                            style::jump_to(ui.ctx(), title);
-                        }
+        egui::Panel::left(copy::SECTIONS_ID)
+            .resizable(false)
+            .exact_size(tune::SECTION_NAV_WIDTH)
+            .show(ui, |ui| {
+                ui.add_space(tune::SECTION_GAP);
+                let width = ui.available_width();
+                for (title, icon) in crate::settings_ui::SECTIONS {
+                    if style::nav(ui, width, icon, title, false).clicked() {
+                        style::jump_to(ui.ctx(), title);
                     }
-                });
-        }
+                }
+            });
+        let mut close = false;
+        let mut action = None;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(form) = self.form.as_mut() {
-                    let mut close = false;
-                    ui.horizontal(|ui| {
-                        if style::back(ui, text::BACK_TO_LIST).clicked() {
-                            close = true;
-                        }
-                        ui.heading(text::settings_for(form.name()));
-                    });
-                    let name = form.name().to_owned();
-                    let running = self.entries.iter().any(|e| e.name == name && e.running);
-                    match form.show(ui) {
-                        Some(Action::FactoryReset) => {
-                            self.status = factory_reset(&name, running);
-                        }
-                        Some(Action::Restart) => {
-                            self.status = text::RESTART_FROM_WINDOW.to_owned();
-                        }
-                        None => {}
-                    }
-                    if close {
-                        self.form = None;
-                    }
-                    return;
+                ui.add_space(tune::GAP);
+                if style::back(ui, text::BACK_TO_LIST).clicked() {
+                    close = true;
                 }
-                self.instances(ui);
-                self.play_protect_section(ui);
+                style::inscription(ui, text::INSTANCE);
+                ui.horizontal(|ui| {
+                    style::title(ui, &text::settings_for(&name), tune::PAGE_TITLE_SIZE);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        style::badge(ui, state_word(running), running);
+                    });
+                });
+                if running {
+                    style::alert(ui, text::CHANGES_WAIT, text::CHANGES_WAIT_BODY);
+                }
+                action = form.show(ui);
             });
         });
-        self.create(ui.ctx());
-        self.delete_dialog(ui.ctx());
+        match action {
+            Some(Action::FactoryReset) => self.status = factory_reset(&name, running),
+            Some(Action::Restart) => self.status = text::RESTART_FROM_WINDOW.to_owned(),
+            None => {}
+        }
+        if close {
+            self.form = None;
+        }
+    }
+
+    /// The instances: the page's head, the grid or list, and the aside about the chosen one.
+    fn library(&mut self, ui: &mut Ui) {
+        let mut act = None;
+        egui::Panel::right(copy::ASIDE_ID)
+            .resizable(false)
+            .exact_size(tune::ASIDE_WIDTH)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(tune::PAGE_PAD / 2.0);
+                    act = self.aside(ui);
+                });
+            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(tune::PAGE_PAD / 2.0);
+                self.page_head(ui);
+                ui.add_space(tune::PAGE_PAD / 2.0);
+                act = act.take().or(self.instances(ui));
+            });
+        });
+        if let Some((name, what)) = act {
+            self.act(&name, what);
+        }
+    }
+
+    /// "Library", the page's heading and what an instance is; Grid or List and New instance.
+    fn page_head(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                style::inscription(ui, text::LIBRARY);
+                style::title(ui, text::INSTANCES, tune::PAGE_TITLE_SIZE);
+                style::hint(ui, text::LAUNCHER_SUBTITLE);
+            });
+            if !self.entries.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if style::primary(ui, text::NEW_INSTANCE) {
+                        self.open_new();
+                    }
+                    let views = [
+                        (style::icons::GRID, text::GRID),
+                        (style::icons::LIST, text::LIST),
+                    ];
+                    style::segmented(ui, &views, &mut self.view);
+                });
+            }
+        });
+    }
+
+    /// Opens the New instance dialog; it shows what its own Create and start said, not older
+    /// news.
+    fn open_new(&mut self) {
+        self.creating = true;
+        self.status.clear();
+    }
+
+    /// The instances the search finds, as cards or rows; an empty state when there are none.
+    /// Gives back what a click asked of an instance.
+    fn instances(&mut self, ui: &mut Ui) -> Option<(String, Act)> {
+        if self.entries.is_empty() {
+            let gold = style::color(style::palette(ui.visuals()).accent);
+            style::well_card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let (niche, _) = ui.allocate_exact_size(
+                        egui::Vec2::splat(tune::EMPTY_ICON_SIZE),
+                        egui::Sense::hover(),
+                    );
+                    style::icon(ui.painter(), niche, style::icons::TEMPLE, gold);
+                    style::display(ui, text::NO_INSTANCES_TITLE);
+                    style::hint(ui, text::NO_INSTANCES);
+                    ui.add_space(tune::GAP);
+                    if style::primary(ui, text::NEW_INSTANCE) {
+                        self.open_new();
+                    }
+                });
+            });
+            return None;
+        }
+        let query = self.search.trim().to_lowercase();
+        let shown: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                query.is_empty()
+                    || e.name.to_lowercase().contains(&query)
+                    || e.image.to_lowercase().contains(&query)
+            })
+            .collect();
+        if shown.is_empty() {
+            style::hint(ui, text::NO_INSTANCE_FOUND);
+            return None;
+        }
+        let selected = self.selected();
+        let mut act = None;
+        let mut new = false;
+        if self.view == 0 {
+            let width = ui.available_width();
+            let per_row =
+                (((width + tune::GAP) / (tune::CARD_MIN_WIDTH + tune::GAP)) as usize).max(1);
+            let card_width = (width - tune::GAP * (per_row - 1) as f32) / per_row as f32;
+            // The New instance tile stands as tall as the cards before it.
+            let mut card_height = tune::NICHE_HEIGHT;
+            let tiles = shown.len() + 1;
+            for row in (0..tiles).collect::<Vec<_>>().chunks(per_row) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = tune::GAP;
+                    for &index in row {
+                        let Some(entry) = shown.get(index) else {
+                            let size = egui::vec2(card_width, card_height);
+                            if style::dashed_tile(ui, size, text::NEW_INSTANCE, text::NEW_TILE_HINT)
+                                .clicked()
+                            {
+                                new = true;
+                            }
+                            continue;
+                        };
+                        let column = egui::Layout::top_down(egui::Align::Min);
+                        let drawn =
+                            ui.allocate_ui_with_layout(egui::vec2(card_width, 0.0), column, |ui| {
+                                ui.set_width(card_width);
+                                let lit = selected.as_deref() == Some(entry.name.as_str());
+                                card(ui, entry, lit, self.started.contains_key(&entry.name))
+                            });
+                        card_height = card_height.max(drawn.response.rect.height());
+                        act = act.take().or(drawn.inner);
+                    }
+                });
+                ui.add_space(tune::GAP);
+            }
+        } else {
+            act = list(ui, &shown, selected.as_deref());
+        }
+        if new {
+            self.open_new();
+        }
+        act
+    }
+
+    /// The instance the aside describes: the one picked, else the first.
+    fn selected(&self) -> Option<String> {
+        self.selected
+            .as_ref()
+            .filter(|name| self.entries.iter().any(|e| &e.name == *name))
+            .or(self.entries.first().map(|e| &e.name))
+            .cloned()
+    }
+
+    /// The chosen instance's name, state, details and actions; then how to get an Android image.
+    fn aside(&mut self, ui: &mut Ui) -> Option<(String, Act)> {
+        let mut act = None;
+        let chosen = self.selected();
+        if let Some(entry) = chosen
+            .as_ref()
+            .and_then(|name| self.entries.iter().find(|e| &e.name == name))
+        {
+            style::plinth_card(ui, |ui| {
+                style::inscription(ui, text::SELECTED);
+                ui.horizontal(|ui| {
+                    style::title(ui, &entry.name, tune::SECTION_TITLE_SIZE);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        style::badge(ui, state_word(entry.running), entry.running);
+                    });
+                });
+            });
+            ui.add_space(tune::GAP);
+            let image = if entry.image.is_empty() {
+                text::NO_IMAGE.to_owned()
+            } else {
+                entry.image.clone()
+            };
+            let graphics = if entry.gpu {
+                text::GRAPHICS_GPU
+            } else {
+                text::GRAPHICS_CPU
+            };
+            style::terms(
+                ui,
+                &[
+                    (text::IMAGE_FOLDER, image, true),
+                    (
+                        text::STORAGE,
+                        format!("{}{}", entry.storage_gib, text::GIB),
+                        false,
+                    ),
+                    (text::GRAPHICS, graphics.to_owned(), false),
+                    (text::ADB, text::adb_address(entry.adb_port), true),
+                ],
+            );
+            let name = entry.name.clone();
+            let starting = self.started.contains_key(&name);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(text::SETTINGS).clicked() {
+                    act = Some((name.clone(), Act::Settings));
+                }
+                act = act
+                    .take()
+                    .or(start_stop(ui, &name, entry.running, starting));
+                if entry.running {
+                    let idle = self.adding_google.is_none();
+                    if ui
+                        .add_enabled(idle, egui::Button::new(text::ADD_GOOGLE))
+                        .on_hover_text(text::ADD_GOOGLE_HINT)
+                        .clicked()
+                    {
+                        act = Some((name.clone(), Act::AddGoogle));
+                    }
+                    if ui
+                        .add_enabled(
+                            self.play_protect_job.is_none(),
+                            egui::Button::new(text::PLAY_PROTECT),
+                        )
+                        .on_hover_text(text::PLAY_PROTECT_HINT)
+                        .clicked()
+                    {
+                        act = Some((name.clone(), Act::PlayProtect));
+                    }
+                } else if style::danger_quiet(ui, text::DELETE) {
+                    act = Some((name.clone(), Act::Delete));
+                }
+            });
+            self.play_protect_section(ui);
+            ui.add_space(tune::GAP);
+            ui.separator();
+        }
+        ui.add_space(tune::GAP);
+        style::title(ui, text::GET_ANDROID, tune::SECTION_TITLE_SIZE);
+        style::hint(ui, text::GET_ANDROID_HINT);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Label::new(RichText::new(config::ANDROID_IMAGES_URL).monospace()).wrap());
+            if ui.button(text::COPY).clicked() {
+                ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
+            }
+        });
+        act
+    }
+
+    /// Does what a card, row or the aside asked of the instance `name`.
+    fn act(&mut self, name: &str, what: Act) {
+        self.selected = Some(name.to_owned());
+        match what {
+            Act::Select => {}
+            Act::Start => {
+                self.status = self.start(name);
+                self.listed_at = None;
+            }
+            Act::Stop => {
+                self.status = stop(name);
+                self.listed_at = None;
+            }
+            Act::Settings => match Form::open(name) {
+                Ok(form) => self.form = Some(form),
+                Err(why) => self.status = why,
+            },
+            Act::Delete => self.confirm_delete = Some(name.to_owned()),
+            Act::AddGoogle => {
+                let writable = self
+                    .entries
+                    .iter()
+                    .any(|e| e.name == name && e.writable_system);
+                if !writable {
+                    self.status = text::ADD_GOOGLE_NEEDS_WRITABLE.to_owned();
+                    return;
+                }
+                self.status = text::adding_google(name);
+                let job = std::thread::spawn({
+                    let name = name.to_owned();
+                    move || add_google(&name)
+                });
+                self.adding_google = Some((name.to_owned(), job));
+            }
+            Act::PlayProtect => self.ask_play_protect(name, Ask::DeviceId),
+        }
     }
 
     /// Starts asking the instance `name` what `ask` wants, without blocking the window.
@@ -399,137 +697,6 @@ impl Launcher {
                 self.ask_play_protect(&name, Ask::RefreshPlayStore);
             }
         });
-    }
-
-    /// The instances as cards, two to a row, each with its actions; an empty state when there
-    /// are none.
-    fn instances(&mut self, ui: &mut Ui) {
-        ui.add_space(tune::SECTION_GAP);
-        if self.entries.is_empty() {
-            let gold = style::color(style::palette(ui.visuals()).accent);
-            style::well_card(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    let (niche, _) = ui.allocate_exact_size(
-                        egui::Vec2::splat(tune::EMPTY_ICON_SIZE),
-                        egui::Sense::hover(),
-                    );
-                    style::icon(ui.painter(), niche, style::icons::TEMPLE, gold);
-                    style::display(ui, text::NO_INSTANCES_TITLE);
-                    style::hint(ui, text::NO_INSTANCES);
-                    ui.add_space(tune::GAP);
-                    if style::primary(ui, text::NEW_INSTANCE) {
-                        self.creating = true;
-                        self.status.clear();
-                    }
-                });
-            });
-            return;
-        }
-        style::inscription(ui, text::INSTANCES);
-        let mut open = None;
-        let mut ask_id = None;
-        let mut to_start = None;
-        let per_row = tune::CARDS_PER_ROW;
-        let width = (ui.available_width() - tune::GAP * (per_row - 1) as f32) / per_row as f32;
-        for row in self.entries.chunks(per_row) {
-            ui.horizontal_top(|ui| {
-                for entry in row {
-                    let column = egui::Layout::top_down(egui::Align::Min);
-                    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
-                        ui.set_width(width);
-                        style::plinth_card(ui, |ui| {
-                            let p = style::palette(ui.visuals());
-                            ui.horizontal(|ui| {
-                                let (mark, _) = ui.allocate_exact_size(
-                                    egui::Vec2::splat(tune::ICON_SIZE),
-                                    egui::Sense::hover(),
-                                );
-                                let ink = if entry.running {
-                                    p.accent
-                                } else {
-                                    p.ink_subtle
-                                };
-                                style::icon(
-                                    ui.painter(),
-                                    mark,
-                                    style::icons::PHONE,
-                                    style::color(ink),
-                                );
-                                style::title(ui, &entry.name, tune::SECTION_TITLE_SIZE);
-                                let word = if entry.running {
-                                    text::RUNNING
-                                } else {
-                                    text::STOPPED
-                                };
-                                style::state(ui, word, entry.running);
-                            });
-                            if !entry.image.is_empty() {
-                                style::hint(ui, &entry.image);
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if entry.running {
-                                    if ui.button(text::STOP).clicked() {
-                                        self.status = stop(&entry.name);
-                                        self.listed_at = None;
-                                    }
-                                } else if self.started.contains_key(&entry.name) {
-                                    ui.add_enabled(false, egui::Button::new(text::START));
-                                } else if style::primary(ui, text::START) {
-                                    to_start = Some(entry.name.clone());
-                                }
-                                if ui.button(text::SETTINGS).clicked() {
-                                    open = Some(entry.name.clone());
-                                }
-                                if entry.running {
-                                    let idle = self.adding_google.is_none();
-                                    let clicked = ui
-                                        .add_enabled(idle, egui::Button::new(text::ADD_GOOGLE))
-                                        .on_hover_text(text::ADD_GOOGLE_HINT)
-                                        .clicked();
-                                    if clicked && !entry.writable_system {
-                                        self.status = text::ADD_GOOGLE_NEEDS_WRITABLE.to_owned();
-                                    } else if clicked {
-                                        let name = entry.name.clone();
-                                        self.status = text::adding_google(&name);
-                                        let job = std::thread::spawn({
-                                            let name = name.clone();
-                                            move || add_google(&name)
-                                        });
-                                        self.adding_google = Some((name, job));
-                                    }
-                                    let clicked = ui
-                                        .add_enabled(
-                                            self.play_protect_job.is_none(),
-                                            egui::Button::new(text::PLAY_PROTECT),
-                                        )
-                                        .on_hover_text(text::PLAY_PROTECT_HINT)
-                                        .clicked();
-                                    if clicked {
-                                        ask_id = Some(entry.name.clone());
-                                    }
-                                } else if style::danger_quiet(ui, text::DELETE) {
-                                    self.confirm_delete = Some(entry.name.clone());
-                                }
-                            });
-                        });
-                    });
-                }
-            });
-            ui.add_space(tune::GAP);
-        }
-        if let Some(name) = open {
-            match Form::open(&name) {
-                Ok(form) => self.form = Some(form),
-                Err(why) => self.status = why,
-            }
-        }
-        if let Some(name) = ask_id {
-            self.ask_play_protect(&name, Ask::DeviceId);
-        }
-        if let Some(name) = to_start {
-            self.status = self.start(&name);
-            self.listed_at = None;
-        }
     }
 
     /// Asks whether to delete the instance its card offered to delete.
@@ -592,6 +759,7 @@ impl Launcher {
                 ui.separator();
                 style::label(ui, text::GET_ANDROID);
                 style::hint(ui, text::GET_ANDROID_HINT);
+                style::hint(ui, text::CHOOSE_ABOVE);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(config::ANDROID_IMAGES_URL).monospace());
                     if ui.button(text::COPY).clicked() {
@@ -665,6 +833,168 @@ impl Launcher {
 }
 
 /// Asks the instance to shut down. The answer only comes once it has, which can take a while, so
+/// What a click asked of an instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Select,
+    Start,
+    Stop,
+    Settings,
+    Delete,
+    AddGoogle,
+    PlayProtect,
+}
+
+fn state_word(running: bool) -> &'static str {
+    if running {
+        text::RUNNING
+    } else {
+        text::STOPPED
+    }
+}
+
+/// Start (Stop once it runs; off while one this launcher started comes up) for `name`.
+fn start_stop(ui: &mut Ui, name: &str, running: bool, starting: bool) -> Option<(String, Act)> {
+    if running {
+        ui.button(text::STOP)
+            .clicked()
+            .then(|| (name.to_owned(), Act::Stop))
+    } else if starting {
+        ui.add_enabled(false, egui::Button::new(text::START));
+        None
+    } else {
+        style::primary(ui, text::START).then(|| (name.to_owned(), Act::Start))
+    }
+}
+
+/// An instance's card: its arched niche (gold while it runs), name and state, image and storage,
+/// Start or Stop, Settings and a menu of the rest. Gold-edged when `lit`.
+fn card(ui: &mut Ui, entry: &Entry, lit: bool, starting: bool) -> Option<(String, Act)> {
+    let name = entry.name.clone();
+    style::lit_card(ui, lit, |ui| {
+        let mut act = None;
+        let niche = style::niche(
+            ui,
+            tune::NICHE_HEIGHT,
+            style::icons::PHONE,
+            entry.running,
+            &entry.name,
+        );
+        if niche.clicked() {
+            act = Some((name.clone(), Act::Select));
+        }
+        ui.add_space(tune::GAP);
+        ui.horizontal(|ui| {
+            style::title(ui, &entry.name, tune::SECTION_TITLE_SIZE);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                style::badge(ui, state_word(entry.running), entry.running);
+            });
+        });
+        let muted = style::color(style::palette(ui.visuals()).ink_muted);
+        ui.add(
+            egui::Label::new(
+                RichText::new(text::card_line(&entry.image, entry.storage_gib))
+                    .monospace()
+                    .color(muted),
+            )
+            .truncate(),
+        );
+        ui.add_space(tune::GAP);
+        ui.horizontal(|ui| {
+            act = act
+                .take()
+                .or(start_stop(ui, &name, entry.running, starting));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = egui::Vec2::splat(tune::ICON_BUTTON);
+                let more = style::tool(
+                    ui,
+                    size,
+                    style::icons::MORE,
+                    text::MORE_ACTIONS,
+                    text::MORE_ACTIONS,
+                );
+                egui::Popup::menu(&more).show(|ui| {
+                    if entry.running {
+                        if ui
+                            .button(text::ADD_GOOGLE)
+                            .on_hover_text(text::ADD_GOOGLE_HINT)
+                            .clicked()
+                        {
+                            act = Some((name.clone(), Act::AddGoogle));
+                        }
+                        if ui
+                            .button(text::PLAY_PROTECT)
+                            .on_hover_text(text::PLAY_PROTECT_HINT)
+                            .clicked()
+                        {
+                            act = Some((name.clone(), Act::PlayProtect));
+                        }
+                    } else if style::danger_quiet(ui, text::DELETE) {
+                        act = Some((name.clone(), Act::Delete));
+                    }
+                });
+                if style::tool(
+                    ui,
+                    size,
+                    style::icons::SLIDERS,
+                    text::SETTINGS,
+                    text::SETTINGS,
+                )
+                .clicked()
+                {
+                    act = Some((name.clone(), Act::Settings));
+                }
+            });
+        });
+        act
+    })
+}
+
+/// The instances as a table: name, state, Android image and storage; a click on a name picks it.
+fn list(ui: &mut Ui, shown: &[&Entry], selected: Option<&str>) -> Option<(String, Act)> {
+    let p = style::palette(ui.visuals());
+    let mut act = None;
+    style::plinth_card(ui, |ui| {
+        egui::Grid::new(copy::INSTANCE_TABLE_ID)
+            .num_columns(4)
+            .striped(true)
+            .min_row_height(tune::LIST_ROW_HEIGHT)
+            .spacing([tune::PAGE_PAD, tune::GAP])
+            .show(ui, |ui| {
+                for head in [
+                    text::NAME,
+                    text::STATUS_COLUMN,
+                    text::IMAGE_COLUMN,
+                    text::STORAGE,
+                ] {
+                    ui.label(
+                        RichText::new(head)
+                            .small()
+                            .color(style::color(p.ink_subtle)),
+                    );
+                }
+                ui.end_row();
+                for entry in shown {
+                    let on = selected == Some(entry.name.as_str());
+                    if ui.selectable_label(on, &entry.name).clicked() {
+                        act = Some((entry.name.clone(), Act::Select));
+                    }
+                    style::badge(ui, state_word(entry.running), entry.running);
+                    let image = std::path::Path::new(&entry.image).file_name().map_or_else(
+                        || text::NO_IMAGE.to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    ui.label(RichText::new(image).monospace());
+                    ui.label(
+                        RichText::new(format!("{}{}", entry.storage_gib, text::GIB)).monospace(),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+    act
+}
+
 /// that waits on a thread of its own and not in the window; a failure goes to the log.
 fn stop(name: &str) -> String {
     let socket = instance::root().and_then(|root| instance::socket(&root, name));
@@ -807,6 +1137,9 @@ pub fn run() -> Result<(), String> {
         play_protect_job: None,
         play_protect: None,
         started: std::collections::HashMap::new(),
+        selected: None,
+        search: String::new(),
+        view: 0,
     };
     let ran = event_loop.run_app(&mut launcher);
     launcher.window = None;
@@ -841,6 +1174,9 @@ mod tests {
             play_protect_job: None,
             play_protect: None,
             started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -855,11 +1191,15 @@ mod tests {
     #[test]
     #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
     fn review_launcher() {
+        // Review data: what a real instance list holds, for the picture only.
         let entry = |name: &str, running| Entry {
             name: name.to_owned(),
             running,
-            image: String::new(),
-            writable_system: false,
+            image: "/images/aosp_cf_arm64_only_phone".to_owned(),
+            writable_system: running,
+            storage_gib: 64,
+            gpu: true,
+            adb_port: 5555,
         };
         let launcher = Launcher {
             window: None,
@@ -876,11 +1216,20 @@ mod tests {
             play_protect_job: None,
             play_protect: None,
             started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
         };
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(720.0, 900.0))
+            .with_size(egui::vec2(
+                config::LAUNCHER_SIZE.0 as f32,
+                config::LAUNCHER_SIZE.1 as f32,
+            ))
             .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
         crate::style::review(&mut harness, "launcher");
+        harness.state_mut().view = 1;
+        crate::style::review(&mut harness, "launcher-list");
+        harness.state_mut().view = 0;
         harness.state_mut().creating = true;
         crate::style::review(&mut harness, "launcher-new-instance");
         harness.state_mut().creating = false;
@@ -913,6 +1262,7 @@ mod tests {
                 running: false,
                 image: String::new(),
                 writable_system: false,
+                ..Entry::default()
             }],
             listed_at: Some(Instant::now()),
             new: NewInstance::default(),
@@ -926,6 +1276,9 @@ mod tests {
             play_protect_job: None,
             play_protect: None,
             started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 2400.0))
@@ -966,6 +1319,9 @@ mod tests {
             play_protect_job: None,
             play_protect: None,
             started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
         };
         const HEIGHT: f32 = 900.0;
         let mut harness = egui_kittest::Harness::builder()
@@ -1027,6 +1383,7 @@ mod tests {
                 running: false,
                 image: String::new(),
                 writable_system: false,
+                ..Entry::default()
             }],
             listed_at: Some(Instant::now()),
             new: NewInstance::default(),
@@ -1040,16 +1397,19 @@ mod tests {
             play_protect_job: None,
             play_protect: None,
             started: [("phone".to_owned(), child)].into(),
+            selected: None,
+            search: String::new(),
+            view: 0,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
             .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
         use egui_kittest::kittest::NodeT as _;
         assert!(
+            // On its card and in the aside alike.
             harness
-                .get_by_label(text::START)
-                .accesskit_node()
-                .is_disabled()
+                .get_all_by_label(text::START)
+                .all(|start| start.accesskit_node().is_disabled())
         );
         harness.state_mut().started.values_mut().for_each(|child| {
             let _ = child.kill();
@@ -1066,6 +1426,7 @@ mod tests {
                 running: true,
                 image: String::new(),
                 writable_system: true,
+                ..Entry::default()
             }],
             listed_at: Some(Instant::now()),
             new: NewInstance::default(),
@@ -1079,6 +1440,9 @@ mod tests {
             play_protect_job: None,
             play_protect: Some(("phone".to_owned(), "1234567890".to_owned())),
             started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
         };
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -1095,6 +1459,7 @@ mod tests {
             running: false,
             image: String::new(),
             writable_system: false,
+            ..Entry::default()
         }];
         assert_eq!(
             free_name(&entries),

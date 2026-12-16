@@ -478,7 +478,7 @@ pub const EDITOR_STICK_RADIUS: u32 = 100;
 pub const EDITOR_LOOK_RADIUS: u32 = 300;
 pub const EDITOR_STICK_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 20..=400;
 /// The launcher: its window's size, how often it reads the instance list, a new instance's name.
-pub const LAUNCHER_SIZE: (f64, f64) = (720.0, 760.0);
+pub const LAUNCHER_SIZE: (f64, f64) = (1180.0, 800.0);
 pub const LAUNCHER_REFRESH: Duration = Duration::from_secs(2);
 pub const DEFAULT_INSTANCE: &str = "phone";
 /// Where Google's prebuilt Android images are listed.
@@ -1671,6 +1671,39 @@ pub mod style {
     pub const NAV_HEIGHT: f32 = 32.0;
     /// The 2 points of gold at the left of the panel that is open.
     pub const NAV_MARKER: f32 = 2.0;
+    /// The toolbar's two columns: Android's keys beside the picture, the panel dock outside them.
+    /// Together they are `TOOLBAR_WIDTH` wide, so the window's fit does not change.
+    pub const RAIL_WIDTH: f32 = 56.0;
+    /// A dock button: square, icon only.
+    pub const DOCK_BUTTON: f32 = 40.0;
+    /// A status badge: its height, the dot in it, and how strong its tinted ground is.
+    pub const BADGE_HEIGHT: f32 = 20.0;
+    pub const BADGE_DOT: f32 = 3.0;
+    pub const BADGE_PAD: f32 = 8.0;
+    pub const BADGE_GROUND: f32 = 0.16;
+    /// A small square icon button (settings, more) on a card or in a header.
+    pub const ICON_BUTTON: f32 = 30.0;
+    /// The launcher's header: the arch mark's size and the search field's width.
+    pub const MARK_SIZE: f32 = 22.0;
+    pub const SEARCH_WIDTH: f32 = 320.0;
+    /// The launcher's page: room around it, its large heading, and the aside's width.
+    pub const PAGE_PAD: f32 = 28.0;
+    pub const PAGE_TITLE_SIZE: f32 = 34.0;
+    pub const ASIDE_WIDTH: f32 = 300.0;
+    /// An instance card: narrowest it gets in the grid, the arched niche on top and the drawing
+    /// standing in it.
+    pub const CARD_MIN_WIDTH: f32 = 240.0;
+    pub const NICHE_HEIGHT: f32 = 132.0;
+    pub const NICHE_ICON: f32 = 64.0;
+    /// The dashed New instance tile: its dash and the gap between dashes.
+    pub const DASH: f32 = 6.0;
+    pub const DASH_GAP: f32 = 4.0;
+    /// The instance list: one row's height.
+    pub const LIST_ROW_HEIGHT: f32 = 36.0;
+    /// Settings cards: two columns once the page is this wide.
+    pub const TWO_COLUMNS_FROM: f32 = 820.0;
+    /// A panel's heading in the emulator window.
+    pub const PANEL_TITLE_SIZE: f32 = 24.0;
 }
 
 /// A window side this small or smaller means it is minimized or collapsed; such a size is not
