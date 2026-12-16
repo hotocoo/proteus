@@ -375,6 +375,7 @@ pub const SAVE_BAR_ID: &str = "save bar";
 pub const SECTIONS_ID: &str = "settings sections";
 pub const STATUS_ID: &str = "status";
 pub const ASIDE_ID: &str = "launcher aside";
+pub const PAGES_ID: &str = "launcher pages";
 pub const INSTANCE_TABLE_ID: &str = "instance table";
 
 pub fn window_failed(err: &dyn Display) -> String {
@@ -731,6 +732,22 @@ pub mod gui {
         "Each instance is a phone of its own: its own apps, data and settings.";
     pub const INSTANCES: &str = "Instances";
     pub const LIBRARY: &str = "Library";
+    pub const TOOLS: &str = "Tools";
+    pub const ANDROID_IMAGES: &str = "Android images";
+    pub const ANDROID_IMAGES_HINT: &str =
+        "The image folders your instances boot from, and where to get another.";
+    pub const NO_IMAGES: &str = "No instance has an image folder yet.";
+    pub const USED_BY: &str = "Used by";
+    pub const NEW_FROM_IMAGE: &str = "New instance from it";
+    pub const KEY_MAPS: &str = "Key maps";
+    pub const KEY_MAPS_HINT: &str = "Maps that turn keys and the mouse into touches. Edit one on \
+        screen from a running instance's Key map panel.";
+    pub const PRESET_MAPS: &str = "Come with Proteus";
+    pub const NO_MAPS: &str = "None.";
+    pub const NO_MAP_FOLDER: &str = "No per-app map folder set (Settings, Controls).";
+    pub const MACROS_PAGE_HINT: &str = "Recorded input each instance can play back. Record one \
+        from a running instance's Macros panel.";
+    pub const NO_MACROS: &str = "No macros yet.";
     pub const INSTANCE: &str = "Instance";
     pub const SEARCH_INSTANCES: &str = "Search instances";
     pub const NO_INSTANCE_FOUND: &str = "No instance matches that.";
@@ -1008,7 +1025,11 @@ pub mod gui {
     pub const UNINSTALL_SURE: &str = "Really uninstall?";
 
     pub fn packages_listed(count: usize) -> String {
-        format!("{count} apps installed.")
+        if count == 1 {
+            "1 app installed.".to_owned()
+        } else {
+            format!("{count} apps installed.")
+        }
     }
 
     pub fn stopped(package: &str) -> String {

@@ -1,0 +1,196 @@
+Untested (2026-12-09): each present skips a host wait for the GPU to go idle, for WuWa frame rate.
+Not applied by scripts/build-gfxstream.sh (it takes only packaging/gfxstream/*.patch). Move it up a
+folder to try it, then test on a real game before shipping.
+
+diff --git a/host/virtio_gpu_frontend.cpp b/host/virtio_gpu_frontend.cpp
+index 03bdd9d..50814c3 100644
+--- a/host/virtio_gpu_frontend.cpp
++++ b/host/virtio_gpu_frontend.cpp
+@@ -37,6 +37,7 @@
+ #include "gfxstream/host/address_space_operations.h"
+ #include "gfxstream/host/framework_formats.h"
+ #include "vulkan/vk_common_operations.h"
++#include "vulkan/vk_decoder_global_state.h"
+ // TODO: remove after moving save/load interface to ops.
+ #include "gfxstream/common/logging.h"
+ #include "gfxstream/host/address_space_graphics.h"
+@@ -402,13 +403,17 @@ int VirtioGpuFrontend::processCommand(const struct stream_renderer_command* cmd)
+                 return -EINVAL;
+             }
+ 
+-            auto contextIt = mContexts.find(cmd->ctx_id);
+-            if (contextIt == mContexts.end()) {
+-                GFXSTREAM_ERROR("ctx id %u is not found", cmd->ctx_id);
+-                return -EINVAL;
+-            }
+-            auto& context = contextIt->second;
+-            return context.AcquireSync(acquireSync.syncId);
++            // Proteus: the fence the guest creates right after this, on the same ring, completes
++            // once the submit that signalled the semaphore behind |syncId| is done on the GPU.
++            ring = VirtioGpuRingContextSpecific{
++                .mCtxId = cmd->ctx_id,
++                .mRingIdx = 0,
++            };
++            auto taskId = mVirtioGpuTimelines->enqueueTask(ring);
++            vk::VkDecoderGlobalState::get()->onAcquireSync(
++                acquireSync.syncId,
++                [this, taskId] { mVirtioGpuTimelines->notifyTaskCompletion(taskId); });
++            break;
+         }
+         case GFXSTREAM_PLACEHOLDER_COMMAND_VK: {
+             GFXSTREAM_TRACE_EVENT(GFXSTREAM_TRACE_STREAM_RENDERER_CATEGORY,
+@@ -633,9 +638,10 @@ void VirtioGpuFrontend::fillCaps(uint32_t set, void* caps) {
+             capset->alwaysBlob = 1;
+ #endif
+ 
+-#if GFXSTREAM_UNSTABLE_VULKAN_EXTERNAL_SYNC
++            // Proteus: the guest's sync fds come from ACQUIRE_SYNC, which this host completes
++            // when the semaphore's submit is done (no host OS handles; see
++            // VkDecoderGlobalState::onAcquireSync), so a present never waits for the GPU.
+             capset->externalSync = 1;
+-#endif
+ 
+             memset(capset->virglSupportedFormats, 0, sizeof(capset->virglSupportedFormats));
+ 
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index d417e17..9fafe85 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -408,14 +408,42 @@ class VkDecoderGlobalState::Impl {
+ 
+     static void markDone(const std::vector<std::shared_ptr<SemaphoreInfo::SignalDone>>& signals) {
+         for (const auto& signal : signals) {
++            std::vector<std::function<void()>> onDone;
+             {
+                 std::lock_guard<std::mutex> lock(signal->mutex);
+                 signal->done = true;
++                onDone.swap(signal->onDone);
+             }
+             signal->cv.notify_all();
++            for (auto& callback : onDone) callback();
+         }
+     }
+ 
++    // Guest sync ids from vkGetSemaphoreGOOGLE, until the guest acquires them (ACQUIRE_SYNC).
++    std::unordered_map<uint64_t, std::shared_ptr<SemaphoreInfo::SignalDone>> mExternalSyncs;
++    // A guest that never acquires its ids cannot grow the map past this.
++    static constexpr size_t kMaxExternalSyncs = 4096;
++
++    void onAcquireSync(uint64_t syncId, std::function<void()> callback) {
++        std::shared_ptr<SemaphoreInfo::SignalDone> signal;
++        {
++            std::lock_guard<std::mutex> lock(mExportMutex);
++            auto it = mExternalSyncs.find(syncId);
++            if (it != mExternalSyncs.end()) {
++                signal = std::move(it->second);
++                mExternalSyncs.erase(it);
++            }
++        }
++        if (signal) {
++            std::lock_guard<std::mutex> lock(signal->mutex);
++            if (!signal->done) {
++                signal->onDone.push_back(std::move(callback));
++                return;
++            }
++        }
++        callback();
++    }
++
+     void queueExportWaitJob(ExportWaitJob job) {
+         std::lock_guard<std::mutex> lock(mExportMutex);
+         if (job.fence != VK_NULL_HANDLE) mExportPending[job.device]++;
+@@ -5245,13 +5273,51 @@ class VkDecoderGlobalState::Impl {
+     VkResult on_vkGetSemaphoreGOOGLE(gfxstream::base::BumpPool* pool, VkSnapshotApiCallHandle,
+                                      VkDevice boxed_device, VkSemaphore semaphore,
+                                      uint64_t syncId) {
+-        if (!m_vkEmulation->getFeatures().VulkanExternalSync.enabled()) {
+-            return VK_ERROR_FEATURE_NOT_PRESENT;
+-        }
+-
+         auto vk = dispatch_VkDevice(boxed_device);
+         auto device = unbox_VkDevice(boxed_device);
+ 
++        // Proteus: no host OS handles. |syncId| completes with the newest submit signalling
++        // |semaphore|; the guest's call is answered at once, and since it comes down the same
++        // stream as that submit, the submit has been seen.
++        if (!m_vkEmulation->getFeatures().VulkanExternalSync.enabled()) {
++            std::shared_ptr<SemaphoreInfo::SignalDone> signal;
++            std::vector<VkQueue> queues;
++            {
++                std::lock_guard<std::mutex> lock(mMutex);
++                auto* info = gfxstream::base::find(mSemaphoreInfo, semaphore);
++                auto* deviceInfo = gfxstream::base::find(mDeviceInfo, device);
++                if (!info || !deviceInfo) return VK_ERROR_DEVICE_LOST;
++                // Its later submits are followed by a fence of ours (on_vkQueueSubmit).
++                info->exportRegistered = true;
++                deviceInfo->guestSubmitsExportedSemaphores = true;
++                signal = info->lastSignal;
++                if (!signal) {
++                    for (const auto& [family, familyQueues] : deviceInfo->queues) {
++                        queues.insert(queues.end(), familyQueues.begin(), familyQueues.end());
++                    }
++                }
++            }
++            // First export of this semaphore: the submit before it was not followed by a fence
++            // of ours, so wait for the queues once.
++            if (!signal) {
++                for (VkQueue queue : queues) {
++                    std::shared_ptr<std::mutex> queueMutex;
++                    {
++                        std::lock_guard<std::mutex> lock(mMutex);
++                        auto* queueInfo = gfxstream::base::find(mQueueInfo, queue);
++                        if (queueInfo) queueMutex = queueInfo->queueMutex;
++                    }
++                    if (!queueMutex) continue;
++                    std::lock_guard<std::mutex> queueLock(*queueMutex);
++                    vk->vkQueueWaitIdle(queue);
++                }
++            }
++            std::lock_guard<std::mutex> lock(mExportMutex);
++            if (mExternalSyncs.size() >= kMaxExternalSyncs) mExternalSyncs.clear();
++            mExternalSyncs[syncId] = std::move(signal);
++            return VK_SUCCESS;
++        }
++
+         uint32_t virtioGpuContextId = 0;
+         VkExternalSemaphoreHandleTypeFlagBits flagBits =
+             static_cast<VkExternalSemaphoreHandleTypeFlagBits>(0);
+@@ -14687,6 +14753,10 @@ VkResult VkDecoderGlobalState::getSemaphoreCounterValue(VulkanDispatch* vk, VkDe
+     return mImpl->getSemaphoreCounterValue(vk, device, semaphore, pValue);
+ }
+ 
++void VkDecoderGlobalState::onAcquireSync(uint64_t syncId, std::function<void()> callback) {
++    mImpl->onAcquireSync(syncId, std::move(callback));
++}
++
+ bool VkDecoderGlobalState::registerSemaphoreExport(uint64_t boxedHandle,
+                                                    std::function<void()>& callback) {
+     return mImpl->registerSemaphoreExport(boxedHandle, callback);
+diff --git a/host/vulkan/vk_decoder_global_state.h b/host/vulkan/vk_decoder_global_state.h
+index 0d9270a..2722e0d 100644
+--- a/host/vulkan/vk_decoder_global_state.h
++++ b/host/vulkan/vk_decoder_global_state.h
+@@ -1060,6 +1060,10 @@ class VkDecoderGlobalState {
+     // GPU. Returns false (|callback| untouched) for any other handle.
+     bool registerSemaphoreExport(uint64_t boxedHandle, std::function<void()>& callback);
+ 
++    // Runs |callback| once the submit behind the guest's |syncId| (vkGetSemaphoreGOOGLE) is done
++    // on the GPU; at once when there is none.
++    void onAcquireSync(uint64_t syncId, std::function<void()> callback);
++
+     // vkGetSemaphoreCounterValue as decoded: see Impl::getSemaphoreCounterValue.
+     VkResult getSemaphoreCounterValue(VulkanDispatch* vk, VkDevice device, VkSemaphore semaphore,
+                                       uint64_t* pValue);
+diff --git a/host/vulkan/vk_decoder_internal_structs.h b/host/vulkan/vk_decoder_internal_structs.h
+index ea69922..ecddc94 100644
+--- a/host/vulkan/vk_decoder_internal_structs.h
++++ b/host/vulkan/vk_decoder_internal_structs.h
+@@ -534,6 +534,8 @@ struct SemaphoreInfo {
+         std::condition_variable cv;
+         bool done = false;
+         bool fdArmed = false;  // the fd the guest holds completes with this signal
++        // Guest sync fds (ACQUIRE_SYNC) waiting for this signal; run once it is done.
++        std::vector<std::function<void()>> onDone;
+     };
+     std::shared_ptr<SignalDone> lastSignal;
+ 

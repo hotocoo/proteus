@@ -239,7 +239,7 @@ pub fn packages(printed: &str) -> Vec<String> {
 }
 
 /// The key maps in `dir`, sorted.
-fn keymap_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn keymap_files(dir: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -255,7 +255,7 @@ fn keymap_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The macro files in `dir`, by name.
-fn macro_files(dir: &Path) -> Vec<String> {
+pub(crate) fn macro_files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()

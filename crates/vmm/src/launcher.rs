@@ -16,7 +16,7 @@ use crate::config::{self, style as tune};
 use crate::copy::gui as text;
 use crate::painter::Painter;
 use crate::settings_ui::{Action, Form};
-use crate::style::{self, Pick};
+use crate::style::{self, Pick, icons::Icon};
 use crate::{copy, instance, update};
 
 /// One instance as the list shows it.
@@ -31,6 +31,8 @@ struct Entry {
     storage_gib: u64,
     gpu: bool,
     adb_port: u16,
+    /// Its folder of per-app key maps, as saved; empty when it has none.
+    keymap_dir: String,
 }
 
 #[derive(Default)]
@@ -69,6 +71,18 @@ struct Launcher {
     selected: Option<String>,
     search: String,
     view: usize,
+    /// The page the left column has open.
+    page: Page,
+}
+
+/// The launcher's pages, as its left column lists them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Instances,
+    Images,
+    KeyMaps,
+    Macros,
 }
 
 /// A question to the guest running on its own thread, and its answer.
@@ -214,6 +228,10 @@ impl Launcher {
                     storage_gib: settings.as_ref().map_or(0, |s| s.userdata_gib),
                     gpu: settings.as_ref().is_some_and(|s| s.gpu),
                     adb_port: settings.as_ref().map_or(0, |s| s.adb_port),
+                    keymap_dir: settings
+                        .as_ref()
+                        .map(|s| s.keymap_dir.clone())
+                        .unwrap_or_default(),
                 }
             })
             .collect();
@@ -313,7 +331,7 @@ impl Launcher {
                 if clicked {
                     self.updating = Some(std::thread::spawn(update::update));
                 }
-                if self.form.is_none() && !self.entries.is_empty() {
+                if self.form.is_none() && self.page == Page::Instances && !self.entries.is_empty() {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .hint_text(text::SEARCH_INSTANCES)
@@ -387,6 +405,36 @@ impl Launcher {
 
     /// The instances: the page's head, the grid or list, and the aside about the chosen one.
     fn library(&mut self, ui: &mut Ui) {
+        egui::Panel::left(copy::PAGES_ID)
+            .resizable(false)
+            .exact_size(tune::SECTION_NAV_WIDTH)
+            .show(ui, |ui| {
+                ui.add_space(tune::SECTION_GAP);
+                let width = ui.available_width();
+                for (heading, pages) in PAGES {
+                    style::inscription(ui, heading);
+                    for &(page, icon, label) in pages {
+                        if style::nav(ui, width, icon, label, self.page == page).clicked() {
+                            self.page = page;
+                        }
+                    }
+                    ui.add_space(tune::GAP);
+                }
+            });
+        if self.page != Page::Instances {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(tune::PAGE_PAD / 2.0);
+                    match self.page {
+                        Page::Images => self.images_page(ui),
+                        Page::KeyMaps => self.keymaps_page(ui),
+                        Page::Macros => self.macros_page(ui),
+                        Page::Instances => {}
+                    }
+                });
+            });
+            return;
+        }
         let mut act = None;
         egui::Panel::right(copy::ASIDE_ID)
             .resizable(false)
@@ -620,6 +668,102 @@ impl Launcher {
         act
     }
 
+    /// A page's head: the Library or Tools inscription, its title and what it holds.
+    fn page_title(ui: &mut Ui, over: &str, title: &str, hint: &str) {
+        style::inscription(ui, over);
+        style::title(ui, title, tune::PAGE_TITLE_SIZE);
+        style::hint(ui, hint);
+        ui.add_space(tune::GAP);
+    }
+
+    /// The image folders the instances boot from, each with who uses it; then how to get one.
+    fn images_page(&mut self, ui: &mut Ui) {
+        Self::page_title(
+            ui,
+            text::LIBRARY,
+            text::ANDROID_IMAGES,
+            text::ANDROID_IMAGES_HINT,
+        );
+        let mut folders: Vec<(&str, Vec<&str>)> = Vec::new();
+        for entry in self.entries.iter().filter(|e| !e.image.is_empty()) {
+            match folders
+                .iter_mut()
+                .find(|(folder, _)| *folder == entry.image)
+            {
+                Some((_, users)) => users.push(&entry.name),
+                None => folders.push((&entry.image, vec![&entry.name])),
+            }
+        }
+        if folders.is_empty() {
+            style::hint(ui, text::NO_IMAGES);
+        }
+        let mut use_it = None;
+        for (folder, users) in &folders {
+            style::plinth_card(ui, |ui| {
+                ui.label(RichText::new(*folder).monospace());
+                style::hint(ui, &format!("{} {}", text::USED_BY, users.join(", ")));
+                if ui.button(text::NEW_FROM_IMAGE).clicked() {
+                    use_it = Some((*folder).to_owned());
+                }
+            });
+            ui.add_space(tune::GAP);
+        }
+        if let Some(folder) = use_it {
+            self.new.image = folder;
+            self.open_new();
+        }
+        ui.add_space(tune::GAP);
+        style::title(ui, text::GET_ANDROID, tune::SECTION_TITLE_SIZE);
+        style::hint(ui, text::GET_ANDROID_HINT);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(config::ANDROID_IMAGES_URL).monospace());
+            if ui.button(text::COPY).clicked() {
+                ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
+            }
+        });
+    }
+
+    /// The maps that come with Proteus, and each instance's folder of per-app maps.
+    fn keymaps_page(&mut self, ui: &mut Ui) {
+        Self::page_title(ui, text::TOOLS, text::KEY_MAPS, text::KEY_MAPS_HINT);
+        let presets = config::bundled(config::BUNDLED_KEYMAPS_DIR)
+            .map(|(_, dir)| crate::gui::keymap_files(&dir))
+            .unwrap_or_default();
+        files_card(ui, text::PRESET_MAPS, None, &presets, text::NO_MAPS);
+        for entry in &self.entries {
+            let files = if entry.keymap_dir.is_empty() {
+                Vec::new()
+            } else {
+                crate::gui::keymap_files(std::path::Path::new(&entry.keymap_dir))
+            };
+            let empty = if entry.keymap_dir.is_empty() {
+                text::NO_MAP_FOLDER
+            } else {
+                text::NO_MAPS
+            };
+            let folder = (!entry.keymap_dir.is_empty()).then_some(entry.keymap_dir.as_str());
+            files_card(ui, &entry.name, folder, &files, empty);
+        }
+    }
+
+    /// Each instance's recorded macros.
+    fn macros_page(&mut self, ui: &mut Ui) {
+        Self::page_title(ui, text::TOOLS, text::MACROS, text::MACROS_PAGE_HINT);
+        let Ok(root) = instance::root() else {
+            return;
+        };
+        for entry in &self.entries {
+            let dir = instance::dir(&root, &entry.name)
+                .map(|dir| dir.join(config::MACROS_DIR))
+                .unwrap_or_default();
+            let files: Vec<std::path::PathBuf> = crate::gui::macro_files(&dir)
+                .into_iter()
+                .map(|name| dir.join(name))
+                .collect();
+            files_card(ui, &entry.name, None, &files, text::NO_MACROS);
+        }
+    }
+
     /// Does what a card, row or the aside asked of the instance `name`.
     fn act(&mut self, name: &str, what: Act) {
         self.selected = Some(name.to_owned());
@@ -843,6 +987,52 @@ enum Act {
     Delete,
     AddGoogle,
     PlayProtect,
+}
+
+/// The left column's pages, under their headings.
+/// A page in the left column: which, its icon and its name.
+type PageLink = (Page, Icon, &'static str);
+
+const PAGES: [(&str, &[PageLink]); 2] = [
+    (
+        text::LIBRARY,
+        &[
+            (Page::Instances, style::icons::GRID, text::INSTANCES),
+            (Page::Images, style::icons::FOLDER, text::ANDROID_IMAGES),
+        ],
+    ),
+    (
+        text::TOOLS,
+        &[
+            (Page::KeyMaps, style::icons::KEY, text::KEY_MAPS),
+            (Page::Macros, style::icons::PLAY, text::MACROS),
+        ],
+    ),
+];
+
+/// A card titled `title` (with its `folder` under it, if any) listing `files` by name, or
+/// `empty` when there are none.
+fn files_card(
+    ui: &mut Ui,
+    title: &str,
+    folder: Option<&str>,
+    files: &[std::path::PathBuf],
+    empty: &str,
+) {
+    style::plinth_card(ui, |ui| {
+        style::title(ui, title, tune::SECTION_TITLE_SIZE);
+        if let Some(folder) = folder {
+            ui.label(RichText::new(folder).monospace().small());
+        }
+        if files.is_empty() {
+            style::hint(ui, empty);
+        }
+        for file in files {
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            ui.label(RichText::new(name).monospace());
+        }
+    });
+    ui.add_space(tune::GAP);
 }
 
 fn state_word(running: bool) -> &'static str {
@@ -1140,6 +1330,7 @@ pub fn run() -> Result<(), String> {
         selected: None,
         search: String::new(),
         view: 0,
+        page: Page::Instances,
     };
     let ran = event_loop.run_app(&mut launcher);
     launcher.window = None;
@@ -1177,6 +1368,7 @@ mod tests {
             selected: None,
             search: String::new(),
             view: 0,
+            page: Page::Instances,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -1200,6 +1392,7 @@ mod tests {
             storage_gib: 64,
             gpu: true,
             adb_port: 5555,
+            keymap_dir: String::new(),
         };
         let launcher = Launcher {
             window: None,
@@ -1219,6 +1412,7 @@ mod tests {
             selected: None,
             search: String::new(),
             view: 0,
+            page: Page::Instances,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(
@@ -1230,6 +1424,15 @@ mod tests {
         harness.state_mut().view = 1;
         crate::style::review(&mut harness, "launcher-list");
         harness.state_mut().view = 0;
+        for (page, name) in [
+            (Page::Images, "launcher-images"),
+            (Page::KeyMaps, "launcher-keymaps"),
+            (Page::Macros, "launcher-macros"),
+        ] {
+            harness.state_mut().page = page;
+            crate::style::review(&mut harness, name);
+        }
+        harness.state_mut().page = Page::Instances;
         harness.state_mut().creating = true;
         crate::style::review(&mut harness, "launcher-new-instance");
         harness.state_mut().creating = false;
@@ -1279,6 +1482,7 @@ mod tests {
             selected: None,
             search: String::new(),
             view: 0,
+            page: Page::Instances,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 2400.0))
@@ -1322,6 +1526,7 @@ mod tests {
             selected: None,
             search: String::new(),
             view: 0,
+            page: Page::Instances,
         };
         const HEIGHT: f32 = 900.0;
         let mut harness = egui_kittest::Harness::builder()
@@ -1400,6 +1605,7 @@ mod tests {
             selected: None,
             search: String::new(),
             view: 0,
+            page: Page::Instances,
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -1443,6 +1649,7 @@ mod tests {
             selected: None,
             search: String::new(),
             view: 0,
+            page: Page::Instances,
         };
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
