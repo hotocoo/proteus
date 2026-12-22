@@ -62,7 +62,7 @@ pub struct Form {
     userdata_now: Option<u64>,
     /// Bytes the host can give the instance's data (`instance::storage_room`); read with it.
     storage_room: Option<u64>,
-    /// Whether this copy carries the guest's programs that grow and shrink the storage.
+    /// Whether this copy can grow and shrink the storage with what is in it kept.
     resizers: (bool, bool),
     /// Whether what is shown is what is saved.
     saved: bool,
@@ -71,7 +71,7 @@ pub struct Form {
 }
 
 /// What Settings says will happen to data already made when the storage is set to `wanted` GB
-/// from `now`; `(grow, shrink)` is which of the programs for it this copy carries.
+/// from `now`; `(grow, shrink)` is which of the two this copy can do.
 fn storage_change_hint(
     wanted: u64,
     now: u64,
@@ -128,7 +128,9 @@ impl Form {
             userdata_now: instance::userdata_bytes(&root, name),
             storage_room: instance::storage_room(&root, name),
             resizers: (
-                config::bundled(config::GROW_TOOL).is_some(),
+                // Growing also needs the overlay, which only the Google script sets up.
+                config::bundled(config::GROW_TOOL).is_some()
+                    && config::bundled(config::GOOGLE_INSTALLER).is_some(),
                 config::bundled(config::SHRINK_TOOL).is_some(),
             ),
             root,

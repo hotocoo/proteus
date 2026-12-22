@@ -24,6 +24,8 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         with:
           platforms: arm64
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
       - name: Build
         if: steps.tools.outputs.cache-hit != 'true'
         run: |

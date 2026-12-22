@@ -62,7 +62,7 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   Needs a host disk that can free part of a file (APFS on a Mac, ext4 or XFS on Linux); not yet on
   Windows.
 - **Storage size, up or down, apps kept.** **Settings, Storage** goes as high as the computer's disk
-  can hold for the instance. A bigger size is grown into at the next start (this needs the writable system); a smaller one shrinks
+  can hold for the instance. A bigger size is grown into at the next start (this needs the writable system with Google apps, so Macs only for now); a smaller one shrinks
   Android's data while it runs, and the rest is given back at the next start. Android refuses a
   shrink its files do not fit in, and then nothing changes.
 - **Blocking ads and trackers** is yours to turn on: add a blocklist file (plain domains, hosts or
