@@ -38,6 +38,10 @@ pub fn disk_open_failed(err: &dyn Display) -> String {
     format!("disk image: {err}")
 }
 
+pub fn disk_access_failed(err: &dyn Display) -> String {
+    format!("the host failed an access to a disk image, and Android sees a broken disk: {err}")
+}
+
 pub const DISK_WORKER_GONE: &str = "disk worker thread ended unexpectedly";
 pub const DISK_ALREADY_ACTIVE: &str = "device is already active";
 pub const DISK_NO_QUEUE: &str = "device was activated without all of its queues";
