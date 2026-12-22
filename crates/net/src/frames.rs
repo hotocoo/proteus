@@ -9,6 +9,8 @@ use smoltcp::wire::{
     Ipv4Packet, Ipv4Repr, TcpPacket, UDP_HEADER_LEN, UdpPacket, UdpRepr,
 };
 
+use crate::icmp;
+
 /// Hop limit of packets the NAT originates.
 const HOP_LIMIT: u8 = 64;
 pub const BROADCAST_MAC: [u8; MAC_LEN] = [0xff; MAC_LEN];
@@ -30,10 +32,21 @@ pub enum Ingress<'a> {
         src: SocketAddrV4,
         dst: SocketAddrV4,
     },
-    /// ARP, ICMP and the rest of TCP go to the stack as they are.
+    /// An ICMP echo request. The NAT relays it, or hands the frame to the stack to answer.
+    Echo(Echo<'a>),
+    /// ARP, the rest of ICMP and the rest of TCP go to the stack as they are.
     Stack,
     /// Not IPv4, fragmented, or malformed.
     Drop,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Echo<'a> {
+    pub src: Ipv4Addr,
+    pub dst: Ipv4Addr,
+    pub ident: u16,
+    pub seq: u16,
+    pub payload: &'a [u8],
 }
 
 pub fn classify(bytes: &[u8]) -> Ingress<'_> {
@@ -78,7 +91,20 @@ pub fn classify(bytes: &[u8]) -> Ingress<'_> {
             Ok(_) => Ingress::Stack,
             Err(_) => Ingress::Drop,
         },
-        IpProtocol::Icmp => Ingress::Stack,
+        IpProtocol::Icmp => {
+            // As above, sliced out of the original frame.
+            let start = EthernetFrame::<&[u8]>::header_len() + usize::from(packet.header_len());
+            match icmp::parse(&bytes[start..start + packet.payload().len()]) {
+                Some(message) if message.kind == icmp::ECHO_REQUEST => Ingress::Echo(Echo {
+                    src: src_ip,
+                    dst: dst_ip,
+                    ident: message.ident,
+                    seq: message.seq,
+                    payload: message.payload,
+                }),
+                _ => Ingress::Stack,
+            }
+        }
         _ => Ingress::Drop,
     }
 }
@@ -95,11 +121,39 @@ pub fn udp_frame(
         src_port: src.port(),
         dst_port: dst.port(),
     };
+    let mut segment = vec![0u8; udp.header_len() + payload.len()];
+    udp.emit(
+        &mut UdpPacket::new_unchecked(&mut segment[..]),
+        &IpAddress::Ipv4(*src.ip()),
+        &IpAddress::Ipv4(*dst.ip()),
+        payload.len(),
+        |body| body.copy_from_slice(payload),
+        &ChecksumCapabilities::default(),
+    );
+    ipv4_frame(
+        src_mac,
+        dst_mac,
+        *src.ip(),
+        *dst.ip(),
+        IpProtocol::Udp,
+        &segment,
+    )
+}
+
+/// One Ethernet frame carrying an IPv4 packet, or `None` if `body` does not fit in a frame.
+pub fn ipv4_frame(
+    src_mac: [u8; MAC_LEN],
+    dst_mac: [u8; MAC_LEN],
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    protocol: IpProtocol,
+    body: &[u8],
+) -> Option<Vec<u8>> {
     let ip = Ipv4Repr {
-        src_addr: *src.ip(),
-        dst_addr: *dst.ip(),
-        next_header: IpProtocol::Udp,
-        payload_len: udp.header_len() + payload.len(),
+        src_addr: src,
+        dst_addr: dst,
+        next_header: protocol,
+        payload_len: body.len(),
         hop_limit: HOP_LIMIT,
     };
     let ethernet = EthernetRepr {
@@ -107,25 +161,16 @@ pub fn udp_frame(
         dst_addr: EthernetAddress(dst_mac),
         ethertype: EthernetProtocol::Ipv4,
     };
-    let len = ethernet.buffer_len() + ip.buffer_len() + ip.payload_len;
+    let len = ethernet.buffer_len() + ip.buffer_len() + body.len();
     if len > MAX_FRAME_LEN {
         return None;
     }
-    let checksums = ChecksumCapabilities::default();
     let mut buffer = vec![0u8; len];
     let mut frame = EthernetFrame::new_unchecked(&mut buffer[..]);
     ethernet.emit(&mut frame);
     let mut packet = Ipv4Packet::new_unchecked(frame.payload_mut());
-    ip.emit(&mut packet, &checksums);
-    let mut datagram = UdpPacket::new_unchecked(packet.payload_mut());
-    udp.emit(
-        &mut datagram,
-        &IpAddress::Ipv4(*src.ip()),
-        &IpAddress::Ipv4(*dst.ip()),
-        payload.len(),
-        |body| body.copy_from_slice(payload),
-        &checksums,
-    );
+    ip.emit(&mut packet, &ChecksumCapabilities::default());
+    packet.payload_mut().copy_from_slice(body);
     Some(buffer)
 }
 

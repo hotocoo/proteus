@@ -6,6 +6,7 @@ mod copy;
 mod dhcp;
 pub mod dns;
 mod frames;
+mod icmp;
 mod nat;
 pub mod policy;
 mod resolver;

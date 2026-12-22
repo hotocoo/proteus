@@ -50,6 +50,10 @@ const TCP_HALF_CLOSED_TIMEOUT: Duration = Duration::from_secs(120);
 const RX_FULL_RETRY: Duration = Duration::from_millis(5);
 /// A UDP port mapping unused for this long is released.
 const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Guest pings out on the real network at once; one more forgets the oldest.
+const MAX_PENDING_ECHOES: usize = 64;
+/// How long a guest's ping is remembered. Android's `ping` waits 10 s for a reply.
+const ECHO_TIMEOUT: Duration = Duration::from_secs(10);
 const DHCP_LEASE_SECS: u32 = 24 * 60 * 60;
 /// Lifetime of DNS answers handed to the guest. Short, because the host resolver's own TTLs are not visible.
 const DNS_TTL_SECS: u32 = 60;
@@ -104,6 +108,8 @@ pub struct NetConfig {
     pub tcp_buffer_len: usize,
     pub max_tcp_flows: usize,
     pub max_udp_peers: usize,
+    pub max_pending_echoes: usize,
+    pub echo_timeout: Duration,
     pub max_queued_frames: usize,
     pub max_pending_lookups: usize,
     pub max_waiting_per_name: usize,
@@ -136,6 +142,8 @@ impl Default for NetConfig {
             tcp_buffer_len: TCP_BUFFER_LEN,
             max_tcp_flows: MAX_TCP_FLOWS,
             max_udp_peers: MAX_UDP_PEERS,
+            max_pending_echoes: MAX_PENDING_ECHOES,
+            echo_timeout: ECHO_TIMEOUT,
             max_queued_frames: MAX_QUEUED_FRAMES,
             max_pending_lookups: MAX_PENDING_LOOKUPS,
             max_waiting_per_name: MAX_WAITING_PER_NAME,

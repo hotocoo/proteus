@@ -484,3 +484,20 @@ fn only_a_name_known_not_to_exist_is_answered_so() {
         );
     }
 }
+
+#[test]
+fn a_ping_the_datagram_rules_refuse_gets_no_reply_and_the_gateway_still_answers() {
+    let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
+    let (guest, gateway) = (worker.cfg.guest_ip, worker.cfg.gateway_ip);
+    let ping = |dst| {
+        let request = icmp::message(icmp::ECHO_REQUEST, 1, 1, b"data");
+        frames::ipv4_frame([0; 6], [0xff; 6], guest, dst, IpProtocol::Icmp, &request).unwrap()
+    };
+    // Without an ICMP socket the stack answers everything, as it always did.
+    if worker.pinger.is_some() {
+        worker.handle_guest_frame(&ping(Ipv4Addr::LOCALHOST));
+        assert!(worker.wire.to_stack.is_empty());
+    }
+    worker.handle_guest_frame(&ping(gateway));
+    assert_eq!(worker.wire.to_stack.len(), 1);
+}

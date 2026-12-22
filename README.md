@@ -385,6 +385,9 @@ Honest list, most important first:
   HypervisorPlatform` and `bcdedit /set hypervisorlaunchtype auto`, then a restart). Sound,
   gamepads and a long session have not been tried there yet.
 
-Things to know: a ping to any address is
-answered by the emulator itself, so use a real connection to test the network. Games that detect
+Things to know: a ping from Android goes
+to the real network and back (on macOS, and on Linux when `net.ipv4.ping_group_range` lets the user
+open an ICMP socket). Elsewhere, Windows included, the emulator answers every ping itself, so use a
+real connection to test the network there. The gateway (10.0.2.2) is always answered by the
+emulator. Games that detect
 emulators may refuse to run, and nothing here hides the emulator from them.

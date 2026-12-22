@@ -28,14 +28,15 @@ use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::{Socket, tcp};
 use smoltcp::time::Instant as StackInstant;
 use smoltcp::wire::{
-    EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint,
+    EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, IpProtocol,
 };
 
 use crate::config::{
     ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, LOOKUP_WAIT, MAX_ADB_FLOWS, NetConfig,
 };
 use crate::dns::{self, Answer};
-use crate::frames::{self, Ingress, UdpDatagram};
+use crate::frames::{self, Echo, Ingress, UdpDatagram};
+use crate::icmp::{self, Pinger};
 use crate::policy::{DNS_PORT, FlowPolicy, Proto, Verdict};
 use crate::resolver::{Resolution, Resolver};
 use crate::sni::{self, Sni};
@@ -43,7 +44,8 @@ use crate::{copy, dhcp};
 
 const WAKE: Token = Token(0);
 const ADB: Token = Token(1);
-const FIRST_DYNAMIC_TOKEN: usize = 2;
+const PING: Token = Token(2);
+const FIRST_DYNAMIC_TOKEN: usize = 3;
 const EVENT_CAPACITY: usize = 256;
 const DHCP_SERVER_PORT: u16 = 67;
 const DHCP_CLIENT_PORT: u16 = 68;
@@ -291,6 +293,8 @@ struct Worker {
     /// Whether a datagram too big for one frame was logged already (once is enough).
     oversize_noted: bool,
     adb: Option<TcpListener>,
+    /// `None` where the host gives no ICMP socket: the stack then answers every ping itself.
+    pinger: Option<Pinger>,
     next_token: usize,
     next_ephemeral: u16,
     /// Reused buffers for one guest frame and one host datagram.
@@ -383,6 +387,11 @@ impl Worker {
             poll.registry()
                 .register(listener, ADB, Interest::READABLE)?;
         }
+        let mut pinger = Pinger::open(cfg.max_pending_echoes, cfg.echo_timeout);
+        if let Some(pinger) = &mut pinger {
+            poll.registry()
+                .register(&mut pinger.socket, PING, Interest::READABLE)?;
+        }
         Ok(Self {
             link,
             host_addrs_read: Instant::now(),
@@ -404,6 +413,7 @@ impl Worker {
             waiting: HashMap::new(),
             oversize_noted: false,
             adb,
+            pinger,
             next_token: FIRST_DYNAMIC_TOKEN,
             next_ephemeral: *EPHEMERAL_PORTS.start(),
             frame: Vec::with_capacity(MAX_FRAME_LEN),
@@ -480,7 +490,11 @@ impl Worker {
                 self.expect_connection(src, dst);
                 self.queue_to_stack(frame);
             }
-            Ingress::Stack => self.queue_to_stack(frame),
+            // The gateway is this emulator, so it answers for itself.
+            Ingress::Echo(echo) if self.pinger.is_some() && echo.dst != self.cfg.gateway_ip => {
+                self.ping_from_guest(&echo)
+            }
+            Ingress::Echo(_) | Ingress::Stack => self.queue_to_stack(frame),
             Ingress::Drop => {}
         }
     }
@@ -579,6 +593,45 @@ impl Worker {
             // A datagram the host cannot send right now is lost, as UDP allows.
             let _ = peer.socket.send_to(datagram.payload, host_dst);
         }
+    }
+
+    /// Sends the guest's ping on to the real network, under the same rules as its datagrams. A
+    /// refused one, like one the network does not answer, gets no reply.
+    fn ping_from_guest(&mut self, echo: &Echo<'_>) {
+        // ICMP has no ports.
+        let dst = SocketAddrV4::new(echo.dst, 0);
+        if echo.src != self.cfg.guest_ip || !reachable(&self.cfg, dst) {
+            return;
+        }
+        if self.policy.connect(dst, Proto::Udp) == Verdict::Sinkhole {
+            return;
+        }
+        if let Some(pinger) = &mut self.pinger {
+            pinger.send(Instant::now(), echo.dst, echo.ident, echo.seq, echo.payload);
+        }
+    }
+
+    fn pings_from_host(&mut self) {
+        let mut buffer = std::mem::take(&mut self.datagram);
+        while let Some((from, ident, seq, payload)) = self
+            .pinger
+            .as_mut()
+            .and_then(|pinger| pinger.receive(Instant::now(), &mut buffer))
+        {
+            let reply = icmp::message(icmp::ECHO_REPLY, ident, seq, &buffer[payload]);
+            let frame = frames::ipv4_frame(
+                self.cfg.gateway_mac,
+                self.cfg.guest_mac,
+                from,
+                self.cfg.guest_ip,
+                IpProtocol::Icmp,
+                &reply,
+            );
+            if let Some(frame) = frame {
+                self.queue_to_guest(frame);
+            }
+        }
+        self.datagram = buffer;
     }
 
     // shortcut: a mapping accepts datagrams from any host (full cone), not only the ones the guest
@@ -1127,6 +1180,8 @@ impl Worker {
         let token = event.token();
         if token == ADB {
             self.accept_adb();
+        } else if token == PING {
+            self.pings_from_host();
         } else if let Some(flow) = self.flows.get_mut(&token) {
             let broken = event.is_error();
             flow.host_readable |= event.is_readable() || event.is_read_closed() || broken;
