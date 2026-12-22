@@ -340,6 +340,11 @@ fn back_goes_to_android(taken: bool, pressed: bool, back_down: bool) -> bool {
     !taken || (!pressed && back_down)
 }
 
+/// Whether this is the release of a key the guest has down.
+fn release_owed(held: &HashSet<u16>, key: KeyCode, down: bool) -> bool {
+    !down && linux_key(key).is_some_and(|code| held.contains(&code))
+}
+
 /// How key maps number a mouse button (see `input::button_code`); `None` for one past the names.
 fn button_index(button: MouseButton) -> Option<usize> {
     let index = match button {
@@ -1631,8 +1636,7 @@ impl App {
 
     fn key(&mut self, key: KeyCode, down: bool) {
         // A key the guest has down still gets its release, below.
-        let owed = !down && linux_key(key).is_some_and(|code| self.held.contains(&code));
-        if !owed
+        if !release_owed(&self.held, key, down)
             && let Some(editor) = self.editor.as_mut()
             && editor.wants_key()
         {
@@ -2544,6 +2548,14 @@ mod tests {
         assert!(!handle_wanted(-1.0, true, false), "and over the toolbar");
         assert!(!handle_wanted(edge, false, true), "not during a drag");
         assert!(handle_wanted(past_handle, true, true), "nor hidden by one");
+    }
+
+    #[test]
+    fn only_the_release_of_a_key_the_guest_has_down_is_owed() {
+        let held = linux_key(KeyCode::KeyW).into_iter().collect();
+        assert!(release_owed(&held, KeyCode::KeyW, false));
+        assert!(!release_owed(&held, KeyCode::KeyW, true));
+        assert!(!release_owed(&held, KeyCode::KeyE, false));
     }
 
     #[test]

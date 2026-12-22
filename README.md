@@ -323,6 +323,11 @@ otherwise. Its network test binds loopback ports on the host.
 | `PROTEUS_TEST_KERNEL` | An ARM64 `Image` with virtio-mmio, 8250 and PL031 built in |
 | `PROTEUS_TEST_BOOTCONFIG_KERNEL` | An ARM64 `Image` built with `CONFIG_BOOT_CONFIG`, such as a stock Android GKI kernel |
 
+## Versions
+
+Releases are numbered `major.minor.patch`: a new feature raises the middle number, a release of fixes
+only the last. The number is the one in `Cargo.toml`. Up to 0.5.0 every change was an alpha of its own.
+
 ## Privacy
 
 The emulator sends nothing anywhere on its own behalf: no analytics, no crash upload, no update check.

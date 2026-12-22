@@ -13,6 +13,9 @@
 set -eu
 tag=$1; gfx=$2; kk=$3
 repo=$(cd "$(dirname "$0")/.." && pwd)
+# The tag and the program's own version are one number: raise it in Cargo.toml first.
+grep -qx "version = \"${tag#v}\"" "$repo/Cargo.toml" || {
+    echo "pack-local: $tag is not the version in Cargo.toml" >&2; exit 1; }
 : "${KERNEL_DIR:?KERNEL_DIR must name the guest kernel to ship}"
 grep -qx 'CONFIG_VIRTIO_BALLOON=y' "$KERNEL_DIR/kernel-arm64.config" || {
     echo "pack-local: $KERNEL_DIR/kernel-arm64.config has no built-in balloon driver" >&2; exit 1; }

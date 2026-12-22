@@ -1437,6 +1437,16 @@ mod tests {
         harness.get_by_label(text::CREATE_AND_START).click();
         harness.run();
         assert_eq!(harness.state().status, text::NEEDS_IMAGE);
+
+        // A finished download fills the empty field, but not one filled by hand meanwhile.
+        let launcher = harness.state_mut();
+        launcher.creating = false;
+        launcher.use_downloaded("/images/downloaded");
+        assert!(launcher.creating);
+        assert_eq!(launcher.new.image, "/images/downloaded");
+        launcher.new.image = "/images/by-hand".to_owned();
+        launcher.use_downloaded("/images/downloaded");
+        assert_eq!(launcher.new.image, "/images/by-hand");
     }
 
     #[test]
