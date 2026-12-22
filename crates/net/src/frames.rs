@@ -9,7 +9,7 @@ use smoltcp::wire::{
     Ipv4Packet, Ipv4Repr, TcpPacket, UDP_HEADER_LEN, UdpPacket, UdpRepr,
 };
 
-use crate::icmp;
+use crate::icmp::{self, Quote};
 
 /// Hop limit of packets the NAT originates.
 const HOP_LIMIT: u8 = 64;
@@ -60,6 +60,7 @@ pub struct Fragment<'a> {
     /// Where `data` belongs in the whole payload, in bytes.
     pub offset: usize,
     pub more: bool,
+    pub ttl: u8,
     pub data: &'a [u8],
 }
 
@@ -86,6 +87,7 @@ pub fn classify(bytes: &[u8]) -> Ingress<'_> {
                 ident: packet.ident(),
                 offset: usize::from(packet.frag_offset()),
                 more: packet.more_frags(),
+                ttl: packet.hop_limit(),
                 data: &bytes[start..start + packet.payload().len()],
             }),
             _ => Ingress::Drop,
@@ -131,6 +133,22 @@ pub fn classify(bytes: &[u8]) -> Ingress<'_> {
         }
         _ => Ingress::Drop,
     }
+}
+
+/// The hop limit of the IPv4 packet in `frame`, and what an error about it quotes.
+pub fn hop(frame: &[u8]) -> Option<(u8, Quote)> {
+    let frame = EthernetFrame::new_checked(frame).ok()?;
+    let packet = Ipv4Packet::new_checked(frame.payload()).ok()?;
+    let quote = Quote::new(frame.payload(), usize::from(packet.header_len()));
+    Some((packet.hop_limit(), quote))
+}
+
+/// Gives a frame `ipv4_frame` made the hop limit and identification the guest sent it with.
+pub fn set_as_sent(frame: &mut [u8], ttl: u8, ident: u16) {
+    let mut packet = Ipv4Packet::new_unchecked(&mut frame[ETHERNET_HEADER_LEN..]);
+    packet.set_hop_limit(ttl);
+    packet.set_ident(ident);
+    packet.fill_checksum();
 }
 
 /// Largest payload an IPv4 packet with a plain header can have.

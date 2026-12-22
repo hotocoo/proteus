@@ -54,6 +54,11 @@ const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PENDING_ECHOES: usize = 64;
 /// How long a guest's ping is remembered. Android's `ping` waits 10 s for a reply.
 const ECHO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Destinations of one guest port whose datagrams an ICMP error can still be told about; one
+/// more forgets the oldest. A traceroute has one probe or a few out at a time.
+const MAX_UDP_PROBES: usize = 32;
+/// Errors read off one host socket in a row before it is left until its next event.
+pub const MAX_SOCKET_ERRORS: usize = 16;
 /// Fragmented datagrams of the guest put together at once; one more forgets the oldest.
 const MAX_REASSEMBLIES: usize = 16;
 /// Bytes all of them may hold, the oldest being forgotten to make room. Four of the largest.
@@ -116,6 +121,7 @@ pub struct NetConfig {
     pub tcp_buffer_len: usize,
     pub max_tcp_flows: usize,
     pub max_udp_peers: usize,
+    pub max_udp_probes: usize,
     pub max_pending_echoes: usize,
     pub echo_timeout: Duration,
     pub max_reassemblies: usize,
@@ -154,6 +160,7 @@ impl Default for NetConfig {
             tcp_buffer_len: TCP_BUFFER_LEN,
             max_tcp_flows: MAX_TCP_FLOWS,
             max_udp_peers: MAX_UDP_PEERS,
+            max_udp_probes: MAX_UDP_PROBES,
             max_pending_echoes: MAX_PENDING_ECHOES,
             echo_timeout: ECHO_TIMEOUT,
             max_reassemblies: MAX_REASSEMBLIES,

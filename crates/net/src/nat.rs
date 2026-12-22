@@ -32,11 +32,12 @@ use smoltcp::wire::{
 };
 
 use crate::config::{
-    ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, LOOKUP_WAIT, MAX_ADB_FLOWS, NetConfig,
+    ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, LOOKUP_WAIT, MAX_ADB_FLOWS,
+    MAX_SOCKET_ERRORS, NetConfig,
 };
 use crate::dns::{self, Answer};
 use crate::frames::{self, Echo, Ingress, UdpDatagram};
-use crate::icmp::{self, Pinger};
+use crate::icmp::{self, Incoming, Outgoing, Pinger, Quote, Report};
 use crate::policy::{DNS_PORT, FlowPolicy, Proto, Verdict};
 use crate::reassembly::Reassembler;
 use crate::resolver::{Resolution, Resolver};
@@ -48,6 +49,8 @@ const ADB: Token = Token(1);
 const PING: Token = Token(2);
 const FIRST_DYNAMIC_TOKEN: usize = 3;
 const EVENT_CAPACITY: usize = 256;
+/// The hop limit a packet arrives with when it may go no further.
+const LAST_HOP: u8 = 1;
 const DHCP_SERVER_PORT: u16 = 67;
 const DHCP_CLIENT_PORT: u16 = 68;
 /// Largest UDP payload a host socket can hand back.
@@ -190,6 +193,12 @@ struct Opening {
 struct UdpPeer {
     socket: UdpSocket,
     guest_port: u16,
+    /// The port of `socket`, by which an ICMP error names it.
+    host_port: u16,
+    /// The hop limit last set on `socket`.
+    ttl: Option<u8>,
+    /// The latest datagram to each destination, for an ICMP error about it to quote.
+    probes: VecDeque<(SocketAddr, Quote)>,
     last_used: Instant,
 }
 
@@ -574,21 +583,30 @@ impl Worker {
     /// Handles one frame the guest sent.
     fn handle_guest_frame(&mut self, frame: &[u8]) {
         match frames::classify(frame) {
-            Ingress::Udp(datagram) => self.udp_from_guest(&datagram),
+            Ingress::Udp(datagram) => self.udp_from_guest(&datagram, frame),
             Ingress::TcpSyn { src, dst } => {
                 self.expect_connection(src, dst);
                 self.queue_to_stack(frame);
             }
             // The gateway is this emulator, so it answers for itself.
-            Ingress::Echo(echo) if self.pinger.is_some() && echo.dst != self.cfg.gateway_ip => {
-                self.ping_from_guest(&echo)
+            Ingress::Echo(echo)
+                if echo.dst != self.cfg.gateway_ip
+                    && (self.pinger.is_some()
+                        || frames::hop(frame).is_some_and(|(ttl, _)| ttl <= LAST_HOP)) =>
+            {
+                self.ping_from_guest(&echo, frame)
+            }
+            // Put together from fragments, and more than the stack's link takes.
+            Ingress::Echo(echo) if frame.len() > MAX_FRAME_LEN && echo.src == self.cfg.guest_ip => {
+                let reply = icmp::message(icmp::ECHO_REPLY, echo.ident, echo.seq, echo.payload);
+                self.icmp_to_guest(echo.dst, &reply);
             }
             Ingress::Echo(_) | Ingress::Stack => self.queue_to_stack(frame),
             // Only the guest's own, so that no made-up source takes room from it. The whole
             // datagram then goes through the same checks as one that came in one frame.
             Ingress::Fragment(fragment) if fragment.src == self.cfg.guest_ip => {
                 if let Some(body) = self.fragments.add(Instant::now(), &fragment) {
-                    let whole = frames::ipv4_frame(
+                    let mut whole = frames::ipv4_frame(
                         self.cfg.guest_mac,
                         self.cfg.gateway_mac,
                         fragment.src,
@@ -596,6 +614,7 @@ impl Worker {
                         fragment.protocol,
                         &body,
                     );
+                    frames::set_as_sent(&mut whole, fragment.ttl, fragment.ident);
                     self.handle_guest_frame(&whole);
                 }
             }
@@ -650,7 +669,7 @@ impl Worker {
         }
     }
 
-    fn udp_from_guest(&mut self, datagram: &UdpDatagram<'_>) {
+    fn udp_from_guest(&mut self, datagram: &UdpDatagram<'_>, frame: &[u8]) {
         let gateway = self.cfg.gateway_ip;
         if datagram.dst.port() == DHCP_SERVER_PORT {
             if let Some(reply) = dhcp::reply(datagram.payload, &self.cfg) {
@@ -671,11 +690,17 @@ impl Worker {
         if *datagram.src.ip() != self.cfg.guest_ip {
             return;
         }
+        let Some((ttl, quote)) = frames::hop(frame) else {
+            return;
+        };
+        // The gateway is where such a datagram ends; any other goes a hop further.
+        let forwarded = *datagram.dst.ip() != gateway;
+        let expired = forwarded && ttl <= LAST_HOP;
         // With a block list, DNS to any server is answered here: relaying it raw would let the guest
         // skip the check by asking a public resolver. Non-DNS traffic on port 53 is dropped then.
         let dns_wanted = *datagram.dst.ip() == gateway
             || (self.policy.inspects_dns() && reachable(&self.cfg, datagram.dst));
-        if datagram.dst.port() == DNS_PORT && dns_wanted {
+        if datagram.dst.port() == DNS_PORT && dns_wanted && !expired {
             self.dns_query(datagram.src.port(), datagram.dst, datagram.payload);
             return;
         }
@@ -684,6 +709,15 @@ impl Worker {
         {
             return;
         }
+        if expired {
+            self.time_exceeded(&quote);
+            return;
+        }
+        let ttl = if forwarded {
+            ttl - 1
+        } else {
+            ttl.max(LAST_HOP)
+        };
         let guest_port = datagram.src.port();
         let token = match self.udp_by_guest_port.get(&guest_port) {
             Some(token) => *token,
@@ -695,14 +729,68 @@ impl Worker {
         let host_dst = host_addr(&self.cfg, datagram.dst);
         if let Some(peer) = self.udp.get_mut(&token) {
             peer.last_used = Instant::now();
-            // A datagram the host cannot send right now is lost, as UDP allows.
-            let _ = peer.socket.send_to(datagram.payload, host_dst);
+            if peer.ttl != Some(ttl) && peer.socket.set_ttl(u32::from(ttl)).is_ok() {
+                peer.ttl = Some(ttl);
+            }
+            peer.probes.retain(|(to, _)| *to != host_dst);
+            while peer.probes.len() >= self.cfg.max_udp_probes {
+                peer.probes.pop_front();
+            }
+            peer.probes.push_back((host_dst, quote));
+            // A datagram the host cannot send right now is lost, as UDP allows. A Linux fails
+            // one send with the error an earlier one met, so that one is tried again.
+            if peer.socket.send_to(datagram.payload, host_dst).is_err() {
+                let _ = peer.socket.send_to(datagram.payload, host_dst);
+            }
+        }
+    }
+
+    /// The gateway's own answer to a packet whose hop limit ends at it.
+    fn time_exceeded(&mut self, quote: &Quote) {
+        if let Some(report) = Report::new(icmp::TIME_EXCEEDED, icmp::IN_TRANSIT, 0) {
+            self.icmp_to_guest(self.cfg.gateway_ip, &report.message(quote));
+        }
+    }
+
+    fn icmp_to_guest(&mut self, from: Ipv4Addr, message: &[u8]) {
+        let ident = self.next_ident();
+        let frames = frames::ipv4_frames(
+            self.cfg.gateway_mac,
+            self.cfg.guest_mac,
+            from,
+            self.cfg.guest_ip,
+            IpProtocol::Icmp,
+            message,
+            ident,
+        );
+        self.queue_all_to_guest(frames);
+    }
+
+    /// Passes a real router's error on to the guest. One from this machine itself stands for the
+    /// gateway, and only where the guest may reach this machine.
+    fn error_to_guest(&mut self, router: Ipv4Addr, report: Report, quote: &Quote) {
+        let router = match router.is_loopback() {
+            true if !self.cfg.host_loopback => return,
+            true => self.cfg.gateway_ip,
+            false => router,
+        };
+        self.icmp_to_guest(router, &report.message(quote));
+    }
+
+    /// An error about a datagram sent to `dst` from `peer`'s socket, if it is one of the guest's.
+    fn udp_failed(&mut self, token: Token, router: Ipv4Addr, report: Report, dst: SocketAddrV4) {
+        let quote = self.udp.get(&token).and_then(|peer| {
+            let sent = peer.probes.iter();
+            sent.rev().find(|(to, _)| *to == SocketAddr::V4(dst))
+        });
+        if let Some(&(_, quote)) = quote {
+            self.error_to_guest(router, report, &quote);
         }
     }
 
     /// Sends the guest's ping on to the real network, under the same rules as its datagrams. A
     /// refused one, like one the network does not answer, gets no reply.
-    fn ping_from_guest(&mut self, echo: &Echo<'_>) {
+    fn ping_from_guest(&mut self, echo: &Echo<'_>, frame: &[u8]) {
         // ICMP has no ports.
         let dst = SocketAddrV4::new(echo.dst, 0);
         if echo.src != self.cfg.guest_ip || !reachable(&self.cfg, dst) {
@@ -711,30 +799,57 @@ impl Worker {
         if self.policy.connect(dst, Proto::Udp) == Verdict::Sinkhole {
             return;
         }
-        if let Some(pinger) = &mut self.pinger {
-            pinger.send(Instant::now(), echo.dst, echo.ident, echo.seq, echo.payload);
+        let Some((ttl, quote)) = frames::hop(frame) else {
+            return;
+        };
+        if ttl <= LAST_HOP {
+            self.time_exceeded(&quote);
+        } else if let Some(pinger) = &mut self.pinger {
+            let echo = Outgoing {
+                dst: echo.dst,
+                ttl: ttl - 1,
+                ident: echo.ident,
+                seq: echo.seq,
+                payload: echo.payload,
+            };
+            pinger.send(Instant::now(), &echo, quote);
         }
     }
 
     fn pings_from_host(&mut self) {
         let mut buffer = std::mem::take(&mut self.datagram);
-        while let Some((from, ident, seq, payload)) = self
+        while let Some(incoming) = self
             .pinger
             .as_mut()
             .and_then(|pinger| pinger.receive(Instant::now(), &mut buffer))
         {
-            let reply = icmp::message(icmp::ECHO_REPLY, ident, seq, &buffer[payload]);
-            let ident_of_packet = self.next_ident();
-            let frames = frames::ipv4_frames(
-                self.cfg.gateway_mac,
-                self.cfg.guest_mac,
-                from,
-                self.cfg.guest_ip,
-                IpProtocol::Icmp,
-                &reply,
-                ident_of_packet,
-            );
-            self.queue_all_to_guest(frames);
+            match incoming {
+                Incoming::Reply {
+                    from,
+                    ident,
+                    seq,
+                    payload,
+                } => {
+                    let reply = icmp::message(icmp::ECHO_REPLY, ident, seq, &buffer[payload]);
+                    self.icmp_to_guest(from, &reply);
+                }
+                Incoming::Echo {
+                    router,
+                    report,
+                    quote,
+                } => self.error_to_guest(router, report, &quote),
+                Incoming::Udp {
+                    router,
+                    report,
+                    port,
+                    dst,
+                } => {
+                    let peer = self.udp.iter().find(|(_, peer)| peer.host_port == port);
+                    if let Some(token) = peer.map(|(token, _)| *token) {
+                        self.udp_failed(token, router, report, dst);
+                    }
+                }
+            }
         }
         self.datagram = buffer;
     }
@@ -747,6 +862,8 @@ impl Worker {
         }
         let mut socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).ok()?;
         allow_large_datagrams(&socket);
+        icmp::report_udp_errors(&socket);
+        let host_port = socket.local_addr().ok()?.port();
         let token = self.token();
         self.poll
             .registry()
@@ -757,6 +874,9 @@ impl Worker {
             UdpPeer {
                 socket,
                 guest_port,
+                host_port,
+                ttl: None,
+                probes: VecDeque::new(),
                 last_used: Instant::now(),
             },
         );
@@ -872,13 +992,24 @@ impl Worker {
     // ---- host to guest ----
 
     fn udp_from_host(&mut self, token: Token) {
+        while let Some((router, report, dst)) = self
+            .udp
+            .get(&token)
+            .and_then(|peer| icmp::udp_error(&peer.socket))
+        {
+            self.udp_failed(token, router, report, dst);
+        }
         let mut buffer = std::mem::take(&mut self.datagram);
+        let mut errors = 0;
         while let Some(peer) = self.udp.get_mut(&token) {
             let (len, mut from) = match peer.socket.recv_from(&mut buffer) {
                 Ok((len, SocketAddr::V4(from))) => (len, from),
-                // Windows reports here that an earlier datagram found nobody listening. The socket
-                // is told of new datagrams only once it has been read until it would block.
-                Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
+                // An error an earlier datagram met (Windows and Linux) is read once; what is
+                // queued behind it would otherwise wait for another event.
+                Err(err) if err.kind() != ErrorKind::WouldBlock && errors < MAX_SOCKET_ERRORS => {
+                    errors += 1;
+                    continue;
+                }
                 _ => break,
             };
             peer.last_used = Instant::now();

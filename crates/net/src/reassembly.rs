@@ -170,6 +170,7 @@ mod tests {
             ident,
             offset,
             more,
+            ttl: 64,
             data,
         }
     }

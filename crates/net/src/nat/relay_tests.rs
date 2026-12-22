@@ -595,3 +595,141 @@ fn fragments_to_a_refused_destination_or_from_another_source_go_nowhere() {
     }
     assert!(worker.udp.is_empty());
 }
+
+/// The ICMP messages queued for the guest, each with its source, taken off the queue. Fragments
+/// are put together.
+fn icmp_to_guest(worker: &mut Worker) -> Vec<(Ipv4Addr, Vec<u8>)> {
+    let mut whole = Reassembler::new(&worker.cfg);
+    let frames = worker.wire.to_guest.drain(..);
+    frames
+        .filter_map(|frame| {
+            assert!(frame.len() <= MAX_FRAME_LEN);
+            if let Ingress::Fragment(piece) = frames::classify(&frame) {
+                let body = whole.add(Instant::now(), &piece)?;
+                return Some((piece.src, body));
+            }
+            let packet = smoltcp::wire::Ipv4Packet::new_checked(&frame[14..]).unwrap();
+            (packet.next_header() == IpProtocol::Icmp)
+                .then(|| (packet.src_addr(), packet.payload().to_vec()))
+        })
+        .collect()
+}
+
+fn ping_frame(cfg: &NetConfig, dst: Ipv4Addr, ttl: u8) -> Vec<u8> {
+    let request = icmp::message(icmp::ECHO_REQUEST, 1, 1, b"data");
+    let mut frame = frames::ipv4_frame(
+        cfg.guest_mac,
+        cfg.gateway_mac,
+        cfg.guest_ip,
+        dst,
+        IpProtocol::Icmp,
+        &request,
+    );
+    frames::set_as_sent(&mut frame, ttl, 9);
+    frame
+}
+
+/// Checks that `message` is the error `kind` and `code` about the packet in `sent`.
+fn assert_error(message: &[u8], kind: u8, code: u8, sent: &[u8]) {
+    assert_eq!(message[..2], [kind, code]);
+    assert!(smoltcp::wire::Icmpv4Packet::new_unchecked(message).verify_checksum());
+    assert_eq!(message[8..], *frames::hop(sent).unwrap().1.bytes());
+}
+
+#[test]
+fn the_gateway_answers_a_hop_limit_that_ends_at_it_and_sends_nothing_on() {
+    let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
+    let cfg = worker.cfg.clone();
+    let outside = Ipv4Addr::new(198, 51, 100, 7);
+
+    let ping = ping_frame(&cfg, outside, 1);
+    worker.handle_guest_frame(&ping);
+    let replies = icmp_to_guest(&mut worker);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].0, cfg.gateway_ip);
+    assert_error(&replies[0].1, icmp::TIME_EXCEEDED, icmp::IN_TRANSIT, &ping);
+
+    let src = SocketAddrV4::new(cfg.guest_ip, GUEST_PORT);
+    let dst = SocketAddrV4::new(outside, 33434);
+    // In fragments too: putting them together keeps the hop limit.
+    for payload in [vec![0; 32], vec![0; 4000]] {
+        let mut frames = frames::udp_frames([0; 6], cfg.gateway_mac, src, dst, &payload, 3);
+        for frame in &mut frames {
+            frames::set_as_sent(frame, 1, 3);
+        }
+        for frame in &frames {
+            worker.handle_guest_frame(frame);
+        }
+        let replies = icmp_to_guest(&mut worker);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].1[..2], [icmp::TIME_EXCEEDED, icmp::IN_TRANSIT]);
+        // The guest's own header, its hop limit and its ports.
+        assert_eq!(replies[0].1[8 + 8], 1);
+        assert_eq!(replies[0].1[8 + 20..][..2], GUEST_PORT.to_be_bytes());
+    }
+    assert!(worker.udp.is_empty());
+
+    // A refused destination stays silent, and the gateway itself is one hop away.
+    worker.handle_guest_frame(&ping_frame(&cfg, Ipv4Addr::LOCALHOST, 1));
+    assert!(worker.wire.to_stack.is_empty() || worker.pinger.is_none());
+    worker.wire.to_stack.clear();
+    worker.handle_guest_frame(&ping_frame(&cfg, cfg.gateway_ip, 1));
+    assert_eq!(worker.wire.to_stack.len(), 1);
+    assert!(icmp_to_guest(&mut worker).is_empty());
+}
+
+#[test]
+fn a_ping_to_the_gateway_past_one_frame_is_answered_whole() {
+    let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
+    let cfg = worker.cfg.clone();
+    let payload = vec![3u8; 4000];
+    let request = icmp::message(icmp::ECHO_REQUEST, 1, 2, &payload);
+    for frame in frames::ipv4_frames(
+        cfg.guest_mac,
+        cfg.gateway_mac,
+        cfg.guest_ip,
+        cfg.gateway_ip,
+        IpProtocol::Icmp,
+        &request,
+        4,
+    ) {
+        worker.handle_guest_frame(&frame);
+    }
+    let reply = icmp::message(icmp::ECHO_REPLY, 1, 2, &payload);
+    assert_eq!(icmp_to_guest(&mut worker), [(cfg.gateway_ip, reply)]);
+}
+
+/// Windows tells the program of no such errors.
+#[cfg(unix)]
+#[test]
+fn a_closed_port_behind_a_datagram_reaches_the_guest_as_port_unreachable() {
+    let cfg = NetConfig {
+        host_loopback: true,
+        ..NetConfig::default()
+    };
+    let mut worker = worker(cfg.clone(), Arc::new(NoResolver));
+    // A Linux may keep its ICMP sockets from this user; its errors come on the UDP socket.
+    if worker.pinger.is_none() && !cfg!(target_os = "linux") {
+        return;
+    }
+    let closed = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|socket| socket.local_addr())
+        .unwrap()
+        .port();
+    let src = SocketAddrV4::new(cfg.guest_ip, GUEST_PORT);
+    let dst = SocketAddrV4::new(cfg.gateway_ip, closed);
+    let sent = frames::udp_frames([0; 6], cfg.gateway_mac, src, dst, b"probe", 3).remove(0);
+    worker.handle_guest_frame(&sent);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut events = Events::with_capacity(EVENT_CAPACITY);
+    while worker.wire.to_guest.is_empty() {
+        assert!(Instant::now() < deadline, "no error came back");
+        worker.poll.poll(&mut events, Some(STEP)).unwrap();
+        for event in &events {
+            worker.on_event(event);
+        }
+    }
+    let replies = icmp_to_guest(&mut worker);
+    assert_eq!(replies[0].0, cfg.gateway_ip);
+    assert_error(&replies[0].1, icmp::UNREACHABLE, 3, &sent);
+}
