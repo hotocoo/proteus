@@ -960,6 +960,11 @@ pub mod gui {
         needs the writable system (with Google apps installed); otherwise a new size takes \
         effect after a factory reset.";
 
+    pub const DATA_SIZE_CANNOT_GROW: &str = "This copy of Proteus cannot make the storage bigger \
+        with apps and data kept: a new size takes effect only after a factory reset.";
+    pub const DATA_SIZE_CANNOT_SHRINK: &str = "This copy of Proteus cannot make the storage \
+        smaller with apps and data kept: a new size takes effect only after a factory reset.";
+
     pub const WAIT_FOR_SHADERS: &str = "Wait for shader builds";
     pub const WAIT_FOR_SHADERS_HINT: &str = "Off: something a game shows for the first time can \
         appear a few frames late, with hardly any stutter; the rare thing drawn only once can stay \

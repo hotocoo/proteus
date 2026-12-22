@@ -62,10 +62,31 @@ pub struct Form {
     userdata_now: Option<u64>,
     /// Bytes the host can give the instance's data (`instance::storage_room`); read with it.
     storage_room: Option<u64>,
+    /// Whether this copy carries the guest's programs that grow and shrink the storage.
+    resizers: (bool, bool),
     /// Whether what is shown is what is saved.
     saved: bool,
     confirm_reset: bool,
     pub status: String,
+}
+
+/// What Settings says will happen to data already made when the storage is set to `wanted` GB
+/// from `now`; `(grow, shrink)` is which of the programs for it this copy carries.
+fn storage_change_hint(
+    wanted: u64,
+    now: u64,
+    writable_system: bool,
+    (grow, shrink): (bool, bool),
+) -> Option<&'static str> {
+    use std::cmp::Ordering;
+    Some(match wanted.cmp(&now) {
+        Ordering::Equal => return None,
+        Ordering::Less if shrink => text::DATA_SIZE_NEEDS_RESET,
+        Ordering::Less => text::DATA_SIZE_CANNOT_SHRINK,
+        Ordering::Greater if !grow => text::DATA_SIZE_CANNOT_GROW,
+        Ordering::Greater if writable_system => text::DATA_SIZE_GROWS,
+        Ordering::Greater => text::DATA_SIZE_GROWS_NEEDS_WRITABLE,
+    })
 }
 
 /// What the storage slider offers: up to what the host can hold for the instance (`room` bytes),
@@ -106,6 +127,10 @@ impl Form {
             host_hint: text::host_has(host_cpus(), host_memory_mib()),
             userdata_now: instance::userdata_bytes(&root, name),
             storage_room: instance::storage_room(&root, name),
+            resizers: (
+                config::bundled(config::GROW_TOOL).is_some(),
+                config::bundled(config::SHRINK_TOOL).is_some(),
+            ),
             root,
             name: name.to_owned(),
             custom_display: settings.display,
@@ -446,17 +471,13 @@ impl Form {
                         Some(bytes) => {
                             let now = config::storage_gb(bytes, settings.writable_system);
                             style::hint(ui, &text::data_size_now(now));
-                            if settings.userdata_gib < now {
-                                style::hint(ui, text::DATA_SIZE_NEEDS_RESET);
-                            } else if settings.userdata_gib > now {
-                                style::hint(
-                                    ui,
-                                    if settings.writable_system {
-                                        text::DATA_SIZE_GROWS
-                                    } else {
-                                        text::DATA_SIZE_GROWS_NEEDS_WRITABLE
-                                    },
-                                );
+                            if let Some(hint) = storage_change_hint(
+                                settings.userdata_gib,
+                                now,
+                                settings.writable_system,
+                                self.resizers,
+                            ) {
+                                style::hint(ui, hint);
                             }
                         }
                         None => style::hint(ui, text::DATA_SIZE_HINT),
@@ -803,6 +824,16 @@ mod tests {
             );
         crate::style::review(&mut harness, "settings");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn storage_change_is_offered_only_with_its_program() {
+        let hint = |wanted, tools| storage_change_hint(wanted, 64, true, tools);
+        assert_eq!(hint(64, (false, false)), None);
+        assert_eq!(hint(128, (true, false)), Some(text::DATA_SIZE_GROWS));
+        assert_eq!(hint(128, (false, true)), Some(text::DATA_SIZE_CANNOT_GROW));
+        assert_eq!(hint(32, (false, true)), Some(text::DATA_SIZE_NEEDS_RESET));
+        assert_eq!(hint(32, (true, false)), Some(text::DATA_SIZE_CANNOT_SHRINK));
     }
 
     #[test]
