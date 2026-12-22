@@ -4,8 +4,8 @@
 # usage: scripts/fetch-cuttlefish.sh <target> <folder> [<build id>]
 #   target: aosp_cf_arm64_only_phone-userdebug or aosp_cf_x86_64_only_phone-userdebug
 #
-# Without a build id the one Proteus is tested with is taken; newer ones may not start (17174557's
-# netbpfload refuses the guest kernel). The download link comes from the artifact's page.
+# Without a build id the one Proteus is tested with is taken; Proteus's graphics
+# driver fixes do not fit newer ones. The download link comes from the artifact's page.
 set -eu
 
 target=$1

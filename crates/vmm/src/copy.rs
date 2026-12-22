@@ -11,7 +11,7 @@ proteus: lightweight Android emulator
 
 Usage: proteus --kernel <file> [options]
        proteus ctl <socket or instance> <command>
-       proteus update                (install the newest release, through the GitHub CLI)
+       proteus update                (install the newest release)
        proteus instance create <name> <options>   Make a named instance that starts with these options
        proteus instance start <name> [<options>]  Start it, with its own data, socket and adb port
        proteus instance list                      Name each instance, and say which are running
@@ -496,7 +496,6 @@ pub const ADB_NONE: &str = "this instance has no adb; it needs the network and a
 pub const ADB_NOT_ANSWERING: &str =
     "Android's adb is not answering; wait until Android has started";
 pub const INSTALL_BAD_ARCHIVE: &str = "not an APK, a directory of APKs or an archive of them";
-pub const INSTALL_ZIP64: &str = "archives over 4 GiB are not supported";
 pub const INSTALL_NOTHING: &str = "there is no APK there to install";
 pub fn ctl_record_too_long(max: Duration) -> String {
     format!("a screen recording lasts at most {} seconds", max.as_secs())
@@ -792,10 +791,10 @@ pub mod gui {
     pub const GET_ANDROID: &str = "Getting an Android image";
     pub const GET_ANDROID_HINT: &str = if cfg!(target_arch = "x86_64") {
         "Open this page, download aosp_cf_x86_64_only_phone-img-16644040.zip (about 1.1 GB) and \
-        unzip it into a folder. Newer builds may not start."
+        unzip it into a folder. Newer builds go without Proteus's graphics driver fixes."
     } else {
         "Open this page, download aosp_cf_arm64_only_phone-img-16644040.zip (about 1.1 GB) and \
-        unzip it into a folder. Newer builds may not start."
+        unzip it into a folder. Newer builds go without Proteus's graphics driver fixes."
     };
     pub const CHOOSE_ABOVE: &str = "Choose that folder above.";
     pub const DOWNLOAD_ANDROID: &str = "Download Android";

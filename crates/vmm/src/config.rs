@@ -482,8 +482,7 @@ pub const LAUNCHER_SIZE: (f64, f64) = (1180.0, 800.0);
 pub const LAUNCHER_REFRESH: Duration = Duration::from_secs(2);
 pub const DEFAULT_INSTANCE: &str = "phone";
 /// The page of the Android image Proteus is tested with, on Google's build site: one build, not the
-/// newest, because later ones may refuse the guest kernel (17174557's `netbpfload` does, and the
-/// guest restarts for ever) and the Vulkan driver fixes only know this one's driver.
+/// newest, because the Vulkan driver fixes only know this one's driver.
 #[cfg(target_arch = "x86_64")]
 pub const ANDROID_IMAGES_URL: &str =
     "https://ci.android.com/builds/submitted/16644040/aosp_cf_x86_64_only_phone-userdebug/latest";

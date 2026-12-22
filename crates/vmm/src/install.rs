@@ -31,8 +31,16 @@ const ZIP_LOCAL_LEN: usize = 30;
 const ZIP_MAX_COMMENT: usize = 0xffff;
 const ZIP_STORED: u16 = 0;
 const ZIP_DEFLATED: u16 = 8;
-/// A size this large means the real one is in a ZIP64 record, which is not read here.
+/// A size, place or count this large means the real one is in a ZIP64 record.
 const ZIP64_MARK: u32 = u32::MAX;
+const ZIP64_COUNT_MARK: u16 = u16::MAX;
+/// Says where the ZIP64 end record is; sits right before the ordinary end record.
+const ZIP64_LOCATOR_SIGNATURE: u32 = 0x0706_4b50;
+const ZIP64_LOCATOR_LEN: usize = 20;
+const ZIP64_END_SIGNATURE: u32 = 0x0606_4b50;
+const ZIP64_END_LEN: usize = 56;
+/// The extra field of a central entry that holds its ZIP64 sizes and place.
+const ZIP64_EXTRA: u16 = 1;
 
 /// One entry of an archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +61,25 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from(u32_at(bytes, at)) | u64::from(u32_at(bytes, at + 4)) << 32
+}
+
+/// The ZIP64 numbers in a central entry's extra fields; empty if it has none.
+fn zip64_extra(mut extra: &[u8]) -> &[u8] {
+    while extra.len() >= 4 {
+        let end = 4 + usize::from(u16_at(extra, 2));
+        let Some(field) = extra.get(4..end) else {
+            break;
+        };
+        if u16_at(extra, 0) == ZIP64_EXTRA {
+            return field;
+        }
+        extra = &extra[end..];
+    }
+    &[]
+}
+
 fn bad_archive() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, copy::INSTALL_BAD_ARCHIVE)
 }
@@ -60,7 +87,7 @@ fn bad_archive() -> io::Error {
 /// Lists the entries of a zip archive from its central directory.
 fn zip_entries<R: Read + Seek>(archive: &mut R) -> io::Result<Vec<Entry>> {
     let length = archive.seek(SeekFrom::End(0))?;
-    let tail_len = length.min((ZIP_END_LEN + ZIP_MAX_COMMENT) as u64);
+    let tail_len = length.min((ZIP64_LOCATOR_LEN + ZIP_END_LEN + ZIP_MAX_COMMENT) as u64);
     archive.seek(SeekFrom::Start(length - tail_len))?;
     let mut tail = vec![0; tail_len as usize];
     archive.read_exact(&mut tail)?;
@@ -71,13 +98,33 @@ fn zip_entries<R: Read + Seek>(archive: &mut R) -> io::Result<Vec<Entry>> {
         .rev()
         .find(|&at| u32_at(&tail, at) == ZIP_END_SIGNATURE)
         .ok_or_else(bad_archive)?;
-    let count = u16_at(&tail, end + 10);
-    let directory_len = u32_at(&tail, end + 12);
-    let directory_at = u32_at(&tail, end + 16);
-    if directory_at == ZIP64_MARK || u64::from(directory_at) + u64::from(directory_len) > length {
+    let mut count = u64::from(u16_at(&tail, end + 10));
+    let mut directory_len = u64::from(u32_at(&tail, end + 12));
+    let mut directory_at = u64::from(u32_at(&tail, end + 16));
+    let locator = end
+        .checked_sub(ZIP64_LOCATOR_LEN)
+        .filter(|&at| u32_at(&tail, at) == ZIP64_LOCATOR_SIGNATURE);
+    if let Some(locator) = locator
+        && (count == u64::from(ZIP64_COUNT_MARK)
+            || [directory_len, directory_at].contains(&ZIP64_MARK.into()))
+    {
+        archive.seek(SeekFrom::Start(u64_at(&tail, locator + 8)))?;
+        let mut record = [0; ZIP64_END_LEN];
+        archive.read_exact(&mut record)?;
+        if u32_at(&record, 0) != ZIP64_END_SIGNATURE {
+            return Err(bad_archive());
+        }
+        count = u64_at(&record, 32);
+        directory_len = u64_at(&record, 40);
+        directory_at = u64_at(&record, 48);
+    }
+    if directory_at
+        .checked_add(directory_len)
+        .is_none_or(|directory_end| directory_end > length)
+    {
         return Err(bad_archive());
     }
-    archive.seek(SeekFrom::Start(directory_at.into()))?;
+    archive.seek(SeekFrom::Start(directory_at))?;
     let mut directory = vec![0; directory_len as usize];
     archive.read_exact(&mut directory)?;
     let mut entries = Vec::new();
@@ -89,26 +136,32 @@ fn zip_entries<R: Read + Seek>(archive: &mut R) -> io::Result<Vec<Entry>> {
         if u32_at(header, 0) != ZIP_CENTRAL_SIGNATURE {
             return Err(bad_archive());
         }
-        let (compressed, size, offset) =
-            (u32_at(header, 20), u32_at(header, 24), u32_at(header, 42));
-        if [compressed, size, offset].contains(&ZIP64_MARK) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                copy::INSTALL_ZIP64,
-            ));
-        }
-        let name_len = usize::from(u16_at(header, 28));
-        let skip = name_len + usize::from(u16_at(header, 30)) + usize::from(u16_at(header, 32));
-        let name = directory.get(at + ZIP_CENTRAL_LEN..at + ZIP_CENTRAL_LEN + name_len);
-        let name = String::from_utf8_lossy(name.ok_or_else(bad_archive)?).into_owned();
+        let name_at = at + ZIP_CENTRAL_LEN;
+        let extra_at = name_at + usize::from(u16_at(header, 28));
+        let comment_at = extra_at + usize::from(u16_at(header, 30));
+        let name = directory.get(name_at..extra_at).ok_or_else(bad_archive)?;
+        let name = String::from_utf8_lossy(name).into_owned();
+        let extra = directory
+            .get(extra_at..comment_at)
+            .ok_or_else(bad_archive)?;
+        // In this order, and only those the header has no room for.
+        let mut large = zip64_extra(extra).as_chunks().0.iter();
+        let mut number = |at| match u32_at(header, at) {
+            ZIP64_MARK => large
+                .next()
+                .map(|bytes| u64::from_le_bytes(*bytes))
+                .ok_or_else(bad_archive),
+            small => Ok(small.into()),
+        };
+        let (size, compressed, offset) = (number(24)?, number(20)?, number(42)?);
         entries.push(Entry {
             name,
             method: u16_at(header, 10),
-            compressed: compressed.into(),
-            size: size.into(),
-            offset: offset.into(),
+            compressed,
+            size,
+            offset,
         });
-        at += ZIP_CENTRAL_LEN + skip;
+        at = comment_at + usize::from(u16_at(header, 32));
     }
     Ok(entries)
 }
@@ -452,6 +505,8 @@ mod tests {
         central_comment: usize,
         /// The archive comment after the end-of-central-directory record.
         archive_comment: Vec<u8>,
+        /// Every size and place is in ZIP64 records, as in an archive over 4 GiB.
+        zip64: bool,
     }
 
     /// A zip archive with these entries, each stored or deflated as asked.
@@ -470,7 +525,10 @@ mod tests {
             };
             let method = if *deflate { ZIP_DEFLATED } else { ZIP_STORED };
             let offset = out.len() as u32;
+            let large = [data.len() as u64, packed.len() as u64, offset.into()];
             let header = |signature: u32, central: bool| {
+                let marked = central && padding.zip64;
+                let or_mark = |value: u32| if marked { ZIP64_MARK } else { value };
                 let mut bytes = signature.to_le_bytes().to_vec();
                 if central {
                     bytes.extend([20, 0]);
@@ -478,21 +536,27 @@ mod tests {
                 bytes.extend([20, 0, 0, 0]);
                 bytes.extend(method.to_le_bytes());
                 bytes.extend([0; 8]);
-                bytes.extend((packed.len() as u32).to_le_bytes());
-                bytes.extend((data.len() as u32).to_le_bytes());
+                bytes.extend(or_mark(packed.len() as u32).to_le_bytes());
+                bytes.extend(or_mark(data.len() as u32).to_le_bytes());
                 bytes.extend((name.len() as u16).to_le_bytes());
                 let extra = if central {
                     padding.central_extra
                 } else {
                     padding.local_extra
                 };
-                bytes.extend((extra as u16).to_le_bytes());
+                let numbers = if marked { 4 + 8 * large.len() } else { 0 };
+                bytes.extend(((extra + numbers) as u16).to_le_bytes());
                 if central {
                     bytes.extend((padding.central_comment as u16).to_le_bytes());
                     bytes.extend([0; 8]);
-                    bytes.extend(offset.to_le_bytes());
+                    bytes.extend(or_mark(offset).to_le_bytes());
                 }
                 bytes.extend(name.as_bytes());
+                if marked {
+                    bytes.extend(ZIP64_EXTRA.to_le_bytes());
+                    bytes.extend((8 * large.len() as u16).to_le_bytes());
+                    bytes.extend(large.iter().flat_map(|number| number.to_le_bytes()));
+                }
                 bytes.extend(vec![0xEE; extra]);
                 if central {
                     bytes.extend(vec![0xCC; padding.central_comment]);
@@ -507,12 +571,28 @@ mod tests {
         }
         let directory_at = out.len() as u32;
         out.extend(&directory);
+        let (mut count, mut length, mut place) =
+            (entries.len() as u16, directory.len() as u32, directory_at);
+        if padding.zip64 {
+            let record_at = out.len() as u64;
+            out.extend(ZIP64_END_SIGNATURE.to_le_bytes());
+            out.extend((ZIP64_END_LEN as u64 - 12).to_le_bytes());
+            out.extend([0; 12]);
+            for number in [count.into(), count.into(), length.into(), place.into()] {
+                out.extend(u64::to_le_bytes(number));
+            }
+            out.extend(ZIP64_LOCATOR_SIGNATURE.to_le_bytes());
+            out.extend([0; 4]);
+            out.extend(record_at.to_le_bytes());
+            out.extend(1u32.to_le_bytes());
+            (count, length, place) = (ZIP64_COUNT_MARK, ZIP64_MARK, ZIP64_MARK);
+        }
         out.extend(ZIP_END_SIGNATURE.to_le_bytes());
         out.extend([0; 4]);
-        out.extend((entries.len() as u16).to_le_bytes());
-        out.extend((entries.len() as u16).to_le_bytes());
-        out.extend((directory.len() as u32).to_le_bytes());
-        out.extend(directory_at.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(length.to_le_bytes());
+        out.extend(place.to_le_bytes());
         out.extend((padding.archive_comment.len() as u16).to_le_bytes());
         out.extend(&padding.archive_comment);
         out
@@ -583,6 +663,29 @@ mod tests {
                 ("b.apk".into(), b"second".to_vec())
             ]
         );
+    }
+
+    #[test]
+    fn an_archive_with_zip64_records_is_read_and_a_cut_one_refused() {
+        let padding = Padding {
+            zip64: true,
+            archive_comment: b"large".to_vec(),
+            ..Padding::default()
+        };
+        let bytes = zip_padded(
+            &[("a.apk", b"first", false), ("b.apk", b"second", true)],
+            &padding,
+        );
+        assert_eq!(
+            read_all(bytes.clone()),
+            [
+                ("a.apk".into(), b"first".to_vec()),
+                ("b.apk".into(), b"second".to_vec())
+            ]
+        );
+        // Missing from the front, so every place in it is wrong.
+        assert!(zip_entries(&mut Cursor::new(&bytes[1..])).is_err());
+        assert_eq!(zip64_extra(&[1, 0, 9, 0, 1]), [0u8; 0]);
     }
 
     #[test]

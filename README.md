@@ -17,7 +17,8 @@ No QEMU, PCI, UEFI or ACPI: the guest sees a virtio-mmio board and is booted dir
    instance. To do it by hand instead, open
    <https://ci.android.com/builds/submitted/16644040/aosp_cf_arm64_only_phone-userdebug/latest>,
    download `aosp_cf_arm64_only_phone-img-16644040.zip`, unzip it into a folder, and choose that
-   folder under **New instance**. Newer builds may not start: 17174557 refuses this kernel.
+   folder under **New instance**. Newer builds start (17174557 was tried), but Proteus's graphics
+   driver fixes only fit this one.
 3. Press **Create and start**. Android boots in about 20 seconds; swipe up to unlock.
 
 Each instance is a phone of its own. The launcher starts, stops and deletes them, and **Settings**

@@ -39,7 +39,8 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld llvm bc bison flex libssl-dev libelf-dev ccache
+          sudo apt-get install -y --no-install-recommends clang lld llvm bc bison flex libssl-dev libelf-dev libdw-dev zlib1g-dev cmake ccache
+          sudo sh guest/kernel/pahole.sh
       # A full build takes up to an hour; with the compiler cache a rebuild after a small
       # configuration change takes a few minutes.
       - uses: actions/cache@v4
