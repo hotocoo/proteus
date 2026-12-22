@@ -485,7 +485,9 @@ pub fn spawn(
 }
 
 /// Binds the guest's driver to each gamepad slot that is now present, and unbinds it from each
-/// that is not. The platform device of a slot is found by the address it sits at.
+/// that is not. A slot's platform device is named for its address where a device tree describes
+/// it (`/proc/iomem` does not list an unbound one of those); one from the x86 command line is
+/// numbered instead, and found by its address there.
 fn pad_sync(present: &[bool]) -> String {
     let wanted: Vec<_> = crate::input::gamepad_slots()
         .zip(present)
@@ -493,7 +495,8 @@ fn pad_sync(present: &[bool]) -> String {
         .collect();
     format!(
         "su 0 sh -c 'r=/sys/bus/platform/drivers/virtio-mmio; for p in {}; do \
-         d=$(grep -m1 \"^ *0*${{p%:*}}-\" /proc/iomem); d=${{d##* }}; [ -n \"$d\" ] || continue; \
+         d=${{p%:*}}.virtio_mmio; [ -e /sys/bus/platform/devices/$d ] || {{ \
+         d=$(grep -m1 \"^ *0*${{p%:*}}-\" /proc/iomem); d=${{d##* }}; }}; [ -n \"$d\" ] || continue; \
          if [ -e $r/$d ]; then [ ${{p#*:}} = 1 ] || echo $d > $r/unbind; \
          else [ ${{p#*:}} = 0 ] || echo $d > $r/bind; fi; done'",
         wanted.join(" ")
