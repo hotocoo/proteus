@@ -355,8 +355,14 @@ impl Screen {
         Ok(serial)
     }
 
-    /// Saves what the newest frame shows as a PNG. `Ok(false)` if the guest has not shown anything yet.
+    /// Saves the newest frame, the whole panel, as a PNG. `Ok(false)` if the guest has not shown
+    /// anything yet.
     pub fn save(&self, path: &Path) -> std::io::Result<bool> {
+        Ok(self.save_latest(path, None)? != 0)
+    }
+
+    /// `save`, without the bars around the picture in a reshaped window.
+    pub fn save_picture(&self, path: &Path) -> std::io::Result<bool> {
         let logical = *lock(&self.logical);
         Ok(self.save_latest(path, logical)? != 0)
     }
@@ -473,7 +479,7 @@ mod tests {
         screen.present(&frame(FORMAT_RGBA, 2, 4, &pixels));
         let saved = |logical| {
             screen.set_logical(logical);
-            assert!(screen.save(&path).unwrap());
+            assert!(screen.save_picture(&path).unwrap());
             std::fs::read(&path).unwrap()
         };
         let whole = png(&frame(FORMAT_RGBA, 2, 4, &pixels)).unwrap();
@@ -481,6 +487,9 @@ mod tests {
         assert_eq!(saved(Some((2, 4))), whole);
         let middle = png(&frame(FORMAT_RGBA, 2, 2, &pixels[8..24])).unwrap();
         assert_eq!(saved(Some((2, 2))), middle);
+        // A script's screenshot stays whole: it reads the places it taps from it.
+        assert!(screen.save(&path).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
         // Turned sideways: the same natural size, cut out of the upright picture.
         screen.set_turns(1);
         let turned: Vec<u8> = [3, 5, 2, 4].iter().flat_map(|&n| [n, n, n, 0]).collect();

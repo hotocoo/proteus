@@ -847,6 +847,20 @@ impl Controller {
         crate::adb::output(port, command).map_err(|err| copy::ctl_shell_failed(&err))
     }
 
+    /// Saves the display to `path` with `save`: the whole panel, or only the picture on it.
+    pub fn screenshot(
+        &self,
+        path: &Path,
+        save: fn(&Screen, &Path) -> std::io::Result<bool>,
+    ) -> Result<(), String> {
+        let screen = self.screen.as_ref().ok_or(copy::CTL_NO_DISPLAY)?;
+        match save(screen, path) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(copy::CTL_NO_FRAME_YET.to_owned()),
+            Err(err) => Err(copy::file(path, &err)),
+        }
+    }
+
     /// Records the guest's screen for `duration`, then copies the recording to `path`.
     fn screenrecord(&self, path: &Path, duration: Duration) -> Result<(), String> {
         if duration.is_zero() || duration > SCREENRECORD_MAX {
@@ -1019,14 +1033,8 @@ impl Controller {
                     .map_err(|err| copy::push_failed(path, &err))
             }
             Command::Screenrecord { ref path, duration } => self.screenrecord(path, duration),
-            Command::Screenshot(ref path) => {
-                let screen = self.screen.as_ref().ok_or(copy::CTL_NO_DISPLAY)?;
-                match screen.save(path) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(copy::CTL_NO_FRAME_YET.to_owned()),
-                    Err(err) => Err(copy::file(path, &err)),
-                }
-            }
+            // The whole panel, so that a pixel of it is where `tap` touches.
+            Command::Screenshot(ref path) => self.screenshot(path, Screen::save),
             Command::Location {
                 latitude,
                 longitude,

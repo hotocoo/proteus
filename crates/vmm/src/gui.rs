@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{self, ROUTE_DEFAULT_KMH};
 use crate::copy::gui as text;
 use crate::ctl::{Command, Controller};
+use crate::frames::Screen;
 use crate::input::{
     KEY_APPSELECT, KEY_BACK, KEY_HOMEPAGE, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
 };
@@ -643,7 +644,7 @@ impl Gui {
 
     pub fn screenshot(&mut self) {
         let path = config::screenshot_path();
-        match self.controller.execute(&Command::Screenshot(path.clone())) {
+        match self.controller.screenshot(&path, Screen::save_picture) {
             Ok(()) => self.status = text::saved(&path),
             Err(why) => self.status = why,
         }
