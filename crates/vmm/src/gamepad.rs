@@ -1,6 +1,8 @@
 //! Host gamepads: read with `gilrs` and passed to the guest's gamepad as control commands.
 //!
 //! Each host pad gets a guest pad of its own, and the same one again when it is plugged back in.
+//! A pad is known by its model, since not every system gives a replugged one its old number, so
+//! two alike that are both away may come back in each other's places.
 //! The guest's pads are fixed at boot; host pads beyond their number drive the first.
 
 use std::collections::HashMap;
@@ -117,14 +119,14 @@ fn commands(moved: Moved) -> Vec<Command> {
 }
 
 /// Which guest pad each host pad drives.
-struct Seats<Id> {
+struct Seats<Id, Model> {
     /// The guest pad of each host pad that is plugged in.
     present: HashMap<Id, usize>,
-    /// The host pad each guest pad was last given to, kept while it is away.
-    owners: Vec<Option<Id>>,
+    /// The model of host pad each guest pad was last given to, kept while it is away.
+    owners: Vec<Option<Model>>,
 }
 
-impl<Id: Copy + Eq + Hash> Seats<Id> {
+impl<Id: Copy + Eq + Hash, Model: Copy + Eq> Seats<Id, Model> {
     fn new(guests: usize) -> Self {
         Self {
             present: HashMap::new(),
@@ -132,21 +134,21 @@ impl<Id: Copy + Eq + Hash> Seats<Id> {
         }
     }
 
-    /// The guest pad of host pad `id`, given out on first sight: its old one if that is free,
-    /// else one never used, else one whose owner is away, else the first, shared.
-    fn seat(&mut self, id: Id) -> usize {
+    /// The guest pad of host pad `id`, given out on first sight: one its model had if that is
+    /// free, else one never used, else one whose owner is away, else the first, shared.
+    fn seat(&mut self, id: Id, model: Model) -> usize {
         if let Some(&seat) = self.present.get(&id) {
             return seat;
         }
         let taken = |seat: &usize| self.present.values().any(|used| used == seat);
-        let free = |wanted: Option<Id>| {
+        let free = |wanted: Option<Model>| {
             (0..self.owners.len()).find(|seat| self.owners[*seat] == wanted && !taken(seat))
         };
-        let seat = free(Some(id))
+        let seat = free(Some(model))
             .or_else(|| free(None))
             .or_else(|| (0..self.owners.len()).find(|seat| !taken(seat)));
         if let Some(seat) = seat {
-            self.owners[seat] = Some(id);
+            self.owners[seat] = Some(model);
         }
         let seat = seat.unwrap_or(0);
         self.present.insert(id, seat);
@@ -156,6 +158,11 @@ impl<Id: Copy + Eq + Hash> Seats<Id> {
     fn leave(&mut self, id: Id) {
         self.present.remove(&id);
     }
+}
+
+/// How many guest pads there are for this many host pads plugged in and this many forced.
+fn guest_pads(plugged: usize, forced: usize) -> usize {
+    plugged.max(forced).min(MAX_GAMEPADS)
 }
 
 /// The controls one host pad last sent away from neutral, by name.
@@ -223,7 +230,7 @@ impl HostPads {
                     }
                 }
                 let plugged: Vec<_> = pads.gamepads().map(|(id, _)| id).collect();
-                let count = plugged.len().max(forced).min(MAX_GAMEPADS);
+                let count = guest_pads(plugged.len(), forced);
                 let _ = found.send(count);
                 let Ok(controller) = target.recv() else {
                     return;
@@ -231,11 +238,11 @@ impl HostPads {
                 // With no guest pad, events still go to the first, which nothing reads.
                 let mut seats = Seats::new(count.max(1));
                 for id in plugged {
-                    seats.seat(id);
+                    seats.seat(id, pads.gamepad(id).uuid());
                 }
                 let mut held: HashMap<_, Held> = HashMap::new();
                 while let Some(event) = pads.next_event_blocking(None) {
-                    let seat = seats.seat(event.id);
+                    let seat = seats.seat(event.id, pads.gamepad(event.id).uuid());
                     let held = held.entry(event.id).or_default();
                     for command in forward(held, seat, event.event) {
                         if let Err(why) = controller.execute(&command) {
@@ -340,22 +347,32 @@ mod tests {
     }
 
     #[test]
+    fn the_guest_lists_only_pads_that_are_plugged_in_or_forced() {
+        assert_eq!(guest_pads(0, 0), 0);
+        assert_eq!(guest_pads(2, 0), 2);
+        assert_eq!(guest_pads(0, 1), 1);
+        assert_eq!(guest_pads(MAX_GAMEPADS + 2, 0), MAX_GAMEPADS);
+    }
+
+    #[test]
     fn each_host_pad_keeps_a_guest_pad_of_its_own() {
         let mut seats = Seats::new(3);
-        assert_eq!((seats.seat('a'), seats.seat('b')), (0, 1));
-        assert_eq!(seats.seat('a'), 0);
+        // Two of one model and one of another.
+        assert_eq!((seats.seat(0, 'x'), seats.seat(1, 'y')), (0, 1));
+        assert_eq!(seats.seat(0, 'x'), 0);
         // A newcomer leaves an absent pad's place for it while there is another.
-        seats.leave('a');
-        assert_eq!(seats.seat('c'), 2);
-        assert_eq!(seats.seat('a'), 0);
+        seats.leave(0);
+        assert_eq!(seats.seat(2, 'z'), 2);
+        // Back under a new number, as on a Mac.
+        assert_eq!(seats.seat(3, 'x'), 0);
         // With none unused, it takes an absent one's.
-        seats.leave('b');
-        assert_eq!(seats.seat('d'), 1);
+        seats.leave(1);
+        assert_eq!(seats.seat(4, 'x'), 1);
         // All in use: shared with the first, and it stays there until unplugged.
-        assert_eq!(seats.seat('b'), 0);
-        seats.leave('c');
-        assert_eq!(seats.seat('b'), 0);
-        seats.leave('b');
-        assert_eq!(seats.seat('b'), 2);
+        assert_eq!(seats.seat(5, 'y'), 0);
+        seats.leave(2);
+        assert_eq!(seats.seat(5, 'y'), 0);
+        seats.leave(5);
+        assert_eq!(seats.seat(6, 'y'), 2);
     }
 }

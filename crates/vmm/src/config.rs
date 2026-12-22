@@ -221,6 +221,8 @@ pub const CTL_SUBCOMMAND: &str = "ctl";
 pub const GAMEPAD_SETTLE: Duration = Duration::from_millis(150);
 /// The most gamepads the guest can have, and so the most players with a pad of their own.
 pub const MAX_GAMEPADS: usize = 1 + arch::slots::VIRTIO_MORE_GAMEPAD_SLOTS.len();
+/// Guest pads there are under `GamepadMode::Always` unless `--gamepads` asks for more.
+pub const FORCED_GAMEPADS: usize = 1;
 /// How long the check for the app in front may take; it prints at once or not at all.
 pub const FOREGROUND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Speed a GPX route is followed at when none is given: a walk.
@@ -863,7 +865,7 @@ impl Config {
             gpu: false,
             wait_for_shaders: false,
             gamepad: GamepadMode::Auto,
-            gamepads: 1,
+            gamepads: FORCED_GAMEPADS,
             keymap: None,
             keymap_dir: None,
             ctl: None,

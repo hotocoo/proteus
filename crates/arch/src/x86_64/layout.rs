@@ -63,6 +63,8 @@ pub const VIRTIO_FIRST_IRQ: u32 = 9;
 /// Pins 5, 6 and 7: a second parallel port, a floppy drive and a parallel port on a PC.
 pub const VIRTIO_LEGACY_IRQ: u32 = 5;
 const VIRTIO_LEGACY_SLOTS: u32 = 3;
+/// The pin left to the CMOS clock.
+const CMOS_CLOCK_IRQ: u32 = 8;
 const VIRTIO_HIGH_SLOTS: u32 = IOAPIC_PINS - VIRTIO_FIRST_IRQ;
 pub const VIRTIO_MMIO_SLOTS: u32 = VIRTIO_HIGH_SLOTS + VIRTIO_LEGACY_SLOTS;
 
@@ -84,7 +86,7 @@ const _: () = {
     assert!(virtio_mmio_base(VIRTIO_MMIO_SLOTS) <= IOAPIC_ADDR);
     assert!(virtio_irq(VIRTIO_HIGH_SLOTS - 1) < IOAPIC_PINS);
     assert!(VIRTIO_LEGACY_IRQ > SERIAL_IRQ);
-    assert!(VIRTIO_LEGACY_IRQ + VIRTIO_LEGACY_SLOTS <= 8);
+    assert!(VIRTIO_LEGACY_IRQ + VIRTIO_LEGACY_SLOTS <= CMOS_CLOCK_IRQ);
     assert!(VIRTIO_MORE_GAMEPAD_SLOTS[2] < VIRTIO_MMIO_SLOTS);
     assert!(SHM_BASE + SHM_SIZE <= 1 << GPA_BITS);
 };
