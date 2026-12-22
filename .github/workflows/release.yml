@@ -192,6 +192,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Already published from a Mac (scripts/pack-local.sh): this run's Linux and Windows
+          # packages are signed there and added with scripts/add-ci-packages.sh.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::$GITHUB_REF_NAME is published already; its packages here are artifacts only"
+            exit 0
+          fi
           # Unsigned, a release could not be installed by any copy's `proteus update`.
           for signature in proteus-*-macos-arm64.tar.gz.sig proteus-*-macos-arm64-app.zip.sig; do
             [ -f "$signature" ] || { echo "::error::$signature is missing: not publishing an unsigned release"; exit 1; }

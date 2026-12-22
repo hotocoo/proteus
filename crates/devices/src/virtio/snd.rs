@@ -635,7 +635,8 @@ mod tests {
 
     #[test]
     fn silence_keeps_time_over_many_short_periods() {
-        // 50 periods of 1024 frames: 1.07 s of sound. Oversleeping must not add up.
+        // 50 periods of 1024 frames: 1.07 s of sound. Oversleeping must not add up: when it did, this
+        // ran 15% (160 ms) over. The last sleep alone runs up to 35 ms over on a busy CI machine.
         let mut silence = Silence::default();
         let period = vec![0u8; 1024 * BYTES_PER_FRAME];
         let before = Instant::now();
@@ -646,7 +647,7 @@ mod tests {
         let sound = playing_time(&period) * 50;
         assert!(took >= sound, "{took:?}");
         assert!(
-            took < sound + Duration::from_millis(30),
+            took < sound + Duration::from_millis(100),
             "{took:?} for {sound:?}"
         );
     }
