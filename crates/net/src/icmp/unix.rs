@@ -75,7 +75,8 @@ impl Echoes {
     }
 
     /// The quote of the request an error is about, which is then forgotten. `data` is what the
-    /// router quoted past the echo header, often nothing. `ident` is `None` where the host sends
+    /// router quoted past the echo header, often nothing, and it may go on past the payload with
+    /// padding and extensions (RFC 4884). `ident` is `None` where the host sends
     /// an identifier of its own.
     fn take_failed(
         &mut self,
@@ -90,7 +91,7 @@ impl Echoes {
             echo.dst == dst
                 && echo.seq == seq
                 && ident.is_none_or(|ident| echo.ident == ident)
-                && echo.payload.starts_with(data)
+                && echo.payload.iter().zip(data).all(|(sent, got)| sent == got)
         })?;
         self.pending.remove(at).map(|echo| echo.quote)
     }
@@ -453,6 +454,13 @@ mod tests {
         assert!(echoes.take_failed(now, HOST, Some(7), 1, b"dx").is_none());
         let quote = echoes.take_failed(now, HOST, Some(7), 1, b"da").unwrap();
         assert_eq!(quote.bytes(), [1]);
+        echoes.add(pending(7, 1, now));
+        // Padded past the payload, as some routers quote.
+        assert!(
+            echoes
+                .take_failed(now, HOST, None, 1, b"data\0\0\x20")
+                .is_some()
+        );
         assert!(echoes.take_failed(now, HOST, None, 1, b"").is_none());
     }
 
