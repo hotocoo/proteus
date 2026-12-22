@@ -1,0 +1,3 @@
+# Files are the same bytes on every system: some are built into the program and run in Android,
+# whose shell refuses the line endings Git for Windows would give them.
+* -text

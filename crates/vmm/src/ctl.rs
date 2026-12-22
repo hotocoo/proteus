@@ -1393,9 +1393,12 @@ mod tests {
         let dir = Path::new("/work");
         assert_eq!(
             with_absolute_paths("screenshot shot one.png", dir),
-            "screenshot /work/shot one.png"
+            format!("screenshot {}", dir.join("shot one.png").display())
         );
-        assert_eq!(with_absolute_paths("run m.txt 3", dir), "run /work/m.txt 3");
+        assert_eq!(
+            with_absolute_paths("run m.txt 3", dir),
+            format!("run {} 3", dir.join("m.txt").display())
+        );
         assert_eq!(
             with_absolute_paths("screenshot /tmp/a.png", dir),
             "screenshot /tmp/a.png"

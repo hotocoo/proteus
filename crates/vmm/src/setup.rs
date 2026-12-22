@@ -885,6 +885,8 @@ mod tests {
         assert!(to_install(&bundled, "fdroid.apk\naurora.apk\n").is_empty());
     }
 
+    // The guest's shell script, run by this machine's; Windows has none.
+    #[cfg(unix)]
     #[test]
     fn unreal_collection_settings_are_appended_once_and_read_back_as_written() {
         // The script as the guest's shell runs it, against a scratch copy of the game folders.
@@ -914,6 +916,8 @@ mod tests {
         );
     }
 
+    // The guest's shell script, run by this machine's; Windows has none.
+    #[cfg(unix)]
     #[test]
     fn vulkan_patch_writes_each_word_little_endian_at_its_offset() {
         let file = std::env::temp_dir().join(format!("vk-patch-{}", std::process::id()));

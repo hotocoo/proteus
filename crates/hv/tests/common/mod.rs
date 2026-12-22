@@ -18,7 +18,7 @@ pub const DEADLINE: Duration = Duration::from_secs(20);
 
 /// Hosted CI runners are themselves virtual machines without nested virtualization, so they set this
 /// to say that no hypervisor is expected there. Everywhere else the tests must run.
-const SKIP_ENV: &str = "EMU_SKIP_HV_TESTS";
+const SKIP_ENV: &str = "PROTEUS_SKIP_HV_TESTS";
 
 /// False (after saying so) when the environment declares that this machine has no usable hypervisor.
 pub fn hypervisor_expected() -> bool {
