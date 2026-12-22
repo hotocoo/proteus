@@ -655,7 +655,8 @@ impl Gpu3d {
         let texels = [create.width, create.height, create.depth, create.array_size]
             .into_iter()
             .map(u64::from)
-            .product::<u64>();
+            // A buffer's width is not held to a display's, so the product can pass 64 bits.
+            .fold(1u64, u64::saturating_mul);
         let (what, size, oversized) = if create.target == PIPE_BUFFER {
             (
                 "buffer bytes",
@@ -1166,6 +1167,12 @@ mod tests {
         let buffer = create(2, PIPE_BUFFER, u32::MAX, 1, 1, 1);
         assert_eq!(
             run(&mut gpu, CMD_CREATE_3D, 0, &buffer),
+            Err(RESP_ERR_INVALID_PARAMETER)
+        );
+        // A buffer's other sizes may not be multiplied out past 64 bits.
+        let wide = create(5, PIPE_BUFFER, u32::MAX, 8192, 8192, 8192);
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_3D, 0, &wide),
             Err(RESP_ERR_INVALID_PARAMETER)
         );
         let mut blob = words(&[3, 2, 1, 0]);
