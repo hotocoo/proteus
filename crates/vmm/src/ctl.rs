@@ -52,7 +52,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 // Windows has AF_UNIX sockets too (since 10 1803), but the standard library does not wrap them.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -236,6 +236,36 @@ impl Command {
                 | Self::Key { .. }
                 | Self::Pad { .. }
         )
+    }
+
+    /// Whether this only lets go of something: a finger, a key or a gamepad control.
+    fn is_release(&self) -> bool {
+        match *self {
+            Self::Lift { .. } => true,
+            Self::Key { down, .. } => down == Some(false),
+            Self::Pad { value, .. } => value == 0.0,
+            _ => false,
+        }
+    }
+
+    /// What lets go of the finger, key or gamepad control this command puts down, moves or
+    /// releases; `None` for one that leaves nothing held.
+    fn release(&self) -> Option<Self> {
+        match *self {
+            Self::Touch { finger, .. } | Self::Lift { finger } => Some(Self::Lift { finger }),
+            Self::Key {
+                code,
+                down: Some(_),
+            } => Some(Self::Key {
+                code,
+                down: Some(false),
+            }),
+            Self::Pad { control, .. } => Some(Self::Pad {
+                control,
+                value: 0.0,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -534,39 +564,46 @@ fn along(from: (u32, u32), to: (u32, u32), step: u32, steps: u32) -> (u32, u32) 
 }
 
 /// Other instances that get this one's input too: one thread each, which keeps a connection to
-/// that instance's control socket and sends it every command it is handed.
+/// that instance's control socket and sends it every command it is handed. Beside each thread's
+/// queue is how many commands wait in it.
 #[derive(Default)]
-pub struct Followers(Vec<mpsc::SyncSender<String>>);
+pub struct Followers(Vec<(mpsc::Sender<String>, Arc<AtomicUsize>)>);
 
 impl Followers {
     pub fn start(targets: &[PathBuf]) -> std::io::Result<Self> {
         let mut senders = Vec::new();
         for target in targets {
-            let (sender, lines) = mpsc::sync_channel::<String>(SYNC_QUEUE);
-            let target = target.clone();
+            let (sender, lines) = mpsc::channel::<String>();
+            let waiting = Arc::new(AtomicUsize::new(0));
+            let (target, taken) = (target.clone(), Arc::clone(&waiting));
             thread::Builder::new()
                 .name(copy::SYNC_THREAD.into())
-                .spawn(move || follow(&target, &lines))?;
-            senders.push(sender);
+                .spawn(move || follow(&target, &lines, &taken))?;
+            senders.push((sender, waiting));
         }
         Ok(Self(senders))
     }
 
     /// Hands a command to every follower. It does not wait for them: a follower that is behind
-    /// misses the command.
-    fn send(&self, line: &str) {
-        for sender in &self.0 {
-            let _ = sender.try_send(format!("{SYNC_PREFIX}{line}"));
+    /// misses the command, unless it lets go of something: missed, that would stay held there.
+    fn send(&self, command: &Command) {
+        for (sender, waiting) in &self.0 {
+            if waiting.load(Ordering::SeqCst) >= SYNC_QUEUE && !command.is_release() {
+                continue;
+            }
+            waiting.fetch_add(1, Ordering::SeqCst);
+            let _ = sender.send(format!("{SYNC_PREFIX}{command}"));
         }
     }
 }
 
 /// Sends each line to the instance on `target`, connecting when needed. A follower that is not
 /// running misses what happens until it is; that is reported once per connection attempt.
-fn follow(target: &Path, lines: &mpsc::Receiver<String>) {
+fn follow(target: &Path, lines: &mpsc::Receiver<String>, waiting: &AtomicUsize) {
     let mut connection: Option<(BufReader<UnixStream>, UnixStream)> = None;
     let mut reported = false;
     for line in lines {
+        waiting.fetch_sub(1, Ordering::SeqCst);
         if connection.is_none() {
             let opened = UnixStream::connect(target).and_then(|stream| {
                 stream.set_read_timeout(Some(SYNC_IO_TIMEOUT))?;
@@ -648,7 +685,7 @@ pub struct Controller {
     /// Set to stop the macro that is playing.
     pub cancel: AtomicBool,
     /// How many `run`s are playing now, one inside another included.
-    pub playing: std::sync::atomic::AtomicUsize,
+    pub playing: AtomicUsize,
     /// Instances that get this one's input as well.
     pub followers: Followers,
     /// Held for the length of a tap or swipe, so that two of them do not share the gesture finger.
@@ -833,7 +870,7 @@ impl Controller {
         let started = Instant::now();
         self.perform(command)?;
         if forward && command.is_input() {
-            self.followers.send(&command.to_string());
+            self.followers.send(command);
         }
         let mut recording = self
             .recording
@@ -1015,14 +1052,29 @@ impl Controller {
                 let commands = read_macro(path)?;
                 self.cancel.store(false, Ordering::SeqCst);
                 self.playing.fetch_add(1, Ordering::SeqCst);
+                // What the macro holds down now, as the commands that let go of it.
+                let mut held: Vec<Command> = Vec::new();
                 let played = (0..times).try_for_each(|_| {
                     commands.iter().try_for_each(|command| {
                         if self.cancel.load(Ordering::SeqCst) {
                             return Err(copy::CTL_MACRO_CANCELLED.to_owned());
                         }
-                        self.execute(command)
+                        self.execute(command)?;
+                        if let Some(release) = command.release() {
+                            held.retain(|other| *other != release);
+                            if !command.is_release() {
+                                held.push(release);
+                            }
+                        }
+                        Ok(())
                     })
                 });
+                // Cancelled, failed or recorded without its last release: nothing stays held.
+                for release in &held {
+                    if let Err(why) = self.execute(release) {
+                        log::debug!("{}", copy::window_input_dropped(&why));
+                    }
+                }
                 self.playing.fetch_sub(1, Ordering::SeqCst);
                 played
             }
@@ -1750,10 +1802,70 @@ mod tests {
     }
 
     #[test]
-    fn synced_input_is_carried_out_but_not_passed_on() {
-        let (sender, followed) = mpsc::sync_channel(4);
+    fn a_macro_lets_go_of_what_it_holds_however_it_ends() {
+        let (sender, followed) = mpsc::channel();
         let mut controller = controller(None);
-        controller.followers = Followers(vec![sender]);
+        controller.gamepad = Some(InputHandle::default());
+        controller.followers = Followers(vec![(sender, Arc::default())]);
+        let path =
+            std::env::temp_dir().join(format!("proteus-macro-held-{}.txt", std::process::id()));
+        let run = format!("run {}\n", path.display());
+        let sent =
+            |followed: &mpsc::Receiver<String>| -> Vec<String> { followed.try_iter().collect() };
+
+        // Cancelled part of the way: the finger, key and stick still held come up.
+        let held = "touch 1 5 5\nkey 30 down\npad lx 1\nkey 31 down\nkey 31 up\n";
+        std::fs::write(&path, format!("{held}wait 60000\nlift 1\n")).unwrap();
+        thread::scope(|scope| {
+            let playing = scope.spawn(|| replies(&controller, &run));
+            while !playing.is_finished() {
+                controller.cancel.store(true, Ordering::SeqCst);
+                thread::sleep(MACRO_CANCEL_POLL);
+            }
+        });
+        sent(&followed);
+        std::fs::write(&path, format!("{held}wait 1\n")).unwrap();
+        assert_eq!(replies(&controller, &run), [copy::CTL_OK]);
+        let lines = sent(&followed);
+        assert_eq!(
+            lines[5..],
+            ["sync lift 1", "sync key 30 up", "sync pad lx 0"]
+        );
+        // The finger is up, so there is nothing left to lift.
+        assert_eq!(
+            replies(&controller, "lift 1\n"),
+            [copy::ctl_error(&copy::CTL_BAD_TOUCH)]
+        );
+        // What it let go of itself is left alone: the player may hold it by then.
+        std::fs::write(&path, "touch 1 5 5\nlift 1\n").unwrap();
+        sent(&followed);
+        assert_eq!(replies(&controller, &run), [copy::CTL_OK]);
+        assert_eq!(sent(&followed), ["sync touch 1 5 5", "sync lift 1"]);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_follower_that_is_behind_still_gets_every_release() {
+        let (sender, followed) = mpsc::channel();
+        let followers = Followers(vec![(sender, Arc::default())]);
+        for _ in 0..=SYNC_QUEUE {
+            followers.send(&Command::Touch {
+                finger: 1,
+                x: 5,
+                y: 5,
+            });
+        }
+        followers.send(&Command::Lift { finger: 1 });
+        let lines: Vec<String> = followed.try_iter().collect();
+        assert_eq!(lines.len(), SYNC_QUEUE + 1);
+        assert_eq!(lines.last().unwrap(), "sync lift 1");
+    }
+
+    #[test]
+    fn synced_input_is_carried_out_but_not_passed_on() {
+        let (sender, followed) = mpsc::channel();
+        let mut controller = controller(None);
+        controller.followers = Followers(vec![(sender, Arc::default())]);
         assert_eq!(replies(&controller, "tap 1 2\n"), [copy::CTL_OK]);
         assert_eq!(followed.try_recv().unwrap(), "sync tap 1 2");
         // What a follower is sent is run and ends there, and only input is taken that way.

@@ -249,8 +249,9 @@ fn gpx_points(text: &str, element: &str) -> Result<Vec<Fix>, String> {
 }
 
 /// Latitude and longitude from a map link, or from "lat,lon" text: `geo:3.1,101.6`, a link with
-/// `@3.1,101.6,15z`, `q=3.1,101.6` or `ll=3.1,101.6` in it.
+/// `@3.1,101.6,15z`, `q=3.1,101.6` or `ll=3.1,101.6` in it; the comma may be written `%2C`.
 pub fn from_link(link: &str) -> Option<Fix> {
+    let link = &link.replace("%2C", ",").replace("%2c", ",");
     const MARKS: [&str; 5] = ["geo:", "@", "q=", "ll=", "query="];
     let pair = |text: &str| {
         let mut numbers = text.split(',').map(|part| {
@@ -530,6 +531,11 @@ mod tests {
             Some((1.5, 2.5))
         );
         assert_eq!(at("48.8584, 2.2945"), Some((48.8584, 2.2945)));
+        // Google's own form for a shared place writes the comma as %2C.
+        assert_eq!(
+            at("https://www.google.com/maps/search/?api=1&query=48.8584%2C2.2945"),
+            Some((48.8584, 2.2945))
+        );
         assert_eq!(at("https://example.com/nowhere"), None);
         assert_eq!(at("geo:95,0"), None);
     }

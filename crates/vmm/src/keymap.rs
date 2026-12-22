@@ -238,8 +238,8 @@ struct Zoom {
     spread: u32,
     step: u32,
     fingers: [u32; 2],
-    /// Pixels scrolled that do not yet add up to a turn.
-    pixels: f64,
+    /// The part of a turn scrolled so far; a trackpad and a fine wheel report less than one.
+    turned: f64,
 }
 
 struct Tilt {
@@ -465,7 +465,7 @@ impl Mapper {
                     spread: entry.spread,
                     step: entry.step,
                     fingers: [finger()?, finger()?],
-                    pixels: 0.0,
+                    turned: 0.0,
                 })
             }
             None => None,
@@ -526,15 +526,12 @@ impl Mapper {
         let Some(zoom) = self.zoom.as_mut().filter(|_| self.enabled && !self.typing) else {
             return Vec::new();
         };
-        let turns = match scroll {
-            Scroll::Turns(turns) => turns.trunc(),
-            Scroll::Pixels(pixels) => {
-                zoom.pixels += pixels;
-                let turns = (zoom.pixels / ZOOM_PIXELS_PER_TURN).trunc();
-                zoom.pixels -= turns * ZOOM_PIXELS_PER_TURN;
-                turns
-            }
+        zoom.turned += match scroll {
+            Scroll::Turns(turns) => turns,
+            Scroll::Pixels(pixels) => pixels / ZOOM_PIXELS_PER_TURN,
         };
+        let turns = zoom.turned.trunc();
+        zoom.turned -= turns;
         let turns = turns.clamp(-ZOOM_MAX_TURNS, ZOOM_MAX_TURNS);
         let outwards = turns > 0.0;
         let mut touches = Vec::new();
@@ -945,6 +942,17 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_that_reports_parts_of_a_turn_zooms_once_they_add_up() {
+        let mut map = mapper();
+        let quarter = Scroll::Turns(0.25);
+        for _ in 0..3 {
+            assert!(map.scroll(quarter).is_empty());
+        }
+        let whole = mapper().scroll(Scroll::Turns(1.0));
+        assert_eq!(map.scroll(quarter), whole);
+    }
+
+    #[test]
     fn the_example_key_map_in_the_repository_is_a_valid_one() {
         let example = include_str!("../../../assets/keymaps/example.toml");
         let mut map = Mapper::parse(example, DISPLAY).unwrap();
@@ -1197,8 +1205,9 @@ mod tests {
             &pinch[last_move..last_move + 2],
             &[place(6, 580, 360), place(5, 700, 360)]
         );
-        // A part of a turn is nothing.
+        // Part of a turn is nothing yet, and turned back it is gone.
         assert!(map.scroll(Scroll::Turns(0.5)).is_empty());
+        assert!(map.scroll(Scroll::Turns(-0.5)).is_empty());
         // A huge scroll is cut to a few turns.
         let huge = map.scroll(Scroll::Turns(1e9)).len();
         assert_eq!(huge, ZOOM_MAX_TURNS as usize * pinch.len() / 2);
