@@ -15,8 +15,14 @@ and `cargo clippy` after the fixes.
   whole draw is skipped: with the only visible triangle first and 12 million vertices, nothing
   appeared, so nothing is seen to be written past the heap. No game draws that in one fan, so it
   stays. Tessellation and indirect draws over it are not tested.
-- **Open, seen on the way:** a `TRIANGLE_FAN` of exactly 3 vertices draws nothing under WebGL2
-  (4 and more draw; 3 as `TRIANGLES` or a strip draws). Cause not looked into.
+- **Fixed, seen on the way: non-indexed fans drew wrong or not at all.** KosmicKrisp unrolls
+  every fan (Metal has none) and gave the unroll the restart index for non-indexed draws too,
+  where Vulkan does not apply restart. With restart enabled (WebGL2 always is) and no index buffer
+  bound yet that index is 0, so vertex 0 was cut out: a 3-vertex fan drew nothing, a larger one
+  turned around the wrong pivot. Flat-shaded non-indexed draws that are unrolled took the same
+  path. `kosmickrisp-restart-only-indexed.patch`. Under WebGL2 the 3-vertex fan, the instanced
+  fan, fans of 4 and 500 pivoting on vertex 0 and a flat-shaded fan were wrong before and right
+  after, with async pipelines on and off. Indirect fans are not tested.
 - **GPU stalls.** Only the compositor's and the display's waits were repeated; the renderer's own
   colour buffer and buffer copies still aborted the VM after 5 s (uploads) or 15 s (readbacks).
   `zzzzz-gpu-stall-wait.patch` now repeats those too (65 s). Checked by making the first three
