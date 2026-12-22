@@ -159,7 +159,8 @@ const FORCE_STOP: &str = "am force-stop";
 /// Types its argument into the text field Android has open.
 const PASTE_PREFIX: &str = "input text";
 /// Sets Android's clipboard: `IClipboard.setPrimaryClip` (transaction 1) with a plain text
-/// `ClipData`, parcelled as Android 17 reads it, up to the text. Another layout is refused.
+/// `ClipData`, parcelled as Android 17 reads it, up to the text. A build that cannot read it
+/// throws, and nothing is pasted.
 const CLIP_SET_HEAD: &str = "service call clipboard 1 i32 1 i32 1 i32 -1 i32 1 s16 text/plain \
      i32 -1 i64 0 i32 0 i32 1 i32 0 i32 0 i32 1 i32 1";
 /// What follows the text: the item's empty fields, the calling package, user and device.
