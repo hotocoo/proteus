@@ -184,6 +184,12 @@ jobs:
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" shutdown
           wait "$proteus"
+      - name: Let this user make a virtual game controller and read it
+        run: |
+          sudo modprobe uinput || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe uinput; }
+          echo 'KERNEL=="event*", SUBSYSTEM=="input", MODE="0666"' | sudo tee /etc/udev/rules.d/99-virtual-pad.rules
+          sudo udevadm control --reload
+          sudo chmod 666 /dev/uinput
       - name: The launcher and Android in a window
         run: |
           scripts/check-linux-window.sh target/release/proteus "$RUNNER_TEMP/kernel/kernel-x86_64" \
