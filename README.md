@@ -106,7 +106,7 @@ What works today, on Apple Silicon Macs (macOS 15 or later):
 - `adb` over a loopback port.
 - A control socket: everything the window's controls do, from scripts (`proteus ctl`).
 - Key maps for playing with keyboard and mouse, including mouse-wheel pinch zoom.
-- A host gamepad shows up in Android as a gamepad.
+- Each host gamepad shows up in Android as a gamepad of its own, up to four.
 - Sound, played through this machine's default output.
 - Several instances at once, with one able to drive the others.
 - Plain Linux kernels boot too, to a shell on the serial console.
@@ -243,9 +243,13 @@ Protect** and register the device ID it shows with Google, or the Play Store ref
 
 ### Gamepads
 
-A gamepad plugged into this machine when `proteus` starts becomes a gamepad in Android. Devices are fixed
-when the guest boots, so a pad plugged in later needs a restart, or start with `--gamepad` to always
-have one (`--no-gamepad` to never). Every host pad drives the same guest pad.
+Each gamepad plugged into this machine when `proteus` starts becomes a gamepad of its own in
+Android, up to four, so two-player games on one screen see two controllers. Devices are fixed when
+the guest boots: a pad plugged in later takes a guest pad whose own pad is away, or else drives the
+first one, as one too many does. Restart to give it its own, or start with `--gamepads <n>` to always
+have `n` (`--gamepad` for one, `--no-gamepad` for none). A pad plugged back in gets the guest pad it
+had where that is still free. `proteus ctl <socket> pad 2 a down` moves the second pad. Android gives out its own controller
+numbers, which need not match the order here.
 
 ## Build
 
@@ -361,11 +365,10 @@ Honest list, most important first:
 - **No Bluetooth or phone network.** The board has neither, so Bluetooth is switched off at boot.
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
-- **Not yet tried for real:** a physical gamepad plugged in at start (the guest pad was checked
-  with `--gamepad` and the `pad` command), dropping a file on the window (the same install was
-  checked through `proteus ctl ... install`), and a split set of several APKs of one app (one-APK
-  sessions and refused mixed sets were checked). All host gamepads drive the guest's one gamepad, so two-player games on one
-  machine do not work.
+- **Not yet tried for real:** physical gamepads, one or several, unplugged and plugged back in (the
+  guest pads were checked with `--gamepads` and the `pad` command), dropping a file on the window (the
+  same install was checked through `proteus ctl ... install`), and a split set of several APKs of one
+  app (one-APK sessions and refused mixed sets were checked).
 - **An image of this project's own.** Building Android needs a large Linux machine this project does
   not have, so it runs Google's unmodified test image, trimmed at each boot, not stripped.
 - **Linux and Windows hosts.** On x86_64 Linux, `proteus` runs on KVM: Google's x86_64 Cuttlefish image

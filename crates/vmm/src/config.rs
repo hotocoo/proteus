@@ -219,6 +219,10 @@ pub const MACRO_MAX_BYTES: u64 = 1 << 20;
 pub const CTL_SUBCOMMAND: &str = "ctl";
 /// How long to listen for host gamepads being announced at start, before deciding there are none.
 pub const GAMEPAD_SETTLE: Duration = Duration::from_millis(150);
+/// The most gamepads the guest can have, and so the most players with a pad of their own.
+pub const MAX_GAMEPADS: usize = 1 + arch::slots::VIRTIO_MORE_GAMEPAD_SLOTS.len();
+/// Guest pads there are under `GamepadMode::Always` unless `--gamepads` asks for more.
+pub const FORCED_GAMEPADS: usize = 1;
 /// How long the check for the app in front may take; it prints at once or not at all.
 pub const FOREGROUND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Speed a GPX route is followed at when none is given: a walk.
@@ -819,6 +823,8 @@ pub struct Config {
     pub wait_for_shaders: bool,
     /// Whether the guest gets a gamepad.
     pub gamepad: GamepadMode,
+    /// With `GamepadMode::Always`, how many guest pads there are even with no host pads.
+    pub gamepads: usize,
     /// Keys and mouse movements that stand for touches, read from this file.
     pub keymap: Option<PathBuf>,
     /// A folder of key maps named after the apps they are for; the one for the app in front is used.
@@ -859,6 +865,7 @@ impl Config {
             gpu: false,
             wait_for_shaders: false,
             gamepad: GamepadMode::Auto,
+            gamepads: FORCED_GAMEPADS,
             keymap: None,
             keymap_dir: None,
             ctl: None,
@@ -873,7 +880,7 @@ impl Config {
 }
 
 /// When the guest gets a gamepad. virtio devices are fixed at boot, so a pad plugged in later needs
-/// a restart, or `Always`.
+/// a restart, or `Always`. Each pad plugged in at start gets a guest pad, up to `MAX_GAMEPADS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GamepadMode {
     /// If the window is shown and a host pad is plugged in at start.
@@ -1064,6 +1071,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             Long("no-sound") => config.sound = false,
             Long("mute") => config.mute = true,
             Long("gamepad") => config.gamepad = GamepadMode::Always,
+            Long("gamepads") => {
+                let text = parser.value()?.string()?;
+                config.gamepads = text
+                    .parse()
+                    .ok()
+                    .filter(|count| (1..=MAX_GAMEPADS).contains(count))
+                    .ok_or_else(|| ConfigError(copy::bad_gamepads(MAX_GAMEPADS)))?;
+                config.gamepad = GamepadMode::Always;
+            }
             Long("gpu") => config.gpu = true,
             Long("wait-for-shaders") => config.wait_for_shaders = true,
             Long("sync") => config.sync.push(parser.value()?.into()),
@@ -1350,6 +1366,16 @@ mod tests {
                 .is_none()
         );
         assert!(parse_str(&["--kernel", "k", "--android", "i", "--phone", "nokia"]).is_err());
+    }
+
+    #[test]
+    fn gamepads_forces_that_many_guest_pads_within_the_limit() {
+        let config = run(&["--kernel", "k", "--gamepads", "2"]);
+        assert_eq!((config.gamepad, config.gamepads), (GamepadMode::Always, 2));
+        for bad in ["0", "5", "two"] {
+            let args = ["--kernel", "k", "--gamepads", bad];
+            assert!(parse(args.map(OsString::from)).is_err());
+        }
     }
 
     #[test]

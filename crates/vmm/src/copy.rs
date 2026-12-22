@@ -55,6 +55,7 @@ Usage: proteus --kernel <file> [options]
   --gpu                   Draw with this machine's GPU (gfxstream over Vulkan) if this build has it
                           and a Vulkan driver works; otherwise the guest draws in software
   --gamepad               Give the guest a gamepad even with no host pad plugged in
+  --gamepads <n>          Give the guest n gamepads (1 to 4) even with fewer host pads plugged in
   --no-gamepad            No gamepad, even with a host pad plugged in
   --sync <socket or instance>  Send this instance's touches, keys and pad moves to another
                           one as well (repeatable); give them the same display size
@@ -75,7 +76,8 @@ Usage: proteus --kernel <file> [options]
   touch <finger> <x> <y>                 Put a finger down, or move it (fingers 0 to 9)
   lift <finger>                          Take that finger off the screen
   key <code> [down|up]                   Press a key by its Linux key code
-  pad <control> <value>                  Move a gamepad control: a b x y l1 r1 l2 r2 select
+  pad [<n>] <control> <value>            Move a control of gamepad n (1 to 4, default 1):
+                                         a b x y l1 r1 l2 r2 select
                                          start mode thumbl thumbr (down/up), sticks lx ly rx ry
                                          (-1 to 1), triggers lt rt (0 to 1), hatx haty (-1 0 1)
   screenshot <file>                      Save what the display shows as a PNG
@@ -407,6 +409,26 @@ pub const FRAME_DUMP_THREAD: &str = "frame-dump";
 pub const TOUCHSCREEN_NAME: &str = "emu touchscreen";
 pub const KEYBOARD_NAME: &str = "proteus keyboard";
 pub const GAMEPAD_NAME: &str = "proteus gamepad";
+
+/// The name of guest gamepad `index`, counting from 0; the first keeps the plain name.
+pub fn gamepad_name(index: usize) -> String {
+    match index {
+        0 => GAMEPAD_NAME.to_owned(),
+        _ => format!("{GAMEPAD_NAME} {}", index + 1),
+    }
+}
+
+/// The serial number that tells guest gamepad `index` apart from the others.
+pub fn gamepad_serial(index: usize) -> String {
+    match index {
+        0 => INPUT_SERIAL.to_owned(),
+        _ => format!("{INPUT_SERIAL}-{}", index + 1),
+    }
+}
+
+pub fn bad_gamepads(most: usize) -> String {
+    format!("--gamepads takes a number from 1 to {most}")
+}
 pub const GPU_NOT_BUILT: &str =
     "this build of Proteus has no GPU acceleration; the guest draws in software";
 pub const GPU_ACCELERATED: &str = "proteus: the guest draws with this machine's GPU";
@@ -518,6 +540,10 @@ pub fn push_failed(path: &Path, err: &dyn Display) -> String {
 }
 pub fn install_failed(path: &Path, err: &dyn Display) -> String {
     format!("could not install {}: {err}", path.display())
+}
+
+pub fn ctl_no_such_gamepad(number: usize, attached: usize) -> String {
+    format!("this instance has no gamepad {number}; it has {attached}")
 }
 
 pub const CTL_NO_GAMEPAD: &str = "this instance has no gamepad; start it with --gamepad";

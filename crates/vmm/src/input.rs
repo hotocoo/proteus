@@ -172,8 +172,8 @@ pub fn keyboard() -> InputDescription {
     }
 }
 
-/// A gamepad with two sticks, two analogue triggers, a direction pad and the usual buttons.
-pub fn gamepad() -> InputDescription {
+/// Guest gamepad `index` (from 0), with two sticks, two analogue triggers, a direction pad and the usual buttons.
+pub fn gamepad(index: usize) -> InputDescription {
     // evdev's axis limits are signed; virtio carries them as their 32-bit patterns.
     let range = |min: i32, max: i32, flat: u32| AbsInfo {
         min: min as u32,
@@ -192,8 +192,8 @@ pub fn gamepad() -> InputDescription {
         .chain(of(PadKind::Hat).map(|hat| (hat.code, range(-1, 1, 0))));
     let axes: Vec<_> = axes.collect();
     InputDescription {
-        name: copy::GAMEPAD_NAME.to_owned(),
-        serial: copy::INPUT_SERIAL.to_owned(),
+        name: copy::gamepad_name(index),
+        serial: copy::gamepad_serial(index),
         ids: ids(PRODUCT_GAMEPAD),
         properties: Vec::new(),
         events: vec![
@@ -608,7 +608,12 @@ mod tests {
 
     #[test]
     fn gamepad_reports_every_control_and_scales_values_into_its_ranges() {
-        let description = gamepad();
+        let description = gamepad(0);
+        // Each pad is a device of its own to Android.
+        let second = gamepad(1);
+        assert_ne!(second.name, description.name);
+        assert_ne!(second.serial, description.serial);
+        assert_eq!(second.events, description.events);
         let (_, buttons) = &description.events[0];
         let (_, axes) = &description.events[1];
         assert_eq!(buttons.len() + axes.len(), PAD_CONTROLS.len());
