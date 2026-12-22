@@ -77,11 +77,7 @@ cp "$brew/opt/molten-vk/LICENSE" "$out/licenses/MoltenVK.txt"
 if [ -n "$apps" ]; then
     mkdir -p "$out/apps"
     cp "$apps"/*.apk "$out/apps/"
-    cat > "$out/licenses/Aurora-Store.txt" <<'NOTE'
-Aurora Store is free software under the GNU General Public License, version 3.
-Source code: https://gitlab.com/AuroraOSS/AuroraStore (the APK is F-Droid's build of it,
-https://f-droid.org/packages/com.aurora.store/, where the matching source tarball is kept).
-NOTE
+    cp "$repo/packaging/licenses/"Aurora-Store* "$out/licenses/"
 fi
 # proteus finds the renderer beside itself; signing comes last, as changing the file breaks it.
 otool -l "$out/proteus" | grep -q @executable_path || install_name_tool -add_rpath @executable_path "$out/proteus"

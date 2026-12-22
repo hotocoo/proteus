@@ -73,6 +73,13 @@ jobs:
           scripts/make-app.sh "$name" "$version" .
           ditto -c -k --keepParent Proteus.app "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip"
           shasum -a 256 "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip" > "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip.sha256"
+          files="proteus libgfxstream_backend.dylib lib64/vulkan/libvulkan.dylib lib64/vulkan/libMoltenVK.dylib
+            README.md hv.entitlements install-google.sh proteus.release kernel-arm64 kernel-arm64.config
+            kernel-arm64.source.txt KERNEL.md apps/aurora-store.apk licenses/Aurora-Store.txt
+            licenses/Aurora-Store-GPL-3.0.txt $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')"
+          scripts/check-package.sh "$name.tar.gz" "$name" $files
+          scripts/check-package.sh "$name-app.zip" Proteus.app/Contents \
+            MacOS/proteus Resources/apps/aurora-store.apk Resources/install-google.sh Resources/licenses/Aurora-Store-GPL-3.0.txt
       # `proteus update` installs only a package with its signature beside it. The key is the
       # PROTEUS_SIGNING_KEY secret (the PEM file's text); without it the publish job refuses.
       - name: Sign for proteus update
@@ -136,12 +143,20 @@ jobs:
           cp target/release/proteus README.md gfxstream-out/libgfxstream_backend.so "$name/"
           cp -R gfxstream-out/licenses "$name/"
           cp -R assets/keymaps/presets "$name/keymaps"
+          # Aurora Store, installed when a data folder first boots, and the licences.
+          scripts/fetch-apps.sh "$name/apps"
+          cp packaging/licenses/Aurora-Store* "$name/licenses/"
+          for licence in assets/fonts/OFL-*.txt; do cp "$licence" "$name/licenses/font-$(basename "$licence")"; done
           # The launcher's Update button compares this with the newest release.
           echo "$GITHUB_REF_NAME" > "$name/proteus.release"
           cp kernel/kernel-x86_64 kernel/kernel-x86_64.config kernel/kernel-x86_64.source.txt "$name/"
           cp guest/kernel/README.md "$name/KERNEL.md"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          scripts/check-package.sh "$name.tar.gz" "$name" proteus libgfxstream_backend.so README.md \
+            proteus.release kernel-x86_64 kernel-x86_64.config kernel-x86_64.source.txt KERNEL.md \
+            apps/aurora-store.apk licenses/Aurora-Store.txt licenses/Aurora-Store-GPL-3.0.txt \
+            $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -182,6 +197,9 @@ jobs:
           test -n "$run"
           gh run download "$run" --name kernel-x86_64 --dir kernel
           ls -l kernel
+      - name: Fetch the bundled apps
+        shell: bash
+        run: scripts/fetch-apps.sh apps
       - name: Package
         shell: pwsh
         run: |
@@ -190,6 +208,9 @@ jobs:
           Copy-Item target/release/proteus.exe, README.md, gfxstream-out/gfxstream_backend.dll $name
           Copy-Item -Recurse gfxstream-out/licenses "$name/licenses"
           Copy-Item -Recurse assets/keymaps/presets "$name/keymaps"
+          Copy-Item -Recurse apps "$name/apps"
+          Copy-Item packaging/licenses/Aurora-Store* "$name/licenses"
+          Get-ChildItem assets/fonts/OFL-*.txt | ForEach-Object { Copy-Item $_ "$name/licenses/font-$($_.Name)" }
           Copy-Item kernel/kernel-x86_64, kernel/kernel-x86_64.config, kernel/kernel-x86_64.source.txt $name
           Copy-Item guest/kernel/README.md "$name/KERNEL.md"
           # The launcher's Update button compares this with the newest release.
@@ -197,6 +218,14 @@ jobs:
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           $hash = (Get-FileHash -Algorithm SHA256 "$name.zip").Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+      - name: Check the package
+        shell: bash
+        run: |
+          name="proteus-${GITHUB_REF_NAME}-windows-x86_64"
+          scripts/check-package.sh "$name.zip" "$name" proteus.exe gfxstream_backend.dll README.md \
+            proteus.release kernel-x86_64 kernel-x86_64.config kernel-x86_64.source.txt KERNEL.md \
+            apps/aurora-store.apk licenses/Aurora-Store.txt licenses/Aurora-Store-GPL-3.0.txt \
+            $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows

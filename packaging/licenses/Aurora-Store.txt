@@ -1,0 +1,3 @@
+Aurora Store is free software under the GNU General Public License, version 3.
+Source code: https://gitlab.com/AuroraOSS/AuroraStore (the APK is F-Droid's build of it,
+https://f-droid.org/packages/com.aurora.store/, where the matching source tarball is kept).
