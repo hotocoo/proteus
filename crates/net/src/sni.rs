@@ -129,7 +129,7 @@ pub fn client_hello_sni(stream: &[u8]) -> Sni<'_> {
     }
     // A ClientHello larger than one record is not reassembled; what the first record holds is parsed.
     let Some(len) = record.u24() else {
-        return Sni::Absent;
+        return Sni::Split;
     };
     let whole = len <= record.0.len();
     match server_name(&record.0[..len.min(record.0.len())]) {
@@ -258,6 +258,16 @@ pub(crate) mod tests {
             .copy_from_slice(&((cut - RECORD_HEADER_LEN) as u16).to_be_bytes());
         assert_eq!(client_hello_sni(&split), Sni::Split);
         assert_eq!(client_hello_sni(&whole), Sni::Name("blocked.example"));
+    }
+
+    #[test]
+    fn a_first_record_that_ends_inside_the_hello_length_is_split_not_absent() {
+        // TLS lets a handshake message be cut anywhere, its own four-byte header included.
+        for payload_len in 1..4u8 {
+            let mut stream = vec![CONTENT_TYPE_HANDSHAKE, 3, 1, 0, payload_len];
+            stream.extend(&[HANDSHAKE_CLIENT_HELLO, 0, 0][..usize::from(payload_len)]);
+            assert_eq!(client_hello_sni(&stream), Sni::Split, "{payload_len} bytes");
+        }
     }
 
     #[test]

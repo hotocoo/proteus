@@ -9,11 +9,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, ToSocketAddrs};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4};
 use std::ops::RangeInclusive;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -24,16 +25,19 @@ use mio::net::{TcpListener, TcpStream, UdpSocket};
 use mio::{Events, Interest, Poll, Token, Waker};
 use smoltcp::iface::{Config as StackConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
-use smoltcp::socket::tcp;
+use smoltcp::socket::{Socket, tcp};
 use smoltcp::time::Instant as StackInstant;
 use smoltcp::wire::{
     EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint,
 };
 
-use crate::config::{ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, MAX_ADB_FLOWS, NetConfig};
+use crate::config::{
+    ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, LOOKUP_WAIT, MAX_ADB_FLOWS, NetConfig,
+};
 use crate::dns::{self, Answer};
 use crate::frames::{self, Ingress, UdpDatagram};
 use crate::policy::{DNS_PORT, FlowPolicy, Proto, Verdict};
+use crate::resolver::{Resolution, Resolver};
 use crate::sni::{self, Sni};
 use crate::{copy, dhcp};
 
@@ -47,30 +51,6 @@ const DHCP_CLIENT_PORT: u16 = 68;
 const MAX_DATAGRAM_LEN: usize = 65_535;
 /// Source ports for connections the NAT opens toward the guest: the IANA dynamic range.
 const EPHEMERAL_PORTS: RangeInclusive<u16> = 49_152..=65_535;
-/// How long a name's waiting entries may outlive the newest query joined to them. A resolver
-/// thread that dies leaves its lookups unanswered; past this the waiters are answered
-/// `SERVFAIL` and the map slot released, which is what the guest's own client would do anyway.
-const LOOKUP_WAIT: Duration = Duration::from_secs(10);
-
-/// Turns a host name into addresses. The default asks the host's own resolver.
-pub trait Resolver: Send + Sync {
-    fn resolve(&self, name: &str) -> io::Result<Vec<Ipv4Addr>>;
-}
-
-/// Uses the operating system's resolver, so the host's VPN, split DNS and hosts file all apply.
-pub struct HostResolver;
-
-impl Resolver for HostResolver {
-    fn resolve(&self, name: &str) -> io::Result<Vec<Ipv4Addr>> {
-        let found = (name, 0).to_socket_addrs()?;
-        Ok(found
-            .filter_map(|addr| match addr.ip() {
-                IpAddr::V4(v4) => Some(v4),
-                IpAddr::V6(_) => None,
-            })
-            .collect())
-    }
-}
 
 /// The frame queues between the guest link and the stack.
 struct Wire {
@@ -218,8 +198,8 @@ struct Lookup {
 }
 
 struct Resolved {
-    lookup: Lookup,
-    result: io::Result<Vec<Ipv4Addr>>,
+    name: String,
+    result: io::Result<Resolution>,
 }
 
 /// The host address that stands for `dst`. Only differs for the gateway when it aliases loopback.
@@ -299,10 +279,14 @@ struct Worker {
     graveyard: Vec<SocketHandle>,
     udp: HashMap<Token, UdpPeer>,
     udp_by_guest_port: HashMap<u16, Token>,
-    lookups: SyncSender<Lookup>,
+    resolver: Arc<dyn Resolver>,
+    waker: Arc<Waker>,
+    /// Handed to every lookup thread, to send its result to `resolved`.
+    lookup_done: Sender<Resolved>,
     resolved: Receiver<Resolved>,
-    /// Names being looked up, with the later queries for each that wait for the same answer,
-    /// and the deadline past which the name is released unanswered (see `expired_waiters`).
+    /// Names being looked up, each by a thread of its own, with the queries that wait for the
+    /// answer and the deadline past which those are failed (see `expired_waiters`). A name stays
+    /// until its lookup ends, so a guest retrying a hung one does not start another.
     waiting: HashMap<String, (Instant, Vec<Lookup>)>,
     /// Whether a datagram too big for one frame was logged already (once is enough).
     oversize_noted: bool,
@@ -314,43 +298,25 @@ struct Worker {
     datagram: Vec<u8>,
 }
 
-fn spawn_resolvers(
-    resolver: &Arc<dyn Resolver>,
-    threads: usize,
-    queue_len: usize,
-    waker: &Arc<Waker>,
-) -> io::Result<(SyncSender<Lookup>, Receiver<Resolved>)> {
-    let (lookups, pending) = mpsc::sync_channel::<Lookup>(queue_len);
-    let (done, resolved) = mpsc::channel();
-    let pending = Arc::new(Mutex::new(pending));
-    for _ in 0..threads {
-        let (resolver, pending, done, waker) = (
-            Arc::clone(resolver),
-            Arc::clone(&pending),
-            done.clone(),
-            Arc::clone(waker),
-        );
-        let serve = move || {
-            loop {
-                // Hold the lock only while waiting for a job, not while resolving it.
-                let job = pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .recv();
-                let Ok(lookup) = job else {
-                    return;
-                };
-                let result = resolver.resolve(&lookup.query.name);
-                if done.send(Resolved { lookup, result }).is_err() || waker.wake().is_err() {
-                    return;
-                }
-            }
-        };
-        thread::Builder::new()
-            .name(copy::RESOLVER_THREAD.into())
-            .spawn(serve)?;
+/// Raises this process's limit on open files to `wanted` if it is lower. macOS starts apps with
+/// 256, fewer than the flows a guest may hold: past it every connection, and every file the rest
+/// of the emulator opens, would fail.
+#[cfg(unix)]
+fn allow_open_files(wanted: usize) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit` to fill in.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
     }
-    Ok((lookups, resolved))
+    let wanted = (wanted as libc::rlim_t).min(limit.rlim_max);
+    if limit.rlim_cur < wanted {
+        limit.rlim_cur = wanted;
+        // SAFETY: `limit` is a valid `rlimit`. If refused, the old limit stands.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    }
 }
 
 /// Binds the loopback port `adb` connects to, moving up a little if the wanted one is taken.
@@ -380,9 +346,9 @@ impl Worker {
         link: NetLink,
         cfg: NetConfig,
         policy: Arc<dyn FlowPolicy>,
-        resolver: &Arc<dyn Resolver>,
+        resolver: Arc<dyn Resolver>,
         poll: Poll,
-        waker: &Arc<Waker>,
+        waker: Arc<Waker>,
         stop: Arc<AtomicBool>,
     ) -> io::Result<Self> {
         let mut wire = Wire {
@@ -408,12 +374,7 @@ impl Worker {
             .add_default_ipv4_route(cfg.gateway_ip)
             .map_err(|_| io::Error::other(copy::ROUTE_TABLE_FULL))?;
 
-        let (lookups, resolved) = spawn_resolvers(
-            resolver,
-            cfg.resolver_threads,
-            cfg.max_pending_lookups,
-            waker,
-        )?;
+        let (lookup_done, resolved) = mpsc::channel();
         let mut adb = cfg.adb.and_then(|forward| bind_adb(forward.host_port));
         let bound = adb.as_ref().and_then(|listener| listener.local_addr().ok());
         let bound = bound.map_or(0, |address| address.port());
@@ -436,7 +397,9 @@ impl Worker {
             graveyard: Vec::new(),
             udp: HashMap::new(),
             udp_by_guest_port: HashMap::new(),
-            lookups,
+            resolver,
+            waker,
+            lookup_done,
             resolved,
             waiting: HashMap::new(),
             oversize_noted: false,
@@ -455,14 +418,24 @@ impl Worker {
         token
     }
 
+    /// The next port not in use: a connection to `adbd` can outlive a whole round of the range.
     fn ephemeral_port(&mut self) -> u16 {
-        let port = self.next_ephemeral;
-        self.next_ephemeral = if port == *EPHEMERAL_PORTS.end() {
-            *EPHEMERAL_PORTS.start()
-        } else {
-            port + 1
-        };
-        port
+        loop {
+            let port = self.next_ephemeral;
+            self.next_ephemeral = if port == *EPHEMERAL_PORTS.end() {
+                *EPHEMERAL_PORTS.start()
+            } else {
+                port + 1
+            };
+            // There are far fewer sockets than ports, so a free one comes up.
+            let used = self.sockets.iter().any(|(_, socket)| {
+                let Socket::Tcp(socket) = socket;
+                socket.local_endpoint().is_some_and(|at| at.port == port)
+            });
+            if !used {
+                return port;
+            }
+        }
     }
 
     fn new_socket(&self) -> tcp::Socket<'static> {
@@ -643,35 +616,53 @@ impl Worker {
             // Only IPv4 addresses are served; the guest network has no IPv6, and leaving HTTPS records
             // unanswered keeps Encrypted Client Hello keys from reaching the guest.
             self.dns_answer(&query, guest_port, server, Answer::NoData);
-        } else if let Some((deadline, waiters)) = self.waiting.get_mut(&query.name) {
-            if waiters.len() < self.cfg.max_waiting_per_name {
-                waiters.push(Lookup {
+        } else if let Some((deadline, asking)) = self.waiting.get_mut(&query.name) {
+            if asking.len() < self.cfg.max_waiting_per_name {
+                if asking.is_empty() {
+                    *deadline = Instant::now() + LOOKUP_WAIT;
+                }
+                asking.push(Lookup {
                     query,
                     guest_port,
                     server,
                 });
-                // Querying keeps the wait alive: the deadline bounds silence, not interest.
-                *deadline = Instant::now() + LOOKUP_WAIT;
             } else {
                 self.dns_answer(&query, guest_port, server, Answer::ServerFailure);
             }
-        } else {
+        } else if self.waiting.len() < self.cfg.max_pending_lookups
+            && self.look_up(&query.name).is_ok()
+        {
             let name = query.name.clone();
-            let sent = self.lookups.try_send(Lookup {
+            let asking = vec![Lookup {
                 query,
                 guest_port,
                 server,
-            });
-            match sent {
-                Ok(()) => {
-                    self.waiting
-                        .insert(name, (Instant::now() + LOOKUP_WAIT, Vec::new()));
-                }
-                Err(TrySendError::Full(unsent) | TrySendError::Disconnected(unsent)) => {
-                    self.dns_answer(&unsent.query, guest_port, server, Answer::ServerFailure);
-                }
-            }
+            }];
+            self.waiting
+                .insert(name, (Instant::now() + LOOKUP_WAIT, asking));
+        } else {
+            self.dns_answer(&query, guest_port, server, Answer::ServerFailure);
         }
+    }
+
+    /// Looks `name` up on a thread of its own: a lookup blocks for as long as the host's resolver
+    /// takes to give up on a dead server, and must hold up nothing but itself.
+    fn look_up(&self, name: &str) -> io::Result<()> {
+        let name = name.to_owned();
+        let resolver = Arc::clone(&self.resolver);
+        let (done, waker) = (self.lookup_done.clone(), Arc::clone(&self.waker));
+        let serve = move || {
+            // A panic must still report back, or the name would stay marked as being looked up.
+            let result = panic::catch_unwind(AssertUnwindSafe(|| resolver.resolve(&name)))
+                .unwrap_or_else(|_| Err(ErrorKind::Other.into()));
+            // Either fails only once the network has stopped.
+            let _ = done.send(Resolved { name, result });
+            let _ = waker.wake();
+        };
+        thread::Builder::new()
+            .name(copy::RESOLVER_THREAD.into())
+            .spawn(serve)?;
+        Ok(())
     }
 
     fn dns_answer(
@@ -686,39 +677,37 @@ impl Worker {
     }
 
     fn finish_lookups(&mut self) {
-        while let Ok(done) = self.resolved.try_recv() {
-            let answer = match &done.result {
-                Ok(addresses) if addresses.is_empty() => Answer::NoData,
-                Ok(addresses) => Answer::Addresses(addresses),
-                // The host resolver does not say why it failed; an unknown name is by far the usual reason.
-                Err(_) => Answer::NameError,
+        while let Ok(Resolved { name, result }) = self.resolved.try_recv() {
+            let blocked = result.as_ref().ok().and_then(|found| {
+                let mut aliases = found.aliases.iter();
+                aliases.find(|alias| self.policy.dns_alias(&name, alias) == Verdict::Sinkhole)
+            });
+            if let Some(alias) = blocked {
+                log::info!("{}", copy::sinkholed(copy::BLOCKED_ALIAS, alias));
+            }
+            let answer = match &result {
+                _ if blocked.is_some() => Answer::NameError,
+                Ok(found) if found.addresses.is_empty() => Answer::NoData,
+                Ok(found) => Answer::Addresses(&found.addresses),
+                Err(err) if err.kind() == ErrorKind::NotFound => Answer::NameError,
+                // Not "no such name": the guest would take that as final and not try again.
+                Err(_) => Answer::ServerFailure,
             };
-            let waiters = self
-                .waiting
-                .remove(&done.lookup.query.name)
-                .map(|(_, waiters)| waiters);
-            for asked in std::iter::once(&done.lookup).chain(waiters.iter().flatten()) {
+            let asking = self.waiting.remove(&name).map(|(_, asking)| asking);
+            for asked in asking.iter().flatten() {
                 self.dns_answer(&asked.query, asked.guest_port, asked.server, answer);
             }
         }
     }
 
-    /// Takes the waiters of every name whose lookup went unanswered past its deadline, dropping
-    /// those entries: a dead resolver would otherwise hold the waiters, and the map slot, for
-    /// the process's life.
+    /// Takes the queries of every name whose lookup went unanswered past its deadline. The name
+    /// itself stays: its lookup is still running, and may yet answer a later query.
     fn expired_waiters(
         waiting: &mut HashMap<String, (Instant, Vec<Lookup>)>,
         now: Instant,
     ) -> Vec<Lookup> {
-        let mut released = Vec::new();
-        waiting.retain(|_, (deadline, waiters)| {
-            if *deadline > now {
-                return true;
-            }
-            released.append(waiters);
-            false
-        });
-        released
+        let expired = waiting.values_mut().filter(|(at, _)| *at <= now);
+        expired.flat_map(|(_, asking)| asking.drain(..)).collect()
     }
 
     // ---- host to guest ----
@@ -1162,7 +1151,7 @@ impl Worker {
         }
         self.ingress();
         self.finish_lookups();
-        // A name no resolver will ever answer stops holding its waiters.
+        // A guest is not left waiting on a lookup that hangs.
         for asked in Self::expired_waiters(&mut self.waiting, now) {
             self.dns_answer(
                 &asked.query,
@@ -1187,6 +1176,9 @@ impl Worker {
         // after a short pause instead.
         let stack = if self.wire.to_guest.len() >= self.cfg.max_queued_frames {
             Some(self.cfg.rx_full_retry)
+        } else if !self.wire.to_stack.is_empty() {
+            // Left over from when that queue was full; the stack does not count them.
+            Some(Duration::ZERO)
         } else {
             self.stack
                 .poll_delay(StackInstant::now(), &self.sockets)
@@ -1213,7 +1205,8 @@ impl Worker {
             .udp
             .values()
             .map(|peer| peer.last_used + self.cfg.udp_idle_timeout);
-        let waiting = self.waiting.values().map(|(deadline, _)| *deadline);
+        let waiting = self.waiting.values();
+        let waiting = waiting.filter_map(|(at, asking)| (!asking.is_empty()).then_some(*at));
         let deadline = sniffing
             .chain(late)
             .chain(opening)
@@ -1271,6 +1264,13 @@ impl Network {
     }
 
     fn launch(&self, link: NetLink) -> io::Result<Running> {
+        #[cfg(unix)]
+        allow_open_files(
+            self.cfg.max_tcp_flows
+                + self.cfg.max_udp_peers
+                + self.cfg.max_pending_lookups
+                + crate::config::SPARE_FILES,
+        );
         let poll = Poll::new()?;
         let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
         let stop = Arc::new(AtomicBool::new(false));
@@ -1282,9 +1282,9 @@ impl Network {
                 ..self.cfg.clone()
             },
             policy,
-            &self.resolver,
+            Arc::clone(&self.resolver),
             poll,
-            &waker,
+            Arc::clone(&waker),
             Arc::clone(&stop),
         )?;
         let worker = thread::Builder::new()
@@ -1341,26 +1341,23 @@ mod tests {
         SocketAddrV4::new(ip, 80)
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_name_no_resolver_answers_releases_its_waiters() {
-        // A resolver thread that died leaves its lookups unanswered; the name's entry must not
-        // sit on the map, holding its waiters, until the process ends.
-        let now = Instant::now();
-        let asked = |name: &str| Lookup {
-            query: dns::parse_query(&dns::tests::query(1, name, dns::TYPE_A)).unwrap(),
-            guest_port: 5300,
-            server: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 53),
+    fn a_low_limit_on_open_files_is_raised_to_what_the_flows_need() {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
         };
-        let mut waiting = HashMap::new();
-        waiting.insert(
-            "dead.example".to_owned(),
-            (now - Duration::from_millis(1), vec![asked("dead.example")]),
-        );
-        waiting.insert("live.example".to_owned(), (now + LOOKUP_WAIT, Vec::new()));
-        let released = Worker::expired_waiters(&mut waiting, now);
-        assert_eq!(released.len(), 1);
-        assert_eq!(released[0].query.name, "dead.example");
-        assert_eq!(waiting.keys().collect::<Vec<_>>(), vec!["live.example"]);
+        let wanted = 2000;
+        // SAFETY: `limit` is a valid `rlimit` in every call.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = 256; // what macOS starts an app with
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            allow_open_files(wanted);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        }
+        assert_eq!(limit.rlim_cur, wanted as libc::rlim_t);
     }
 
     #[test]
