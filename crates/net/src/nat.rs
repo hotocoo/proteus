@@ -28,22 +28,25 @@ use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::{Socket, tcp};
 use smoltcp::time::Instant as StackInstant;
 use smoltcp::wire::{
-    EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint,
+    EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, IpProtocol,
 };
 
 use crate::config::{
     ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, LOOKUP_WAIT, MAX_ADB_FLOWS, NetConfig,
 };
 use crate::dns::{self, Answer};
-use crate::frames::{self, Ingress, UdpDatagram};
+use crate::frames::{self, Echo, Ingress, UdpDatagram};
+use crate::icmp::{self, Pinger};
 use crate::policy::{DNS_PORT, FlowPolicy, Proto, Verdict};
+use crate::reassembly::Reassembler;
 use crate::resolver::{Resolution, Resolver};
 use crate::sni::{self, Sni};
 use crate::{copy, dhcp};
 
 const WAKE: Token = Token(0);
 const ADB: Token = Token(1);
-const FIRST_DYNAMIC_TOKEN: usize = 2;
+const PING: Token = Token(2);
+const FIRST_DYNAMIC_TOKEN: usize = 3;
 const EVENT_CAPACITY: usize = 256;
 const DHCP_SERVER_PORT: u16 = 67;
 const DHCP_CLIENT_PORT: u16 = 68;
@@ -223,10 +226,16 @@ fn reachable(cfg: &NetConfig, dst: SocketAddrV4) -> bool {
         && (cfg.host_loopback || (*ip != cfg.gateway_ip && !cfg.host_addrs.contains(ip)))
 }
 
+/// The first guess at the size of Windows' adapter list (the 15 KB its documentation advises),
+/// and how often it is asked for again.
+#[cfg(windows)]
+const ADAPTERS_BUFFER_LEN: u32 = 15_000;
+#[cfg(windows)]
+const ADAPTERS_ATTEMPTS: u32 = 3;
+
 /// The IPv4 addresses of the host's interfaces now, or `None` if they could not be read. Read
 /// again every `HOST_ADDRS_REFRESH`, so an address the host gets later (a new Wi-Fi, a VPN) is
 /// closed to the guest too.
-/// shortcut: Windows reads none; upgrade with GetAdaptersAddresses if the Windows build matters.
 fn host_ipv4s() -> Option<Vec<Ipv4Addr>> {
     #[cfg(unix)]
     {
@@ -253,7 +262,52 @@ fn host_ipv4s() -> Option<Vec<Ipv4Addr>> {
         unsafe { libc::freeifaddrs(list) };
         Some(found)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+            GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+        };
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size = ADAPTERS_BUFFER_LEN;
+        // Again with the size it asks for; the list can grow between the two calls.
+        for _ in 0..ADAPTERS_ATTEMPTS {
+            // Of `u64`, for the alignment the list needs.
+            let mut buffer = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
+            let list = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            // SAFETY: `list` has room for `size` bytes, which is what the call is told.
+            let status = unsafe {
+                GetAdaptersAddresses(u32::from(AF_INET), flags, std::ptr::null(), list, &mut size)
+            };
+            if status == ERROR_BUFFER_OVERFLOW {
+                continue;
+            }
+            if status != ERROR_SUCCESS {
+                return None;
+            }
+            let mut found = Vec::new();
+            let mut adapter = list.cast_const();
+            while !adapter.is_null() {
+                // SAFETY: the call filled `buffer`, which is still alive, with a linked list of
+                // adapters, each with a linked list of addresses; only `AF_INET` ones were asked
+                // for, which are `SOCKADDR_IN`.
+                unsafe {
+                    let mut unicast = (*adapter).FirstUnicastAddress;
+                    while !unicast.is_null() {
+                        let v4 = &*(*unicast).Address.lpSockaddr.cast::<SOCKADDR_IN>();
+                        found.push(Ipv4Addr::from(u32::from_be(v4.sin_addr.S_un.S_addr)));
+                        unicast = (*unicast).Next;
+                    }
+                    adapter = (*adapter).Next;
+                }
+            }
+            return Some(found);
+        }
+        None
+    }
+    #[cfg(not(any(unix, windows)))]
     Some(Vec::new())
 }
 
@@ -288,9 +342,13 @@ struct Worker {
     /// answer and the deadline past which those are failed (see `expired_waiters`). A name stays
     /// until its lookup ends, so a guest retrying a hung one does not start another.
     waiting: HashMap<String, (Instant, Vec<Lookup>)>,
-    /// Whether a datagram too big for one frame was logged already (once is enough).
-    oversize_noted: bool,
+    /// The guest's fragmented datagrams being put together.
+    fragments: Reassembler,
+    /// The identification of the last packet fragmented toward the guest.
+    fragment_ident: u16,
     adb: Option<TcpListener>,
+    /// `None` where the host gives no ICMP socket: the stack then answers every ping itself.
+    pinger: Option<Pinger>,
     next_token: usize,
     next_ephemeral: u16,
     /// Reused buffers for one guest frame and one host datagram.
@@ -317,6 +375,31 @@ fn allow_open_files(wanted: usize) {
         // SAFETY: `limit` is a valid `rlimit`. If refused, the old limit stands.
         unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
     }
+}
+
+/// macOS refuses to send a datagram past 9216 bytes until the socket's send buffer is raised.
+pub(crate) fn allow_large_datagrams(socket: &UdpSocket) {
+    #[cfg(unix)]
+    set_buffer(socket, libc::SO_SNDBUF, MAX_DATAGRAM_LEN);
+    #[cfg(not(unix))]
+    let _ = socket;
+}
+
+#[cfg(unix)]
+pub(crate) fn set_buffer(socket: &UdpSocket, option: libc::c_int, size: usize) {
+    use std::os::fd::AsRawFd;
+    let size = size as libc::c_int;
+    // SAFETY: the descriptor is open, and `size` is a live `c_int` of the length given.
+    // If refused, datagrams past the default stay unsendable.
+    unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            option,
+            (&raw const size).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
 }
 
 /// Binds the loopback port `adb` connects to, moving up a little if the wanted one is taken.
@@ -383,6 +466,11 @@ impl Worker {
             poll.registry()
                 .register(listener, ADB, Interest::READABLE)?;
         }
+        let mut pinger = Pinger::open(cfg.max_pending_echoes, cfg.echo_timeout);
+        if let Some(pinger) = &mut pinger {
+            poll.registry()
+                .register(&mut pinger.socket, PING, Interest::READABLE)?;
+        }
         Ok(Self {
             link,
             host_addrs_read: Instant::now(),
@@ -402,8 +490,10 @@ impl Worker {
             lookup_done,
             resolved,
             waiting: HashMap::new(),
-            oversize_noted: false,
+            fragments: Reassembler::new(&cfg),
+            fragment_ident: 0,
             adb,
+            pinger,
             next_token: FIRST_DYNAMIC_TOKEN,
             next_ephemeral: *EPHEMERAL_PORTS.start(),
             frame: Vec::with_capacity(MAX_FRAME_LEN),
@@ -443,22 +533,29 @@ impl Worker {
         tcp::Socket::new(buffer(), buffer())
     }
 
-    fn queue_to_guest(&mut self, frame: Vec<u8>) {
-        if self.wire.to_guest.len() < self.cfg.max_queued_frames {
-            self.wire.to_guest.push_back(frame);
-        }
-    }
-
     fn udp_to_guest(&mut self, src: SocketAddrV4, guest_port: u16, payload: &[u8]) {
         let dst = SocketAddrV4::new(self.cfg.guest_ip, guest_port);
-        match frames::udp_frame(self.cfg.gateway_mac, self.cfg.guest_mac, src, dst, payload) {
-            Some(frame) => self.queue_to_guest(frame),
-            // The guest link has no IP fragments, so a datagram past one frame cannot reach it.
-            None if !self.oversize_noted => {
-                self.oversize_noted = true;
-                log::warn!("{}", copy::udp_too_big(&src, payload.len()));
-            }
-            None => {}
+        let ident = self.next_ident();
+        let frames = frames::udp_frames(
+            self.cfg.gateway_mac,
+            self.cfg.guest_mac,
+            src,
+            dst,
+            payload,
+            ident,
+        );
+        self.queue_all_to_guest(frames);
+    }
+
+    fn next_ident(&mut self) -> u16 {
+        self.fragment_ident = self.fragment_ident.wrapping_add(1);
+        self.fragment_ident
+    }
+
+    /// The fragments of one datagram: all of them or none, as a part is no use to the guest.
+    fn queue_all_to_guest(&mut self, frames: Vec<Vec<u8>>) {
+        if self.wire.to_guest.len() + frames.len() <= self.cfg.max_queued_frames {
+            self.wire.to_guest.extend(frames);
         }
     }
 
@@ -480,13 +577,34 @@ impl Worker {
                 self.expect_connection(src, dst);
                 self.queue_to_stack(frame);
             }
-            Ingress::Stack => self.queue_to_stack(frame),
+            // The gateway is this emulator, so it answers for itself.
+            Ingress::Echo(echo) if self.pinger.is_some() && echo.dst != self.cfg.gateway_ip => {
+                self.ping_from_guest(&echo)
+            }
+            Ingress::Echo(_) | Ingress::Stack => self.queue_to_stack(frame),
+            // Only the guest's own, so that no made-up source takes room from it. The whole
+            // datagram then goes through the same checks as one that came in one frame.
+            Ingress::Fragment(fragment) if fragment.src == self.cfg.guest_ip => {
+                if let Some(body) = self.fragments.add(Instant::now(), &fragment) {
+                    let whole = frames::ipv4_frame(
+                        self.cfg.guest_mac,
+                        self.cfg.gateway_mac,
+                        fragment.src,
+                        fragment.dst,
+                        fragment.protocol,
+                        &body,
+                    );
+                    self.handle_guest_frame(&whole);
+                }
+            }
+            Ingress::Fragment(_) => {}
             Ingress::Drop => {}
         }
     }
 
     fn queue_to_stack(&mut self, frame: &[u8]) {
-        if self.wire.to_stack.len() < self.cfg.max_queued_frames {
+        // A reassembled message can be longer than the stack's link takes.
+        if frame.len() <= MAX_FRAME_LEN && self.wire.to_stack.len() < self.cfg.max_queued_frames {
             let mut copied = Wire::buffer(&mut self.wire.spare);
             copied.extend_from_slice(frame);
             self.wire.to_stack.push_back(copied);
@@ -536,16 +654,15 @@ impl Worker {
             if let Some(reply) = dhcp::reply(datagram.payload, &self.cfg) {
                 let src = SocketAddrV4::new(gateway, DHCP_SERVER_PORT);
                 let dst = SocketAddrV4::new(frames::BROADCAST_IP, DHCP_CLIENT_PORT);
-                let frame = frames::udp_frame(
+                let frames = frames::udp_frames(
                     self.cfg.gateway_mac,
                     frames::BROADCAST_MAC,
                     src,
                     dst,
                     &reply,
+                    self.next_ident(),
                 );
-                frame
-                    .into_iter()
-                    .for_each(|frame| self.queue_to_guest(frame));
+                self.queue_all_to_guest(frames);
             }
             return;
         }
@@ -581,6 +698,45 @@ impl Worker {
         }
     }
 
+    /// Sends the guest's ping on to the real network, under the same rules as its datagrams. A
+    /// refused one, like one the network does not answer, gets no reply.
+    fn ping_from_guest(&mut self, echo: &Echo<'_>) {
+        // ICMP has no ports.
+        let dst = SocketAddrV4::new(echo.dst, 0);
+        if echo.src != self.cfg.guest_ip || !reachable(&self.cfg, dst) {
+            return;
+        }
+        if self.policy.connect(dst, Proto::Udp) == Verdict::Sinkhole {
+            return;
+        }
+        if let Some(pinger) = &mut self.pinger {
+            pinger.send(Instant::now(), echo.dst, echo.ident, echo.seq, echo.payload);
+        }
+    }
+
+    fn pings_from_host(&mut self) {
+        let mut buffer = std::mem::take(&mut self.datagram);
+        while let Some((from, ident, seq, payload)) = self
+            .pinger
+            .as_mut()
+            .and_then(|pinger| pinger.receive(Instant::now(), &mut buffer))
+        {
+            let reply = icmp::message(icmp::ECHO_REPLY, ident, seq, &buffer[payload]);
+            let ident_of_packet = self.next_ident();
+            let frames = frames::ipv4_frames(
+                self.cfg.gateway_mac,
+                self.cfg.guest_mac,
+                from,
+                self.cfg.guest_ip,
+                IpProtocol::Icmp,
+                &reply,
+                ident_of_packet,
+            );
+            self.queue_all_to_guest(frames);
+        }
+        self.datagram = buffer;
+    }
+
     // shortcut: a mapping accepts datagrams from any host (full cone), not only the ones the guest
     // wrote to; peer-to-peer games need that. Tighten to known peers if that ever matters.
     fn open_udp_peer(&mut self, guest_port: u16) -> Option<Token> {
@@ -588,6 +744,7 @@ impl Worker {
             return None;
         }
         let mut socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).ok()?;
+        allow_large_datagrams(&socket);
         let token = self.token();
         self.poll
             .registry()
@@ -1127,6 +1284,8 @@ impl Worker {
         let token = event.token();
         if token == ADB {
             self.accept_adb();
+        } else if token == PING {
+            self.pings_from_host();
         } else if let Some(flow) = self.flows.get_mut(&token) {
             let broken = event.is_error();
             flow.host_readable |= event.is_readable() || event.is_read_closed() || broken;

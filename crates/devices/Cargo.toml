@@ -15,5 +15,8 @@ vm-superio.workspace = true
 [target.'cfg(unix)'.dependencies]
 vm-memory = { workspace = true, features = ["rawfd"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_IO", "Win32_System_Ioctl"] }
+
 [dev-dependencies]
 virtio-queue = { workspace = true, features = ["test-utils"] }

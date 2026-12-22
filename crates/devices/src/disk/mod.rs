@@ -515,11 +515,74 @@ fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
             return unless_unsupported(io::Error::last_os_error());
         }
     }
-    // shortcut: Windows keeps discarded space (no sparse-file punch yet); add
-    // FSCTL_SET_ZERO_DATA on a sparse file if Windows hosts need it.
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Ioctl::{
+            FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
+        };
+        let too_far = |_| refuse(crate::copy::DISK_OUT_OF_RANGE);
+        let range = FILE_ZERO_DATA_INFORMATION {
+            FileOffset: i64::try_from(offset).map_err(too_far)?,
+            BeyondFinalZero: i64::try_from(offset.saturating_add(len)).map_err(too_far)?,
+        };
+        // Zeroing frees space only in a file marked sparse; marking it again does nothing.
+        if let Err(err) = control(file, FSCTL_SET_SPARSE, &[])
+            .and_then(|()| control(file, FSCTL_SET_ZERO_DATA, as_bytes(&range)))
+        {
+            return unless_unsupported(err);
+        }
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
     let _ = (file, offset, len);
     Ok(())
+}
+
+#[cfg(windows)]
+fn as_bytes(range: &windows_sys::Win32::System::Ioctl::FILE_ZERO_DATA_INFORMATION) -> &[u8] {
+    // SAFETY: the struct is two `i64`s with no padding, borrowed for as long as the slice.
+    unsafe { std::slice::from_raw_parts(std::ptr::from_ref(range).cast(), size_of_val(range)) }
+}
+
+/// A file system control request that takes `input` and returns nothing.
+#[cfg(windows)]
+fn control(file: &File, code: u32, input: &[u8]) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let mut returned = 0;
+    // SAFETY: the handle is open, `input` lives across the call with the length given, there is
+    // no output buffer, and `returned` is there as a call without `OVERLAPPED` requires.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            code,
+            input.as_ptr().cast(),
+            input.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// FAT and some network shares have no sparse files; they keep the space, as below.
+#[cfg(windows)]
+fn unless_unsupported(error: io::Error) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED) => Ok(()),
+        _ => Err(error),
+    }
 }
 
 /// A host filesystem that cannot punch holes (HFS+, exFAT, some network shares) keeps the space;

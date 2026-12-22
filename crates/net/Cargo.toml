@@ -20,3 +20,6 @@ smoltcp = { version = "0.14", default-features = false, features = [
 # The host's own interface addresses, which the guest may not reach (see `nat::host_ipv4s`).
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

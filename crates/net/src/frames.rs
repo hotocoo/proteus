@@ -9,6 +9,8 @@ use smoltcp::wire::{
     Ipv4Packet, Ipv4Repr, TcpPacket, UDP_HEADER_LEN, UdpPacket, UdpRepr,
 };
 
+use crate::icmp;
+
 /// Hop limit of packets the NAT originates.
 const HOP_LIMIT: u8 = 64;
 pub const BROADCAST_MAC: [u8; MAC_LEN] = [0xff; MAC_LEN];
@@ -30,10 +32,35 @@ pub enum Ingress<'a> {
         src: SocketAddrV4,
         dst: SocketAddrV4,
     },
-    /// ARP, ICMP and the rest of TCP go to the stack as they are.
+    /// An ICMP echo request. The NAT relays it, or hands the frame to the stack to answer.
+    Echo(Echo<'a>),
+    /// A piece of a UDP datagram or ICMP message, to be put together first.
+    Fragment(Fragment<'a>),
+    /// ARP, the rest of ICMP and the rest of TCP go to the stack as they are.
     Stack,
-    /// Not IPv4, fragmented, or malformed.
+    /// Not IPv4 or malformed. TCP is never fragmented here: the guest sizes it to the link.
     Drop,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Echo<'a> {
+    pub src: Ipv4Addr,
+    pub dst: Ipv4Addr,
+    pub ident: u16,
+    pub seq: u16,
+    pub payload: &'a [u8],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Fragment<'a> {
+    pub src: Ipv4Addr,
+    pub dst: Ipv4Addr,
+    pub protocol: IpProtocol,
+    pub ident: u16,
+    /// Where `data` belongs in the whole payload, in bytes.
+    pub offset: usize,
+    pub more: bool,
+    pub data: &'a [u8],
 }
 
 pub fn classify(bytes: &[u8]) -> Ingress<'_> {
@@ -48,12 +75,22 @@ pub fn classify(bytes: &[u8]) -> Ingress<'_> {
     let Ok(packet) = Ipv4Packet::new_checked(frame.payload()) else {
         return Ingress::Drop;
     };
-    // shortcut: fragmented datagrams are dropped, not reassembled; add reassembly if a game needs
-    // UDP payloads above one frame.
-    if packet.more_frags() || packet.frag_offset() != 0 {
-        return Ingress::Drop;
-    }
     let (src_ip, dst_ip) = (packet.src_addr(), packet.dst_addr());
+    if packet.more_frags() || packet.frag_offset() != 0 {
+        let start = EthernetFrame::<&[u8]>::header_len() + usize::from(packet.header_len());
+        return match packet.next_header() {
+            protocol @ (IpProtocol::Udp | IpProtocol::Icmp) => Ingress::Fragment(Fragment {
+                src: src_ip,
+                dst: dst_ip,
+                protocol,
+                ident: packet.ident(),
+                offset: usize::from(packet.frag_offset()),
+                more: packet.more_frags(),
+                data: &bytes[start..start + packet.payload().len()],
+            }),
+            _ => Ingress::Drop,
+        };
+    }
     match packet.next_header() {
         IpProtocol::Udp => match UdpPacket::new_checked(packet.payload()) {
             Ok(udp) => {
@@ -78,28 +115,119 @@ pub fn classify(bytes: &[u8]) -> Ingress<'_> {
             Ok(_) => Ingress::Stack,
             Err(_) => Ingress::Drop,
         },
-        IpProtocol::Icmp => Ingress::Stack,
+        IpProtocol::Icmp => {
+            // As above, sliced out of the original frame.
+            let start = EthernetFrame::<&[u8]>::header_len() + usize::from(packet.header_len());
+            match icmp::parse(&bytes[start..start + packet.payload().len()]) {
+                Some(message) if message.kind == icmp::ECHO_REQUEST => Ingress::Echo(Echo {
+                    src: src_ip,
+                    dst: dst_ip,
+                    ident: message.ident,
+                    seq: message.seq,
+                    payload: message.payload,
+                }),
+                _ => Ingress::Stack,
+            }
+        }
         _ => Ingress::Drop,
     }
 }
 
-/// One Ethernet frame carrying a UDP datagram, or `None` if the payload does not fit in a frame.
-pub fn udp_frame(
+/// Largest payload an IPv4 packet with a plain header can have.
+pub const MAX_IPV4_PAYLOAD: usize = u16::MAX as usize - IPV4_HEADER_LEN;
+const IPV4_HEADER_LEN: usize = 20;
+/// The unit fragment offsets count in.
+pub const FRAGMENT_UNIT: usize = 8;
+/// Payload of every fragment but the last: what fits a frame, in the units of 8 bytes that
+/// fragment offsets count.
+const FRAGMENT_LEN: usize =
+    (MAX_FRAME_LEN - ETHERNET_HEADER_LEN - IPV4_HEADER_LEN) / FRAGMENT_UNIT * FRAGMENT_UNIT;
+const ETHERNET_HEADER_LEN: usize = 14;
+
+/// The frames carrying a UDP datagram, more than one if it has to be fragmented. None if the
+/// payload is more than IPv4 can carry.
+pub fn udp_frames(
     src_mac: [u8; MAC_LEN],
     dst_mac: [u8; MAC_LEN],
     src: SocketAddrV4,
     dst: SocketAddrV4,
     payload: &[u8],
-) -> Option<Vec<u8>> {
+    ident: u16,
+) -> Vec<Vec<u8>> {
+    if UDP_HEADER_LEN + payload.len() > MAX_IPV4_PAYLOAD {
+        return Vec::new();
+    }
     let udp = UdpRepr {
         src_port: src.port(),
         dst_port: dst.port(),
     };
+    let mut segment = vec![0u8; udp.header_len() + payload.len()];
+    udp.emit(
+        &mut UdpPacket::new_unchecked(&mut segment[..]),
+        &IpAddress::Ipv4(*src.ip()),
+        &IpAddress::Ipv4(*dst.ip()),
+        payload.len(),
+        |body| body.copy_from_slice(payload),
+        &ChecksumCapabilities::default(),
+    );
+    ipv4_frames(
+        src_mac,
+        dst_mac,
+        *src.ip(),
+        *dst.ip(),
+        IpProtocol::Udp,
+        &segment,
+        ident,
+    )
+}
+
+/// The frames carrying an IPv4 payload of at most `MAX_IPV4_PAYLOAD` bytes, fragmented if one
+/// frame cannot hold it. `ident` tells the fragments of one payload from those of another.
+pub fn ipv4_frames(
+    src_mac: [u8; MAC_LEN],
+    dst_mac: [u8; MAC_LEN],
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    protocol: IpProtocol,
+    body: &[u8],
+    ident: u16,
+) -> Vec<Vec<u8>> {
+    let whole = |piece: &[u8]| ipv4_frame(src_mac, dst_mac, src, dst, protocol, piece);
+    if body.len() <= MAX_FRAME_LEN - ETHERNET_HEADER_LEN - IPV4_HEADER_LEN {
+        return vec![whole(body)];
+    }
+    let pieces = body.chunks(FRAGMENT_LEN);
+    let count = pieces.len();
+    pieces
+        .enumerate()
+        .map(|(index, piece)| {
+            let mut frame = whole(piece);
+            let mut packet = Ipv4Packet::new_unchecked(&mut frame[ETHERNET_HEADER_LEN..]);
+            packet.set_ident(ident);
+            packet.set_dont_frag(false);
+            packet.set_more_frags(index + 1 < count);
+            packet.set_frag_offset((index * FRAGMENT_LEN) as u16);
+            packet.fill_checksum();
+            frame
+        })
+        .collect()
+}
+
+/// One Ethernet frame carrying an unfragmented IPv4 packet, however long. `body` must not exceed
+/// `MAX_IPV4_PAYLOAD`.
+pub fn ipv4_frame(
+    src_mac: [u8; MAC_LEN],
+    dst_mac: [u8; MAC_LEN],
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    protocol: IpProtocol,
+    body: &[u8],
+) -> Vec<u8> {
     let ip = Ipv4Repr {
-        src_addr: *src.ip(),
-        dst_addr: *dst.ip(),
-        next_header: IpProtocol::Udp,
-        payload_len: udp.header_len() + payload.len(),
+        src_addr: src,
+        dst_addr: dst,
+        next_header: protocol,
+        payload_len: body.len(),
         hop_limit: HOP_LIMIT,
     };
     let ethernet = EthernetRepr {
@@ -107,26 +235,13 @@ pub fn udp_frame(
         dst_addr: EthernetAddress(dst_mac),
         ethertype: EthernetProtocol::Ipv4,
     };
-    let len = ethernet.buffer_len() + ip.buffer_len() + ip.payload_len;
-    if len > MAX_FRAME_LEN {
-        return None;
-    }
-    let checksums = ChecksumCapabilities::default();
-    let mut buffer = vec![0u8; len];
+    let mut buffer = vec![0u8; ethernet.buffer_len() + ip.buffer_len() + body.len()];
     let mut frame = EthernetFrame::new_unchecked(&mut buffer[..]);
     ethernet.emit(&mut frame);
     let mut packet = Ipv4Packet::new_unchecked(frame.payload_mut());
-    ip.emit(&mut packet, &checksums);
-    let mut datagram = UdpPacket::new_unchecked(packet.payload_mut());
-    udp.emit(
-        &mut datagram,
-        &IpAddress::Ipv4(*src.ip()),
-        &IpAddress::Ipv4(*dst.ip()),
-        payload.len(),
-        |body| body.copy_from_slice(payload),
-        &checksums,
-    );
-    Some(buffer)
+    ip.emit(&mut packet, &ChecksumCapabilities::default());
+    packet.payload_mut().copy_from_slice(body);
+    buffer
 }
 
 pub const BROADCAST_IP: Ipv4Addr = Ipv4Addr::BROADCAST;
@@ -137,9 +252,6 @@ mod tests {
 
     const GUEST_MAC: [u8; MAC_LEN] = [2, 0, 0, 0, 0, 1];
     const GATEWAY_MAC: [u8; MAC_LEN] = [2, 0, 0, 0, 0, 2];
-    const ETHERNET_HEADER_LEN: usize = 14;
-    const IPV4_HEADER_LEN: usize = 20;
-
     fn guest() -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 15), 40000)
     }
@@ -161,20 +273,40 @@ mod tests {
         );
     }
 
+    /// The one frame of a datagram that fits one.
+    fn udp_frame(
+        src_mac: [u8; MAC_LEN],
+        dst_mac: [u8; MAC_LEN],
+        src: SocketAddrV4,
+        dst: SocketAddrV4,
+        payload: &[u8],
+    ) -> Option<Vec<u8>> {
+        let mut frames = udp_frames(src_mac, dst_mac, src, dst, payload, 0);
+        assert!(frames.len() <= 1);
+        frames.pop()
+    }
+
     #[test]
-    fn udp_payload_that_needs_a_second_frame_is_refused() {
+    fn a_datagram_past_one_frame_leaves_as_fragments_that_cover_it() {
         let largest = MAX_FRAME_LEN - ETHERNET_HEADER_LEN - IPV4_HEADER_LEN - UDP_HEADER_LEN;
-        assert!(udp_frame(GUEST_MAC, GATEWAY_MAC, guest(), remote(), &vec![0; largest]).is_some());
-        assert!(
-            udp_frame(
-                GUEST_MAC,
-                GATEWAY_MAC,
-                guest(),
-                remote(),
-                &vec![0; largest + 1]
-            )
-            .is_none()
-        );
+        let frames = |len| udp_frames(GUEST_MAC, GATEWAY_MAC, guest(), remote(), &vec![7; len], 9);
+        assert_eq!(frames(largest).len(), 1);
+        let split = frames(largest + 1);
+        assert_eq!(split.len(), 2);
+        let mut covered = 0;
+        for (index, frame) in split.iter().enumerate() {
+            assert!(frame.len() <= MAX_FRAME_LEN);
+            let Ingress::Fragment(fragment) = classify(frame) else {
+                panic!("not a fragment");
+            };
+            assert_eq!((fragment.ident, fragment.offset), (9, covered));
+            assert_eq!(fragment.more, index == 0);
+            let packet = Ipv4Packet::new_checked(&frame[ETHERNET_HEADER_LEN..]).unwrap();
+            assert!(packet.verify_checksum() && !packet.dont_frag());
+            covered += fragment.data.len();
+        }
+        assert_eq!(covered, UDP_HEADER_LEN + largest + 1);
+        assert!(frames(MAX_IPV4_PAYLOAD - UDP_HEADER_LEN + 1).is_empty());
     }
 
     #[test]
@@ -215,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn truncated_and_fragmented_frames_are_dropped() {
+    fn truncated_frames_are_dropped_and_fragments_are_told_apart() {
         let frame = udp_frame(GUEST_MAC, GATEWAY_MAC, guest(), remote(), b"payload").unwrap();
         for cut in 0..frame.len() {
             assert_eq!(classify(&frame[..cut]), Ingress::Drop, "cut at {cut}");
@@ -223,6 +355,6 @@ mod tests {
         // Set "more fragments" in the IPv4 flags field.
         let mut fragment = frame.clone();
         fragment[ETHERNET_HEADER_LEN + 6] |= 0x20;
-        assert_eq!(classify(&fragment), Ingress::Drop);
+        assert!(matches!(classify(&fragment), Ingress::Fragment(_)));
     }
 }

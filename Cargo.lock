@@ -645,6 +645,7 @@ dependencies = [
  "virtio-queue",
  "vm-memory",
  "vm-superio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1821,6 +1822,7 @@ dependencies = [
  "log",
  "mio",
  "smoltcp",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

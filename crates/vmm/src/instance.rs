@@ -296,9 +296,25 @@ fn free_bytes(dir: &Path) -> Option<u64> {
         #[allow(clippy::useless_conversion)] // the field types differ between platforms
         Some(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
     }
-    // shortcut: Windows does not say, so its slider keeps the fixed range; use
-    // GetDiskFreeSpaceExW if Windows hosts need the cap.
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0;
+        // SAFETY: `path` is NUL-terminated, `free` is written by the call, and the two totals
+        // are not asked for.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                path.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(free)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
         None
