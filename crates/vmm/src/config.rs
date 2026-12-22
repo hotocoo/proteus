@@ -201,6 +201,8 @@ pub const AUDIO_RING_FRAMES: usize = 2400;
 pub const AUDIO_RING_POLL: Duration = Duration::from_millis(1);
 /// How much longer than the sound itself a full ring is waited on before the sound is dropped.
 pub const AUDIO_STALL_MARGIN: Duration = Duration::from_millis(100);
+/// How long after the host's sound output would not open it is tried again, while the guest plays.
+pub const AUDIO_REOPEN_INTERVAL: Duration = Duration::from_secs(3);
 /// How often the motion sensors are read, and sent to the guest if their readings changed.
 pub const SENSOR_INTERVAL: Duration = Duration::from_millis(20);
 /// How often unchanged readings are sent again anyway.

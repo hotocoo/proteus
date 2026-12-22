@@ -3,7 +3,8 @@
 //! The guest's sound card hands its sound to a `Speaker`. The first time there is any, the speaker
 //! opens the host's default output; from then on it feeds a small ring of samples that the host's
 //! audio thread drains. The ring being full is what makes the guest wait, so the guest plays at the
-//! pace of the host's real sound hardware.
+//! pace of the host's real sound hardware. While the output will not open, the sound is dropped at
+//! that pace and the output is tried again now and then, on a thread of its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -14,7 +15,9 @@ use std::time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use devices::virtio::snd::{AudioSink, CHANNELS, SAMPLE_RATE, Silence, playing_time};
 
-use crate::config::{AUDIO_RING_FRAMES, AUDIO_RING_POLL, AUDIO_STALL_MARGIN};
+use crate::config::{
+    AUDIO_REOPEN_INTERVAL, AUDIO_RING_FRAMES, AUDIO_RING_POLL, AUDIO_STALL_MARGIN,
+};
 use crate::copy;
 
 const BYTES_PER_SAMPLE: usize = 2;
@@ -44,16 +47,26 @@ enum Output {
     /// next sound opens the output afresh.
     Open(rtrb::Producer<i16>, Arc<Owned>),
     /// The host has no usable sound output; the sound is dropped at the pace it would have played.
-    Silent(Silence),
+    Silent {
+        silence: Silence,
+        retry_at: Instant,
+        /// Where the answer of a try under way arrives.
+        trying: Option<mpsc::Receiver<Opened>>,
+    },
 }
+
+/// An output just opened: the feeding end of its ring and its thread; or why there is none.
+type Opened = Result<(rtrb::Producer<i16>, Arc<Owned>), String>;
+/// Opens an output (`start`, but for tests).
+type Opener = fn() -> Opened;
 
 /// Where the guest's sound goes on this host. Cheap to clone; every clone feeds the same output.
 #[derive(Clone)]
-pub struct Speaker(Arc<Mutex<Output>>);
+pub struct Speaker(Arc<Mutex<Output>>, Opener);
 
 impl Default for Speaker {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(Output::Unopened)))
+        Self(Arc::new(Mutex::new(Output::Unopened)), start)
     }
 }
 
@@ -104,7 +117,7 @@ fn open(
 
 /// Starts the thread that owns the host's output stream (the stream cannot change threads) and
 /// returns the feeding end of its ring.
-fn start() -> Result<(rtrb::Producer<i16>, Arc<Owned>), String> {
+fn start() -> Opened {
     let (feed, drain) = rtrb::RingBuffer::new(AUDIO_RING_FRAMES * usize::from(CHANNELS));
     let failed = Arc::new(AtomicBool::new(false));
     let (opened, result) = mpsc::channel::<Result<thread::Thread, String>>();
@@ -150,6 +163,32 @@ fn feed(ring: &mut rtrb::Producer<i16>, frames: &[u8]) {
     }
 }
 
+/// Calls `opener` on a thread of its own: opening can take long, and the guest's sound must not
+/// wait for it. An output nobody is left to take is dropped, which stops it.
+fn try_again(opener: Opener) -> Option<mpsc::Receiver<Opened>> {
+    let (answer, trying) = mpsc::channel();
+    thread::Builder::new()
+        .name(copy::AUDIO_OPENING_THREAD.into())
+        .spawn(move || {
+            let _ = answer.send(opener());
+        })
+        .ok()
+        .map(|_| trying)
+}
+
+fn silent(silence: Silence) -> Output {
+    Output::Silent {
+        silence,
+        retry_at: Instant::now() + AUDIO_REOPEN_INTERVAL,
+        trying: None,
+    }
+}
+
+fn opened((ring, owned): (rtrb::Producer<i16>, Arc<Owned>)) -> Output {
+    log::info!("{}", copy::AUDIO_OPENED);
+    Output::Open(ring, owned)
+}
+
 impl AudioSink for Speaker {
     fn play(&mut self, frames: &[u8]) {
         let mut output = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -157,20 +196,34 @@ impl AudioSink for Speaker {
             *output = Output::Unopened;
         }
         if matches!(*output, Output::Unopened) {
-            *output = match start() {
-                Ok((ring, failed)) => {
-                    log::info!("{}", copy::AUDIO_OPENED);
-                    Output::Open(ring, failed)
-                }
+            *output = match (self.1)() {
+                Ok(open) => opened(open),
                 Err(why) => {
                     log::warn!("{}", copy::audio_failed(&why));
-                    Output::Silent(Silence::default())
+                    silent(Silence::default())
                 }
             };
         }
+        if let Output::Silent {
+            silence,
+            retry_at,
+            trying,
+        } = &mut *output
+        {
+            match trying.as_ref().map(mpsc::Receiver::try_recv) {
+                Some(Ok(Ok(open))) => *output = opened(open),
+                // Not said again: the first failure was.
+                Some(Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected)) => {
+                    *output = silent(std::mem::take(silence));
+                }
+                Some(Err(mpsc::TryRecvError::Empty)) => {}
+                None if Instant::now() >= *retry_at => *trying = try_again(self.1),
+                None => {}
+            }
+        }
         match &mut *output {
             Output::Open(ring, _) => feed(ring, frames),
-            Output::Silent(silence) => silence.play(frames),
+            Output::Silent { silence, .. } => silence.play(frames),
             Output::Unopened => {}
         }
     }
@@ -178,6 +231,9 @@ impl AudioSink for Speaker {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
     use super::*;
 
     fn frames(samples: &[i16]) -> Vec<u8> {
@@ -211,5 +267,65 @@ mod tests {
     fn a_speaker_nobody_plays_through_opens_nothing() {
         let speaker = Speaker::default();
         assert!(matches!(*speaker.0.lock().unwrap(), Output::Unopened));
+    }
+
+    #[test]
+    fn an_output_that_would_not_open_is_tried_again_without_hurrying_the_sound() {
+        static TRIES: AtomicUsize = AtomicUsize::new(0);
+        /// Far longer than a period, so that a wait for it would show.
+        const SLOW: Duration = Duration::from_millis(500);
+        fn opener() -> Opened {
+            // The first open and the first retry fail.
+            if TRIES.fetch_add(1, Ordering::SeqCst) < 2 {
+                return Err("no output".to_owned());
+            }
+            thread::sleep(SLOW);
+            let (feed, drain) = rtrb::RingBuffer::new(1 << 16);
+            std::mem::forget(drain);
+            let owned = Owned {
+                failed: Arc::default(),
+                owner: thread::current(),
+            };
+            Ok((feed, Arc::new(owned)))
+        }
+        let mut speaker = Speaker(Arc::new(Mutex::new(Output::Unopened)), opener);
+        // 10 ms of sound.
+        let sound = frames(&[0; 960]);
+        let lasts = playing_time(&sound);
+        let mut play = || {
+            let before = Instant::now();
+            speaker.play(&sound);
+            before.elapsed()
+        };
+        let first = Instant::now();
+        let mut played = 0;
+        // Not tried again before its time.
+        while first.elapsed() < AUDIO_REOPEN_INTERVAL / 2 {
+            assert!(play() < SLOW / 2);
+            played += 1;
+        }
+        assert_eq!(TRIES.load(Ordering::SeqCst), 1);
+        assert!(first.elapsed() >= lasts * (played - 1), "sound was hurried");
+        // A retry that fails leaves the next one an interval away, not a period.
+        let waiting = || match &*speaker.0.lock().unwrap() {
+            Output::Silent { trying, .. } => trying.is_some(),
+            _ => false,
+        };
+        while TRIES.load(Ordering::SeqCst) < 2 || waiting() {
+            assert!(first.elapsed() < AUDIO_REOPEN_INTERVAL * 2, "not tried");
+            speaker.clone().play(&sound);
+        }
+        for _ in 0..10 {
+            speaker.clone().play(&sound);
+        }
+        assert_eq!(TRIES.load(Ordering::SeqCst), 2);
+        let open = || matches!(*speaker.0.lock().unwrap(), Output::Open(..));
+        while !open() {
+            assert!(first.elapsed() < AUDIO_REOPEN_INTERVAL * 3, "never opened");
+            let before = Instant::now();
+            speaker.clone().play(&sound);
+            assert!(before.elapsed() < SLOW / 2, "waited for the opener");
+        }
+        assert_eq!(TRIES.load(Ordering::SeqCst), 3);
     }
 }

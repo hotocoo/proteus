@@ -335,11 +335,12 @@ pub fn keymap_refused(path: &Path, why: &dyn Display) -> String {
 }
 
 pub const AUDIO_THREAD: &str = "audio";
+pub const AUDIO_OPENING_THREAD: &str = "audio-open";
 pub const AUDIO_NO_DEVICE: &str = "this machine has no sound output";
 pub const AUDIO_OPENED: &str = "sound output opened: the guest has started playing";
 
 pub fn audio_failed(err: &dyn Display) -> String {
-    format!("sound output: {err}; the guest's sound will not be heard")
+    format!("sound output: {err}; the guest's sound may not be heard for now")
 }
 pub const WINDOW_TITLE: &str = "Proteus";
 /// The title while the guest draws in software because the GPU renderer did not start, so that
