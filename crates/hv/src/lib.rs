@@ -165,6 +165,11 @@ pub trait Vcpu {
     #[cfg(target_arch = "x86_64")]
     fn set_system_regs(&mut self, regs: &SystemRegs) -> Result<(), HvError>;
     fn kicker(&self) -> Self::Kick;
+    /// True if this vCPU is stopped for good as a guest leaves it when it halts the machine
+    /// (without ACPI, that is how Linux powers off): never started, or in HLT with interrupts off
+    /// and its local APIC disabled. Call it between runs.
+    #[cfg(target_arch = "x86_64")]
+    fn halted_for_good(&self) -> Result<bool, HvError>;
 }
 
 /// Makes a running `Vcpu::run` return `Exit::Kicked`. Callable from any thread.

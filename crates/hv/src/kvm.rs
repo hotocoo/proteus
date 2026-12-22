@@ -10,12 +10,13 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use kvm_bindings::{
-    CpuId, KVM_MAX_CPUID_ENTRIES, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN, Msrs,
+    CpuId, KVM_MAX_CPUID_ENTRIES, KVM_MP_STATE_HALTED, KVM_MP_STATE_INIT_RECEIVED,
+    KVM_MP_STATE_UNINITIALIZED, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN, Msrs,
     kvm_dtable, kvm_msr_entry, kvm_regs, kvm_segment, kvm_userspace_memory_region,
 };
 use kvm_ioctls::{Cap, Kvm as KvmSystem, VcpuExit, VcpuFd, VmFd};
 
-use crate::x86_64::{GPR_COUNT, Regs, Segment, SystemRegs, Table, apic_id};
+use crate::x86_64::{GPR_COUNT, Regs, Segment, SystemRegs, Table, apic_id, dead_in_hlt};
 use crate::{
     Caps, Exit, Gpa, HvError, HypervisorBackend, IoHandler, Irqchip, IrqchipConfig, Prot, Vcpu, Vm,
     VmConfig, copy,
@@ -31,6 +32,7 @@ const TSS_ADDRESS: usize = 0xfffb_d000;
 /// One page after them, for the identity map Intel's real-mode emulation needs.
 const IDENTITY_MAP_ADDRESS: u64 = 0xfffb_c000;
 /// Local APIC registers (offsets into the APIC page) and the fields set in them.
+const APIC_SPIV: usize = 0xf0;
 const APIC_LVT0: usize = 0x350;
 const APIC_LVT1: usize = 0x360;
 const APIC_DELIVERY_MODE_SHIFT: u32 = 8;
@@ -385,6 +387,21 @@ impl Vcpu for KvmVcpu {
                 }
                 other => return Err(HvError::UnhandledExit(format!("{other:?}"))),
             }
+        }
+    }
+
+    fn halted_for_good(&self) -> Result<bool, HvError> {
+        let state = self.fd.get_mp_state().map_err(failed("KVM_GET_MP_STATE"))?;
+        match state.mp_state {
+            KVM_MP_STATE_UNINITIALIZED | KVM_MP_STATE_INIT_RECEIVED => Ok(true),
+            KVM_MP_STATE_HALTED => {
+                let regs = self.fd.get_regs().map_err(failed("KVM_GET_REGS"))?;
+                let lapic = self.fd.get_lapic().map_err(failed("KVM_GET_LAPIC"))?;
+                let spurious = std::array::from_fn(|i| lapic.regs[APIC_SPIV + i] as u8);
+                let spurious = u32::from_le_bytes(spurious);
+                Ok(dead_in_hlt(regs.rflags, spurious.into()))
+            }
+            _ => Ok(false),
         }
     }
 

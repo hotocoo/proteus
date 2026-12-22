@@ -71,16 +71,10 @@ impl log::Log for StderrLog {
 const RAM_BYTES: u64 = 512 << 20;
 const VCPUS: u32 = 2;
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
-/// How the guest stops itself. An x86_64 guest without ACPI cannot switch the machine off; it can
-/// only reset it, through the keyboard controller.
-#[cfg(target_arch = "aarch64")]
+/// How the guest stops itself. An x86_64 guest without ACPI only halts its CPUs for this, which
+/// `proteus` has to notice.
 const STOP_COMMAND: &str = "poweroff -f";
-#[cfg(target_arch = "aarch64")]
 const GUEST_STOP: Stop = Stop::PowerOff;
-#[cfg(target_arch = "x86_64")]
-const STOP_COMMAND: &str = "reboot -f";
-#[cfg(target_arch = "x86_64")]
-const GUEST_STOP: Stop = Stop::Reset;
 
 const SECTOR: usize = 512;
 const DISK_SECTORS: usize = 2048;
@@ -247,10 +241,14 @@ impl Session {
     }
 
     fn power_off(self) -> Outcome {
-        self.type_line(STOP_COMMAND);
+        self.stop_with(STOP_COMMAND)
+    }
+
+    fn stop_with(self, command: &str) -> Outcome {
+        self.type_line(command);
         self.outcome
             .recv_timeout(STEP_TIMEOUT)
-            .expect("the machine stopped after poweroff")
+            .expect("the machine stopped after the guest's command")
             .expect("machine ran to a clean stop")
     }
 }
@@ -360,6 +358,20 @@ fn linux_boots_to_a_shell_uses_two_cpus_and_two_disks_then_powers_off() {
         vec![sector_fill(READ_SECTOR); SECTOR]
     );
     assert_eq!(read_only_disk.contents(), read_only_before);
+}
+
+/// A restart must not be taken for a power-off.
+#[test]
+fn a_guest_restart_is_reported_as_a_reset() {
+    let Some([kernel, initrd]) = fixtures([KERNEL_ENV, INITRD_ENV]) else {
+        return;
+    };
+    let _one_vm = one_vm();
+    let mut config = Config::new(kernel);
+    config.net = None;
+    let session = Session::boot(config, initrd);
+    session.transcript.expect("# ", 0);
+    assert_eq!(session.stop_with("reboot -f").stop, Stop::Reset);
 }
 
 /// The host can turn a running machine off without the guest's help, and a touch sent from the host
