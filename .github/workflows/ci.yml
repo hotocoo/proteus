@@ -146,7 +146,7 @@ jobs:
       - name: Boot Android
         run: |
           target/release/proteus --kernel "$RUNNER_TEMP/kernel/kernel-x86_64" \
-            --android "$RUNNER_TEMP/image" --data-dir "$RUNNER_TEMP/data" --headless \
+            --android "$RUNNER_TEMP/image" --data-dir "$RUNNER_TEMP/data" --headless --gamepads 4 \
             --serial --logcat "$RUNNER_TEMP/logcat.txt" --ctl "$RUNNER_TEMP/proteus.sock" \
             </dev/null >"$RUNNER_TEMP/console.txt" 2>&1 &
           proteus=$!
@@ -159,6 +159,10 @@ jobs:
           done
           echo "booted in $(( $(date +%s) - deadline + 1800 )) s"
           adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi
+          # The last devices on the board, on interrupt pins of their own: this one's works.
+          (sleep 3; target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" pad 4 a down) &
+          adb -s 127.0.0.1:5555 shell 'su 0 sh -c "dev=\$(getevent -pl | grep -B1 \"proteus gamepad 4\" | sed -n \"s/.*: //p\" | head -1); timeout 20 getevent -lc 1 \$dev"' | tee "$RUNNER_TEMP/pad.txt"
+          grep -q "BTN_" "$RUNNER_TEMP/pad.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" stop
       - name: Keep the logs
