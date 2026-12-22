@@ -422,7 +422,9 @@ longer be kept in step, and the refresh thread leaves when the last `Arc` drops)
     deadline — ten seconds from the newest query joined — and `turn` answers the expired ones
     `SERVFAIL` and drops them: querying keeps the wait alive, silence ends it. `sleep_for` feeds
     the deadline so the loop wakes for it (`a_name_no_resolver_answers_releases_its_waiters`).
-
+    Since alpha.81 each name is looked up on a thread of its own (at most 256), the name stays
+    listed until its lookup ends, and only its askers are failed at the deadline
+    (`a_hung_name_fails_its_askers_in_time_and_a_retry_starts_no_second_lookup`).
 18. **The audio stream ends with the machine** (was L5; `crates/vmm/src/audio.rs`). The cpal
     stream's owning thread parked until its output failed, so a stopped machine left silence
     playing on the host until the process exited. The last `Speaker` now sets the failure flag and
