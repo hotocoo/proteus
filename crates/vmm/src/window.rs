@@ -1161,6 +1161,8 @@ impl App {
         if let Some(editor) = self.editor.as_mut() {
             editor.reshape(self.logical);
         }
+        // A map's fingers may include the wheel's.
+        self.lift_wheel();
         let Some(path) = &self.keymap_in_use else {
             return;
         };
