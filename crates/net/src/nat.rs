@@ -874,8 +874,12 @@ impl Worker {
     fn udp_from_host(&mut self, token: Token) {
         let mut buffer = std::mem::take(&mut self.datagram);
         while let Some(peer) = self.udp.get_mut(&token) {
-            let Ok((len, SocketAddr::V4(mut from))) = peer.socket.recv_from(&mut buffer) else {
-                break;
+            let (len, mut from) = match peer.socket.recv_from(&mut buffer) {
+                Ok((len, SocketAddr::V4(from))) => (len, from),
+                // Windows reports here that an earlier datagram found nobody listening. The socket
+                // is told of new datagrams only once it has been read until it would block.
+                Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
+                _ => break,
             };
             peer.last_used = Instant::now();
             let guest_port = peer.guest_port;

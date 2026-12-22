@@ -540,6 +540,43 @@ fn a_fragmented_datagram_is_judged_and_relayed_as_one() {
 }
 
 #[test]
+fn a_datagram_nobody_listened_for_does_not_deafen_the_guests_socket() {
+    let host = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    host.set_read_timeout(Some(WAIT_LIMIT)).unwrap();
+    let unused = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let closed = unused.local_addr().unwrap().port();
+    drop(unused);
+    let cfg = NetConfig {
+        host_loopback: true,
+        ..NetConfig::default()
+    };
+    let mut worker = worker(cfg.clone(), Arc::new(NoResolver));
+    let send = |worker: &mut Worker, port: u16| {
+        let src = SocketAddrV4::new(cfg.guest_ip, GUEST_PORT);
+        let dst = SocketAddrV4::new(cfg.gateway_ip, port);
+        for frame in frames::udp_frames([0; 6], cfg.gateway_mac, src, dst, b"hello", 3) {
+            worker.handle_guest_frame(&frame);
+        }
+    };
+    // Sockets are read only when an event says so, as in `run`.
+    let run_until_answered = |worker: &mut Worker, limit: Duration| {
+        let end = Instant::now() + limit;
+        let mut events = Events::with_capacity(EVENT_CAPACITY);
+        while worker.wire.to_guest.is_empty() && Instant::now() < end {
+            worker.poll.poll(&mut events, Some(STEP)).unwrap();
+            events.iter().for_each(|event| worker.on_event(event));
+        }
+        !worker.wire.to_guest.is_empty()
+    };
+    send(&mut worker, closed);
+    assert!(!run_until_answered(&mut worker, SETTLE));
+    send(&mut worker, host.local_addr().unwrap().port());
+    let (_, from) = host.recv_from(&mut [0u8; 16]).unwrap();
+    host.send_to(b"answer", from).unwrap();
+    assert!(run_until_answered(&mut worker, WAIT_LIMIT));
+}
+
+#[test]
 fn fragments_to_a_refused_destination_or_from_another_source_go_nowhere() {
     let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
     let (guest, gateway) = (worker.cfg.guest_ip, worker.cfg.gateway_ip);
