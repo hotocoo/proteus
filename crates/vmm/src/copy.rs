@@ -739,11 +739,17 @@ pub mod gui {
     pub const SCREENSHOT_HINT: &str = "Save what the screen shows on the Desktop (Cmd+S)";
     pub const PASTE: &str = "Paste";
     pub const PASTE_HINT: &str =
-        "Type what this computer's clipboard holds into the text field open in Android (Cmd+V)";
+        "Put what this computer's clipboard holds into the text field open in Android (Cmd+V)";
     pub const PASTED: &str = "Pasted";
     pub const PASTE_EMPTY: &str = "The clipboard holds no text to paste";
-    pub const PASTE_NOT_PLAIN: &str = "Only plain letters, digits and symbols can be pasted \
-        (Android types them as keys); accented letters, emoji and other scripts cannot";
+    pub const PASTE_FAILED: &str = "This Android did not accept the text. One line of plain \
+        letters, digits and symbols can still be pasted";
+    pub fn paste_too_long(max: usize) -> String {
+        format!(
+            "That is too much text to paste at once: the limit is {} KB",
+            max / 1024
+        )
+    }
 
     pub const APPS: &str = "Apps";
     pub const LOCATION: &str = "Location";

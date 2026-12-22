@@ -159,6 +159,18 @@ const LAUNCH_SUFFIX: &str = "-c android.intent.category.LAUNCHER 1";
 const FORCE_STOP: &str = "am force-stop";
 /// Types its argument into the text field Android has open.
 const PASTE_PREFIX: &str = "input text";
+/// Sets Android's clipboard: `IClipboard.setPrimaryClip` (transaction 1) with a plain text
+/// `ClipData`, parcelled as Android 17 reads it, up to the text. A build that cannot read it
+/// throws, and nothing is pasted.
+const CLIP_SET_HEAD: &str = "service call clipboard 1 i32 1 i32 1 i32 -1 i32 1 s16 text/plain \
+     i32 -1 i64 0 i32 0 i32 1 i32 0 i32 0 i32 1 i32 1";
+/// What follows the text: the item's empty fields, the calling package, user and device.
+const CLIP_SET_TAIL: &str =
+    "i32 -1 i32 0 i32 0 i32 0 i32 0 i32 0 s16 com.android.shell i32 -1 i32 0 i32 0";
+/// The start of `service call`'s reply when the call threw nothing.
+const CLIP_SET_OK: &str = "Parcel(\t00000000 ";
+/// Android's `KEYCODE_PASTE`.
+const PASTE_KEY: &str = "input keyevent 279";
 /// Shows Android's on-screen keyboard beside a hardware one, or stops showing it, and prints
 /// which (`1` shown).
 const ON_SCREEN_KEYBOARD_TOGGLE: &str = "k=show_ime_with_hard_keyboard; \
@@ -477,13 +489,21 @@ impl Gui {
     /// Runs `command` in the guest's shell on its own thread; `done` turns what it printed into
     /// news for the controls.
     fn shell(&mut self, command: String, done: impl FnOnce(String) -> Notice + Send + 'static) {
+        self.guest(move |controller| controller.shell(&command), done);
+    }
+
+    fn guest(
+        &mut self,
+        run: impl FnOnce(&Controller) -> Result<String, String> + Send + 'static,
+        done: impl FnOnce(String) -> Notice + Send + 'static,
+    ) {
         let controller = Arc::clone(&self.controller);
         let notify = Arc::clone(&self.notify);
         self.status = text::WORKING.to_owned();
         let started = std::thread::Builder::new()
             .name(config::GUI_TASK_THREAD.into())
             .spawn(move || {
-                notify(match controller.shell(&command) {
+                notify(match run(&controller) {
                     Ok(printed) => done(printed),
                     Err(why) => Notice::Status(why),
                 });
@@ -629,14 +649,18 @@ impl Gui {
     /// open.
     pub fn paste(&mut self, clipboard: Option<String>) {
         match clipboard.as_deref().map(paste_command) {
-            Some(Ok(command)) => self.shell(command, |printed| {
-                let printed = printed.trim();
-                Notice::Status(if printed.is_empty() {
-                    text::PASTED.to_owned()
-                } else {
-                    printed.to_owned()
-                })
-            }),
+            // As a script, since adbd logs a command line. What is printed never holds the text.
+            Some(Ok(command)) => self.guest(
+                move |controller| controller.shell_script(&command),
+                |printed| {
+                    let printed = printed.trim();
+                    Notice::Status(if printed.is_empty() {
+                        text::PASTED.to_owned()
+                    } else {
+                        printed.to_owned()
+                    })
+                },
+            ),
             Some(Err(why)) => self.status = why.to_owned(),
             None => self.status = text::PASTE_EMPTY.to_owned(),
         }
@@ -1205,24 +1229,29 @@ fn keymap_name(path: &Path) -> String {
     }
 }
 
-/// The guest command that types `clipboard` into the focused text field. `input text` types only
-/// characters a keyboard has, turns `%s` into a space, and cannot press Return, so line breaks
-/// become spaces and each `%s` is sent as a `%` ending one command and an `s` starting the next.
-fn paste_command(clipboard: &str) -> Result<String, &'static str> {
-    let flat: String = clipboard
-        .trim()
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect();
-    if flat.is_empty() {
-        return Err(text::PASTE_EMPTY);
+/// The guest command that puts `clipboard` into the focused text field. One line of plain ASCII
+/// is typed, which leaves Android's clipboard alone; anything else is put there and pasted.
+fn paste_command(clipboard: &str) -> Result<String, String> {
+    if clipboard.trim().is_empty() {
+        return Err(text::PASTE_EMPTY.to_owned());
     }
-    if !flat.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
-        return Err(text::PASTE_NOT_PLAIN);
+    if clipboard.len() > config::PASTE_MAX_BYTES {
+        return Err(text::paste_too_long(config::PASTE_MAX_BYTES));
     }
-    let parts: Vec<String> = flat.split("%s").map(str::to_owned).collect();
+    let line = clipboard.trim();
+    if line.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+        Ok(type_command(line))
+    } else {
+        Ok(clip_command(clipboard))
+    }
+}
+
+/// `input text` types only characters a keyboard has and turns `%s` into a space, so each `%s` is
+/// sent as a `%` ending one command and an `s` starting the next.
+fn type_command(line: &str) -> String {
+    let parts: Vec<&str> = line.split("%s").collect();
     let last = parts.len() - 1;
-    Ok(parts
+    parts
         .iter()
         .enumerate()
         .map(|(i, part)| {
@@ -1234,7 +1263,30 @@ fn paste_command(clipboard: &str) -> Result<String, &'static str> {
             )
         })
         .collect::<Vec<_>>()
-        .join(" && "))
+        .join(" && ")
+}
+
+/// Sets Android's clipboard and presses Paste. The text goes as the parcel's bytes written as
+/// numbers, so the guest's shell never reads any of it.
+fn clip_command(clipboard: &str) -> String {
+    let mut bytes = clipboard
+        .replace("\r\n", "\n")
+        .replace('\0', "")
+        .into_bytes();
+    let length = bytes.len();
+    // A parcel string ends in a NUL and is padded to whole words.
+    bytes.resize((length / 4 + 1) * 4, 0);
+    let words: String = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| format!(" i32 {}", i32::from_le_bytes(*word)))
+        .collect();
+    let failed = adb::quote(text::PASTE_FAILED);
+    format!(
+        "case \"$({CLIP_SET_HEAD} i32 {length}{words} {CLIP_SET_TAIL} 2>&1)\" in \
+         *'{CLIP_SET_OK}'*) {PASTE_KEY};; *) echo {failed};; esac"
+    )
 }
 
 /// Makes an instance of the options this emulator was started with, so its settings can be
@@ -1627,15 +1679,31 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_is_typed_as_plain_text_and_percent_s_survives() {
-        assert_eq!(paste_command(" a b\nc ").unwrap(), "input text 'a b c'");
+    fn a_plain_line_is_typed_and_percent_s_survives() {
+        assert_eq!(paste_command(" a b \n").unwrap(), "input text 'a b'");
         assert_eq!(
             paste_command("x%sy").unwrap(),
             "input text 'x%' && input text 'sy'"
         );
         assert_eq!(paste_command("it's").unwrap(), r"input text 'it'\''s'");
-        assert_eq!(paste_command("  "), Err(text::PASTE_EMPTY));
-        assert_eq!(paste_command("héllo"), Err(text::PASTE_NOT_PLAIN));
+        assert_eq!(paste_command("  "), Err(text::PASTE_EMPTY.to_owned()));
+    }
+
+    #[test]
+    fn other_text_reaches_the_clipboard_only_as_numbers() {
+        let command = paste_command("$(a)\r\n\0é").unwrap();
+        // "$(a)\né": 7 bytes, then the NUL that ends a parcel string.
+        let words = format!(
+            " i32 7 i32 {} i32 {} {CLIP_SET_TAIL}",
+            i32::from_le_bytes(*b"$(a)"),
+            i32::from_le_bytes([b'\n', 0xc3, 0xa9, 0]),
+        );
+        assert!(command.contains(&words), "{command}");
+        assert!(!command.contains("$(a)"));
+        let long = "é".repeat(config::PASTE_MAX_BYTES / 2);
+        // Kept well under Linux's bounds on a command's arguments.
+        assert!(paste_command(&long).unwrap().len() < 128 * 1024);
+        assert!(paste_command(&(long + "é")).is_err());
     }
 
     #[test]

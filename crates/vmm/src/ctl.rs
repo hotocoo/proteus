@@ -74,6 +74,9 @@ use crate::location::{self, Fix, Location};
 use crate::sensors::Motion;
 use crate::session::PowerSwitch;
 
+/// A shell that reads its script from what is sent to it, without `sh`'s prompt and echo.
+const SCRIPT_FROM_INPUT: &str = "sh /proc/self/fd/0";
+
 const WORD_TAP: &str = "tap";
 const WORD_SWIPE: &str = "swipe";
 const WORD_TOUCH: &str = "touch";
@@ -866,6 +869,25 @@ impl Controller {
             Ok(false) => Err(copy::CTL_NO_FRAME_YET.to_owned()),
             Err(err) => Err(copy::file(path, &err)),
         }
+    }
+
+    /// As `shell`, with `script` read by the shell from its input, so that no log of the guest's
+    /// holds it: `adbd` logs the command line of what it is asked to run.
+    pub fn shell_script(&self, script: &str) -> Result<String, String> {
+        let port = self.adb_port.load(Ordering::SeqCst);
+        if port == 0 {
+            return Err(copy::CTL_NO_ADB.to_owned());
+        }
+        // Read whole before it runs, with no input of its own: `input` would take the rest.
+        let script = format!("{{ {script}\n}} </dev/null; exit\n");
+        let input = crate::adb::Input {
+            length: script.len() as u64,
+            reader: &mut script.as_bytes(),
+        };
+        let mut printed = Vec::new();
+        crate::adb::exec(port, SCRIPT_FROM_INPUT, Some(input), &mut printed)
+            .map_err(|err| copy::ctl_shell_failed(&err))?;
+        Ok(String::from_utf8_lossy(&printed).into_owned())
     }
 
     /// Records the guest's screen for `duration`, then copies the recording to `path`.
