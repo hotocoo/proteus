@@ -27,7 +27,8 @@ pub const MAX_ADB_FLOWS: usize = 128;
 pub const HOST_ADDRS_REFRESH: Duration = Duration::from_secs(30);
 
 /// How long a guest's DNS query waits for the host's resolver before it is answered `SERVFAIL`,
-/// about when the guest's own client gives up; and how long the host's resolver is given.
+/// about when the guest's own client gives up; and how long the macOS or Windows resolver is given
+/// (Linux's cannot be given up on).
 pub const LOOKUP_WAIT: Duration = Duration::from_secs(10);
 /// Open files left to the rest of the emulator (disks, sockets, the GPU) on top of one for each
 /// connection the network may hold.

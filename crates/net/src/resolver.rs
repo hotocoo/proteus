@@ -66,8 +66,17 @@ mod unix {
         if code != 0 {
             // SAFETY: `gai_strerror` returns a static C string.
             let why = unsafe { CStr::from_ptr(libc::gai_strerror(code)) };
-            // An unknown name is by far the usual reason.
-            return Err(io::Error::new(ErrorKind::NotFound, why.to_string_lossy()));
+            #[cfg(target_os = "linux")]
+            let unknown = [libc::EAI_NONAME, libc::EAI_NODATA];
+            #[cfg(not(target_os = "linux"))]
+            let unknown = [libc::EAI_NONAME];
+            // Anything else is not "no such name": the guest would take that as final.
+            let kind = if unknown.contains(&code) {
+                ErrorKind::NotFound
+            } else {
+                ErrorKind::Other
+            };
+            return Err(io::Error::new(kind, why.to_string_lossy()));
         }
         let mut found = Resolution::default();
         let mut next = list;
@@ -140,6 +149,7 @@ mod win {
         name: Vec<u16>,
         result: UnsafeCell<DNS_QUERY_RESULT>,
         cancel: UnsafeCell<DNS_QUERY_CANCEL>,
+        request: UnsafeCell<DNS_QUERY_REQUEST>,
         reply: Sender<io::Result<Resolution>>,
     }
 
@@ -237,11 +247,12 @@ mod win {
             name: name.encode_utf16().chain([0]).collect(),
             result: UnsafeCell::new(result),
             cancel: UnsafeCell::new(cancel),
+            request: UnsafeCell::default(),
             reply,
         });
         let context = Arc::into_raw(Arc::clone(&question));
         // A null server list: the servers Windows is set to use.
-        let request = DNS_QUERY_REQUEST {
+        let filled = DNS_QUERY_REQUEST {
             Version: DNS_QUERY_REQUEST_VERSION1,
             QueryName: question.name.as_ptr(),
             QueryType: DNS_TYPE_A,
@@ -250,9 +261,17 @@ mod win {
             pQueryContext: context.cast_mut().cast(),
             ..Default::default()
         };
-        // SAFETY: the name, result and cancel handle live in `question`, of which `on_done` holds
-        // a count; the request is read during the call.
-        let status = unsafe { DnsQueryEx(&request, question.result.get(), question.cancel.get()) };
+        // SAFETY: nothing else reads the request yet.
+        unsafe { question.request.get().write(filled) };
+        // SAFETY: the request, name, result and cancel handle live in `question`, of which
+        // `on_done` holds a count.
+        let status = unsafe {
+            DnsQueryEx(
+                question.request.get(),
+                question.result.get(),
+                question.cancel.get(),
+            )
+        };
         if status != DNS_REQUEST_PENDING {
             // Done already, and `on_done` will not be called.
             // SAFETY: takes back the count left for it.
@@ -282,6 +301,13 @@ mod win {
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case("localhost"))
             );
+        }
+
+        #[test]
+        fn a_lookup_given_up_at_once_fails_and_its_late_end_is_harmless() {
+            assert!(resolve("given-up.invalid", Duration::ZERO).is_err());
+            // Lets the completion land while the test still runs.
+            std::thread::sleep(Duration::from_secs(1));
         }
 
         #[test]

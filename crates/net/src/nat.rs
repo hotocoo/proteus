@@ -945,7 +945,8 @@ impl Worker {
     }
 
     /// Looks `name` up on a thread of its own: a lookup blocks for as long as the host's resolver
-    /// takes to give up on a dead server, and must hold up nothing but itself.
+    /// takes to give up on a dead server (at most `LOOKUP_WAIT` on macOS and Windows), and must
+    /// hold up nothing but itself.
     fn look_up(&self, name: &str) -> io::Result<()> {
         let name = name.to_owned();
         let resolver = Arc::clone(&self.resolver);
