@@ -57,20 +57,9 @@ fi
 # Key maps for particular games, copied into an instance's key map folder when it has none.
 mkdir -p "$out/keymaps"
 cp "$repo/assets/keymaps/presets/"*.toml "$out/keymaps/"
-# The guest's in-place data shrinker (guest/f2fs-shrink/build.sh), when SHRINK_F2FS names it.
-if [ -n "${SHRINK_F2FS:-}" ]; then
-    cp "$SHRINK_F2FS" "$out/shrink-f2fs"
-fi
-# The guest's data grower (guest/f2fs-resize/build.sh), when RESIZE_F2FS names it.
-if [ -n "${RESIZE_F2FS:-}" ]; then
-    cp "$RESIZE_F2FS" "$out/resize.f2fs"
-    cp "$(dirname "$RESIZE_F2FS")/f2fs-tools-COPYING" "$out/licenses/f2fs-tools.txt"
-    cat > "$out/licenses/f2fs-tools-source.txt" <<'NOTE'
-resize.f2fs is f2fs-tools (GNU General Public License, version 2) with Proteus's patch.
-Source: https://git.kernel.org/pub/scm/linux/kernel/git/jaegeuk/f2fs-tools.git at the commit named in
-guest/f2fs-resize/build.sh, plus guest/f2fs-resize/proteus-resize.patch, both in
-https://github.com/hotocoo/proteus.
-NOTE
+# The guest's storage resizers (guest/f2fs-*/build.sh), from the folder GUEST_TOOLS names.
+if [ -n "${GUEST_TOOLS:-}" ]; then
+    "$repo/scripts/add-guest-tools.sh" "$GUEST_TOOLS" "$out"
 fi
 cp "$brew/opt/vulkan-loader/LICENSE.txt" "$out/licenses/Vulkan-Loader.txt"
 cp "$brew/opt/molten-vk/LICENSE" "$out/licenses/MoltenVK.txt"

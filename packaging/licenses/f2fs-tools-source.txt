@@ -1,0 +1,4 @@
+resize.f2fs is f2fs-tools (GNU General Public License, version 2) with Proteus's patch.
+Source: https://git.kernel.org/pub/scm/linux/kernel/git/jaegeuk/f2fs-tools.git at the commit named in
+guest/f2fs-resize/build.sh, plus guest/f2fs-resize/proteus-resize.patch, both in
+https://github.com/hotocoo/proteus.
