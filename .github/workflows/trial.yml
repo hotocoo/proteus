@@ -1,0 +1,17 @@
+name: trial
+on:
+  push:
+    branches: [kvm-trial]
+permissions:
+  contents: read
+jobs:
+  t:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo chmod 666 /dev/kvm; bash trial.sh
