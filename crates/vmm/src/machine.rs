@@ -749,9 +749,10 @@ pub fn run_in(
         ],
         None => &[],
     };
-    let gamepad_slot = session
-        .gamepad_attached()
-        .then_some(layout::VIRTIO_GAMEPAD_SLOT);
+    let gamepad_slots: Vec<u32> = std::iter::once(layout::VIRTIO_GAMEPAD_SLOT)
+        .chain(layout::VIRTIO_MORE_GAMEPAD_SLOTS)
+        .take(session.gamepad_count())
+        .collect();
     let console_slot = config.android.as_ref().map(|_| layout::VIRTIO_CONSOLE_SLOT);
     let sound_slot = config.sound.then_some(layout::VIRTIO_SOUND_SLOT);
     // Freed guest memory goes back to the host; only Unix hosts can drop the pages behind it.
@@ -767,7 +768,7 @@ pub fn run_in(
     // In slot order, which is the order the guest finds and numbers the devices in.
     let mut virtio_slots: Vec<u32> = (0..disk_slots)
         .chain(display_slots.iter().copied())
-        .chain(gamepad_slot)
+        .chain(gamepad_slots.iter().copied())
         .chain(sound_slot)
         .chain(console_slot)
         .chain(spare_net_slots.iter().copied())
@@ -893,13 +894,9 @@ pub fn run_in(
         let keyboard = Input::attached(input::keyboard(), &keys);
         attach(layout::VIRTIO_KEYBOARD_SLOT, Box::new(keyboard))?;
     }
-    if let Some(pad) = controller
-        .gamepad
-        .as_ref()
-        .filter(|_| gamepad_slot.is_some())
-    {
-        let gamepad = Input::attached(input::gamepad(), pad);
-        attach(layout::VIRTIO_GAMEPAD_SLOT, Box::new(gamepad))?;
+    let handles = controller.gamepads.iter().flatten();
+    for (index, (&slot, pad)) in gamepad_slots.iter().zip(handles).enumerate() {
+        attach(slot, Box::new(Input::attached(input::gamepad(index), pad)))?;
     }
 
     if let Some(slot) = sound_slot {

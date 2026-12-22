@@ -100,7 +100,7 @@ const WITH_VALUE: [&str; 15] = [
 
 /// Options that take a value, of those the panel does not show. Their value is kept with them, so
 /// that it is not mistaken for an option.
-const OTHER_WITH_VALUE: [&str; 11] = [
+const OTHER_WITH_VALUE: [&str; 12] = [
     "--phone",
     "--initrd",
     "--cmdline",
@@ -112,6 +112,7 @@ const OTHER_WITH_VALUE: [&str; 11] = [
     "--data-dir",
     "--logcat",
     "--boot-marker",
+    "--gamepads",
 ];
 
 impl Settings {

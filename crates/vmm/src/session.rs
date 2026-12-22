@@ -4,6 +4,7 @@
 //! outside (the control socket now, a window later) must not notice, so the things they hold are
 //! made once per process here and handed to each machine in turn.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use devices::virtio::input::InputHandle;
@@ -78,32 +79,32 @@ pub struct Session {
     #[cfg(host_board)]
     pub speaker: crate::audio::Speaker,
     _ctl: Option<ctl::Server>,
-    gamepad_forced: bool,
-    /// Answers, once, whether a host pad was plugged in at start.
-    pad_found: Option<Mutex<Option<std::sync::mpsc::Receiver<bool>>>>,
-    pad_seen: std::sync::OnceLock<bool>,
+    /// Guest pads there are even with no host pads plugged in.
+    pads_forced: usize,
+    /// Answers, once, how many guest pads the host pads plugged in at start call for.
+    pads_found: Option<Mutex<Option<std::sync::mpsc::Receiver<usize>>>>,
+    pad_count: std::sync::OnceLock<usize>,
 }
 
 impl Session {
-    /// Whether the guest gets a gamepad: forced on, or a host pad was plugged in at start. Waits
-    /// for the host's answer the first time.
-    pub fn gamepad_attached(&self) -> bool {
-        if self.controller.gamepad.is_none() {
-            return false;
+    /// How many gamepads the guest gets: the forced ones, or one for each host pad plugged in at
+    /// start if that is more. Waits for the host's answer the first time.
+    pub fn gamepad_count(&self) -> usize {
+        if self.controller.gamepads.is_none() {
+            return 0;
         }
-        if self.gamepad_forced {
-            return true;
-        }
-        *self.pad_seen.get_or_init(|| {
-            let found = self.pad_found.as_ref().and_then(|found| {
+        let count = *self.pad_count.get_or_init(|| {
+            let found = self.pads_found.as_ref().and_then(|found| {
                 let receiver = found
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .take()?;
                 receiver.recv().ok()
             });
-            found.unwrap_or(false)
-        })
+            found.unwrap_or(self.pads_forced)
+        });
+        self.controller.pads_attached.store(count, Ordering::SeqCst);
+        count
     }
 
     /// Makes the host ends of the devices `config` asks for, and starts listening for commands.
@@ -128,25 +129,29 @@ impl Session {
             controller.motion = Some(motion);
             controller.location = Some(Arc::default());
         }
+        let pads_forced = match config.gamepad {
+            GamepadMode::Always => config.gamepads,
+            _ => 0,
+        };
         #[cfg(host_board)]
         let pads = match config.gamepad {
             GamepadMode::Never => None,
             GamepadMode::Auto if !config.window || config.display.is_none() => None,
             GamepadMode::Auto | GamepadMode::Always => {
-                Some(crate::gamepad::HostPads::watch().map_err(VmmError::Thread)?)
+                Some(crate::gamepad::HostPads::watch(pads_forced).map_err(VmmError::Thread)?)
             }
         };
         // Whether a host pad is there is found out while the machine is being built; the guest
         // only gets the device if one is.
         #[cfg(host_board)]
-        let (pads, pad_found) = match pads {
+        let (pads, pads_found) = match pads {
             Some((pads, found)) => (Some(pads), Some(Mutex::new(Some(found)))),
             None => (None, None),
         };
         #[cfg(not(host_board))]
-        let pad_found = None;
-        if config.gamepad == GamepadMode::Always || pad_found.is_some() {
-            controller.gamepad = Some(InputHandle::default());
+        let pads_found = None;
+        if config.gamepad == GamepadMode::Always || pads_found.is_some() {
+            controller.gamepads = Some(Default::default());
         }
         let targets: Vec<_> = config
             .sync
@@ -171,9 +176,9 @@ impl Session {
         };
         Ok(Self {
             controller,
-            gamepad_forced: config.gamepad == GamepadMode::Always,
-            pad_found,
-            pad_seen: std::sync::OnceLock::new(),
+            pads_forced,
+            pads_found,
+            pad_count: std::sync::OnceLock::new(),
             #[cfg(host_board)]
             speaker: crate::audio::Speaker::default(),
             _ctl: ctl,
@@ -239,10 +244,10 @@ mod tests {
         let shown = Session::new(&config).unwrap();
         assert!(shown.controller.touch.is_some() && shown.controller.keyboard.is_some());
         assert!(shown.controller.screen.is_some());
-        assert!(shown.controller.gamepad.is_none());
+        assert!(shown.controller.gamepads.is_none());
         config.gamepad = GamepadMode::Always;
         let forced = Session::new(&config).unwrap();
-        assert!(forced.controller.gamepad.is_some() && forced.gamepad_attached());
+        assert!(forced.controller.gamepads.is_some() && forced.gamepad_count() >= 1);
         // Location and motion belong to Android; a plain kernel has neither.
         assert!(shown.controller.location.is_none());
     }

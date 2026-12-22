@@ -9,7 +9,7 @@
 //! touch <finger> <x> <y>
 //! lift <finger>
 //! key <code> [down|up]
-//! pad <control> <value>
+//! pad [<n>] <control> <value>
 //! screenshot <file>
 //! screenrecord <file> [<seconds>]
 //! install <file or directory>
@@ -39,7 +39,7 @@
 //! Gamepad controls are `a`, `b`, `x`, `y`, `l1`, `r1`, `l2`, `r2`, `select`, `start`, `mode`,
 //! `thumbl` and `thumbr` (value `down`, `up`, 1 or 0), the sticks `lx`, `ly`, `rx` and `ry` (-1 to 1,
 //! right and down positive), the triggers `lt` and `rt` (0 to 1) and the direction pad `hatx` and
-//! `haty` (-1, 0 or 1).
+//! `haty` (-1, 0 or 1). `<n>` picks the gamepad, from 1 (the default) to 4.
 //!
 //! Positions are display pixels, key codes are Linux key codes, and angles are degrees. The answer is `ok`, or `error:`
 //! followed by the reason. Unix sockets only; a Windows host will need a named pipe here.
@@ -61,6 +61,7 @@ use uds_windows::{UnixListener, UnixStream};
 
 use devices::virtio::input::{InputEvent, InputHandle};
 
+use crate::config::MAX_GAMEPADS;
 use crate::config::{CTL_ACCEPT_RETRY, CTL_REPLY_TIMEOUT, SYNC_IO_TIMEOUT, SYNC_QUEUE};
 use crate::config::{
     DEFAULT_SWIPE, MACRO_CANCEL_POLL, MACRO_MAX_BYTES, SWIPE_MAX, SWIPE_STEP, TAP_HOLD,
@@ -152,6 +153,8 @@ pub enum Command {
     },
     /// A gamepad control moved; see `input::pad_event` for the values.
     Pad {
+        /// Which guest gamepad, counting from 0.
+        pad: usize,
         control: PadControl,
         value: f64,
     },
@@ -260,7 +263,8 @@ impl Command {
                 code,
                 down: Some(false),
             }),
-            Self::Pad { control, .. } => Some(Self::Pad {
+            Self::Pad { pad, control, .. } => Some(Self::Pad {
+                pad,
                 control,
                 value: 0.0,
             }),
@@ -292,7 +296,16 @@ impl std::fmt::Display for Command {
                 let state = if *down { WORD_DOWN } else { WORD_UP };
                 write!(f, "{WORD_KEY} {code} {state}")
             }
-            Self::Pad { control, value } => write!(f, "{WORD_PAD} {} {value}", control.name),
+            Self::Pad {
+                pad: 0,
+                control,
+                value,
+            } => write!(f, "{WORD_PAD} {} {value}", control.name),
+            Self::Pad {
+                pad,
+                control,
+                value,
+            } => write!(f, "{WORD_PAD} {} {} {value}", pad + 1, control.name),
             Self::Screenrecord { path, duration } => {
                 write!(
                     f,
@@ -441,7 +454,13 @@ pub fn parse(line: &str) -> Option<Command> {
                 .then_some(Command::Key { code, down })
         }
         (WORD_PAD, _) => {
-            let (name, value) = rest.split_once(char::is_whitespace)?;
+            let (mut name, mut value) = rest.split_once(char::is_whitespace)?;
+            // A leading number says which pad; without one it is the first.
+            let mut pad = 0;
+            if let Ok(number) = name.parse::<usize>() {
+                pad = number.checked_sub(1).filter(|pad| *pad < MAX_GAMEPADS)?;
+                (name, value) = value.trim_start().split_once(char::is_whitespace)?;
+            }
             let control = input::pad_control(name)?;
             let value = match (control.kind, value.trim()) {
                 (PadKind::Button, WORD_DOWN) => 1.0,
@@ -451,7 +470,11 @@ pub fn parse(line: &str) -> Option<Command> {
                     .ok()
                     .filter(|value: &f64| value.is_finite())?,
             };
-            Some(Command::Pad { control, value })
+            Some(Command::Pad {
+                pad,
+                control,
+                value,
+            })
         }
         (WORD_SCREENSHOT, _) if !rest.is_empty() => Some(Command::Screenshot(rest.into())),
         (WORD_WAIT, Some(&[millis])) => Some(Command::Wait(Duration::from_millis(millis.into()))),
@@ -673,7 +696,9 @@ pub struct Controller {
     /// The touchscreen, and which fingers are on it.
     pub touch: Option<(InputHandle, Mutex<Touch>)>,
     pub keyboard: Option<InputHandle>,
-    pub gamepad: Option<InputHandle>,
+    pub gamepads: Option<[InputHandle; MAX_GAMEPADS]>,
+    /// How many of `gamepads` the guest has; set when the machine is built.
+    pub pads_attached: AtomicUsize,
     pub screen: Option<Arc<Screen>>,
     pub location: Option<Arc<Location>>,
     pub motion: Option<Arc<Motion>>,
@@ -946,9 +971,18 @@ impl Controller {
                 thread::sleep(TAP_HOLD);
                 self.key(code, false)
             }
-            Command::Pad { control, value } => {
-                let gamepad = self.gamepad.as_ref().ok_or(copy::CTL_NO_GAMEPAD)?;
-                send(gamepad, &input::pad_event(control, value))
+            Command::Pad {
+                pad,
+                control,
+                value,
+            } => {
+                let pads = self.gamepads.as_ref().ok_or(copy::CTL_NO_GAMEPAD)?;
+                // The first pad takes commands before the machine is built, as it always has.
+                let attached = self.pads_attached.load(Ordering::SeqCst);
+                if pad > 0 && pad >= attached {
+                    return Err(copy::ctl_no_such_gamepad(pad + 1, attached));
+                }
+                send(&pads[pad], &input::pad_event(control, value))
             }
             Command::Shell(ref command) => self.shell(command).map(drop),
             Command::WindowShot(ref path) => {
@@ -1357,6 +1391,18 @@ mod tests {
     }
 
     #[test]
+    fn pads_the_guest_does_not_have_are_refused() {
+        let mut controller = controller(None);
+        controller.gamepads = Some(Default::default());
+        controller.pads_attached.store(2, Ordering::SeqCst);
+        assert_eq!(
+            replies(&controller, "pad a down\npad 2 a down\n"),
+            [copy::CTL_OK, copy::CTL_OK]
+        );
+        assert!(replies(&controller, "pad 3 a down\n")[0].contains("gamepad 3"));
+    }
+
+    #[test]
     fn window_commands_are_refused_while_the_window_is_hidden() {
         // macOS stops waking a hidden window's loop, so waiting the whole timeout for a
         // request it will only deliver when the app is next active helps nobody.
@@ -1607,6 +1653,7 @@ mod tests {
                 down: Some(false),
             },
             Command::Pad {
+                pad: 0,
                 control: input::pad_control("ly").unwrap(),
                 value: -0.25,
             },
@@ -1665,6 +1712,7 @@ mod tests {
         assert_eq!(
             parse("pad a down"),
             Some(Command::Pad {
+                pad: 0,
                 control: a,
                 value: 1.0
             })
@@ -1672,10 +1720,22 @@ mod tests {
         assert_eq!(
             parse("pad a up"),
             Some(Command::Pad {
+                pad: 0,
                 control: a,
                 value: 0.0
             })
         );
+        let second = Command::Pad {
+            pad: 1,
+            control: a,
+            value: 0.0,
+        };
+        assert_eq!(second.to_string(), "pad 2 a 0");
+        assert_eq!(parse("pad 2 a up"), Some(second));
+        assert_eq!(parse("pad 1 a up"), parse("pad a up"));
+        for bad in ["pad 0 a up", "pad 5 a up", "pad 2 a"] {
+            assert_eq!(parse(bad), None);
+        }
         assert_eq!(
             parse("run farm.txt"),
             Some(Command::Run {
@@ -1808,7 +1868,7 @@ mod tests {
     fn a_macro_lets_go_of_what_it_holds_however_it_ends() {
         let (sender, followed) = mpsc::channel();
         let mut controller = controller(None);
-        controller.gamepad = Some(InputHandle::default());
+        controller.gamepads = Some(Default::default());
         controller.followers = Followers(vec![(sender, Arc::default())]);
         let path =
             std::env::temp_dir().join(format!("proteus-macro-held-{}.txt", std::process::id()));

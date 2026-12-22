@@ -16,6 +16,8 @@ pub const VIRTIO_NET_SLOT: u32 = 12;
 /// Last, so that adding it renumbers no other device.
 pub const VIRTIO_BALLOON_SLOT: u32 = 13;
 pub const VIRTIO_VSOCK_SLOT: u32 = 14;
+/// Gamepads two and up, after everything else so that they renumber no other device.
+pub const VIRTIO_MORE_GAMEPAD_SLOTS: [u32; 3] = [15, 16, 17];
 
 const _: () = {
     assert!(VIRTIO_DISK_SLOTS <= VIRTIO_GPU_SLOT && VIRTIO_GPU_SLOT < VIRTIO_TOUCH_SLOT);
@@ -27,4 +29,7 @@ const _: () = {
     assert!(VIRTIO_SPARE_NET_SLOTS[1] < VIRTIO_NET_SLOT);
     assert!(VIRTIO_NET_SLOT < VIRTIO_BALLOON_SLOT);
     assert!(VIRTIO_BALLOON_SLOT < VIRTIO_VSOCK_SLOT);
+    assert!(VIRTIO_VSOCK_SLOT < VIRTIO_MORE_GAMEPAD_SLOTS[0]);
+    assert!(VIRTIO_MORE_GAMEPAD_SLOTS[0] < VIRTIO_MORE_GAMEPAD_SLOTS[1]);
+    assert!(VIRTIO_MORE_GAMEPAD_SLOTS[1] < VIRTIO_MORE_GAMEPAD_SLOTS[2]);
 };

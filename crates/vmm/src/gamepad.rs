@@ -1,17 +1,17 @@
 //! Host gamepads: read with `gilrs` and passed to the guest's gamepad as control commands.
 //!
-//! Every host pad drives the one gamepad the guest has.
-//! shortcut: all pads share one guest pad, upgrade to one guest pad per host pad when two-player
-//! games need it.
+//! Each host pad gets a guest pad of its own, and the same one again when it is plugged back in.
+//! The guest's pads are fixed at boot; host pads beyond their number drive the first.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Instant;
 
 use gilrs::{Axis, Button, EventType, Gilrs};
 
-use crate::config::GAMEPAD_SETTLE;
+use crate::config::{GAMEPAD_SETTLE, MAX_GAMEPADS};
 use crate::copy;
 use crate::ctl::{Command, Controller};
 use crate::input::{self, PadControl};
@@ -80,6 +80,7 @@ pub fn translate(event: EventType) -> Vec<Command> {
 /// over.
 fn commands(moved: Moved) -> Vec<Command> {
     let pad = |name: &str, value: f64| Command::Pad {
+        pad: 0,
         control: control(name),
         value,
     };
@@ -115,32 +116,78 @@ fn commands(moved: Moved) -> Vec<Command> {
     }
 }
 
-/// The controls last sent away from neutral, by name.
+/// Which guest pad each host pad drives.
+struct Seats<Id> {
+    /// The guest pad of each host pad that is plugged in.
+    present: HashMap<Id, usize>,
+    /// The host pad each guest pad was last given to, kept while it is away.
+    owners: Vec<Option<Id>>,
+}
+
+impl<Id: Copy + Eq + Hash> Seats<Id> {
+    fn new(guests: usize) -> Self {
+        Self {
+            present: HashMap::new(),
+            owners: vec![None; guests],
+        }
+    }
+
+    /// The guest pad of host pad `id`, given out on first sight: its old one if that is free,
+    /// else one never used, else one whose owner is away, else the first, shared.
+    fn seat(&mut self, id: Id) -> usize {
+        if let Some(&seat) = self.present.get(&id) {
+            return seat;
+        }
+        let taken = |seat: &usize| self.present.values().any(|used| used == seat);
+        let free = |wanted: Option<Id>| {
+            (0..self.owners.len()).find(|seat| self.owners[*seat] == wanted && !taken(seat))
+        };
+        let seat = free(Some(id))
+            .or_else(|| free(None))
+            .or_else(|| (0..self.owners.len()).find(|seat| !taken(seat)));
+        if let Some(seat) = seat {
+            self.owners[seat] = Some(id);
+        }
+        let seat = seat.unwrap_or(0);
+        self.present.insert(id, seat);
+        seat
+    }
+
+    fn leave(&mut self, id: Id) {
+        self.present.remove(&id);
+    }
+}
+
+/// The controls one host pad last sent away from neutral, by name.
 type Held = HashMap<&'static str, PadControl>;
 
-/// What the guest's pad should get for a host event: the controls it stands for, or, when a pad
-/// goes away, neutral for everything still held, since its releases will never come.
-fn forward(held: &mut Held, event: EventType) -> Vec<Command> {
+/// What guest pad `seat` should get for a host event: the controls it stands for, or, when the
+/// host pad goes away, neutral for everything it still held, since its releases will never come.
+fn forward(held: &mut Held, seat: usize, event: EventType) -> Vec<Command> {
+    let to_seat = |control, value| Command::Pad {
+        pad: seat,
+        control,
+        value,
+    };
     if matches!(event, EventType::Disconnected | EventType::Dropped) {
         return held
             .drain()
-            .map(|(_, control)| Command::Pad {
-                control,
-                value: 0.0,
-            })
+            .map(|(_, control)| to_seat(control, 0.0))
             .collect();
     }
-    let commands = translate(event);
-    for command in &commands {
-        if let Command::Pad { control, value } = command {
-            if *value == 0.0 {
+    let commands = translate(event).into_iter();
+    let commands = commands.filter_map(|command| match command {
+        Command::Pad { control, value, .. } => {
+            if value == 0.0 {
                 held.remove(control.name);
             } else {
-                held.insert(control.name, *control);
+                held.insert(control.name, control);
             }
+            Some(to_seat(control, value))
         }
-    }
-    commands
+        _ => None,
+    });
+    commands.collect()
 }
 
 /// Watches the host's gamepads on a thread of its own.
@@ -150,8 +197,9 @@ pub struct HostPads {
 
 impl HostPads {
     /// Starts watching. The events are held until `forward_to` says where they go. The receiver
-    /// says, once it is known, whether a pad was plugged in at start.
-    pub fn watch() -> std::io::Result<(Self, mpsc::Receiver<bool>)> {
+    /// says, once it is known, how many pads the guest gets: `forced`, or one for each pad plugged
+    /// in at start if that is more, up to `MAX_GAMEPADS`.
+    pub fn watch(forced: usize) -> std::io::Result<(Self, mpsc::Receiver<usize>)> {
         let (found, connected) = mpsc::channel();
         let (controller, target) = mpsc::channel::<Arc<Controller>>();
         std::thread::Builder::new()
@@ -162,31 +210,40 @@ impl HostPads {
                     Ok(pads) => pads,
                     Err(err) => {
                         log::warn!("{}", copy::gamepads_unavailable(&err));
-                        let _ = found.send(false);
+                        let _ = found.send(forced);
                         return;
                     }
                 };
                 // Pads already plugged in are announced as connection events from another
-                // thread, a moment after start, so they are waited for before counting; the first
-                // one settles it.
+                // thread, a moment after start, so they are listened for before counting.
                 let settled = Instant::now() + GAMEPAD_SETTLE;
                 while let Some(left) = settled.checked_duration_since(Instant::now()) {
-                    match pads.next_event_blocking(Some(left)) {
-                        Some(event) if event.event == EventType::Connected => break,
-                        Some(_) => {}
-                        None => break,
+                    if pads.next_event_blocking(Some(left)).is_none() {
+                        break;
                     }
                 }
-                let _ = found.send(pads.gamepads().next().is_some());
+                let plugged: Vec<_> = pads.gamepads().map(|(id, _)| id).collect();
+                let count = plugged.len().max(forced).min(MAX_GAMEPADS);
+                let _ = found.send(count);
                 let Ok(controller) = target.recv() else {
                     return;
                 };
-                let mut held = Held::new();
+                // With no guest pad, events still go to the first, which nothing reads.
+                let mut seats = Seats::new(count.max(1));
+                for id in plugged {
+                    seats.seat(id);
+                }
+                let mut held: HashMap<_, Held> = HashMap::new();
                 while let Some(event) = pads.next_event_blocking(None) {
-                    for command in forward(&mut held, event.event) {
+                    let seat = seats.seat(event.id);
+                    let held = held.entry(event.id).or_default();
+                    for command in forward(held, seat, event.event) {
                         if let Err(why) = controller.execute(&command) {
                             log::debug!("{}", copy::window_input_dropped(&why));
                         }
+                    }
+                    if event.event == EventType::Disconnected {
+                        seats.leave(event.id);
                     }
                 }
             })?;
@@ -207,7 +264,7 @@ mod tests {
     fn values(moved: Moved) -> Vec<(&'static str, f64)> {
         let commands = commands(moved);
         let pairs = commands.into_iter().map(|command| match command {
-            Command::Pad { control, value } => (control.name, value),
+            Command::Pad { control, value, .. } => (control.name, value),
             other => panic!("{other:?}"),
         });
         pairs.collect()
@@ -257,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_that_goes_away_lets_go_of_what_it_held() {
+    fn a_pad_that_goes_away_lets_go_of_what_it_held_on_its_own_guest_pad() {
         let mut held = Held::new();
         for button in [Button::South, Button::DPadUp] {
             for command in commands(Moved::Button(button, true)) {
@@ -266,15 +323,39 @@ mod tests {
                 }
             }
         }
-        let mut neutral: Vec<_> = forward(&mut held, EventType::Disconnected)
+        let mut neutral: Vec<_> = forward(&mut held, 1, EventType::Disconnected)
             .into_iter()
             .map(|command| match command {
-                Command::Pad { control, value } => (control.name, value),
+                Command::Pad {
+                    pad,
+                    control,
+                    value,
+                } => (pad, control.name, value),
                 other => panic!("{other:?}"),
             })
             .collect();
-        neutral.sort_by_key(|(name, _)| *name);
-        assert_eq!(neutral, [("a", 0.0), ("haty", 0.0)]);
+        neutral.sort_by_key(|(_, name, _)| *name);
+        assert_eq!(neutral, [(1, "a", 0.0), (1, "haty", 0.0)]);
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn each_host_pad_keeps_a_guest_pad_of_its_own() {
+        let mut seats = Seats::new(3);
+        assert_eq!((seats.seat('a'), seats.seat('b')), (0, 1));
+        assert_eq!(seats.seat('a'), 0);
+        // A newcomer leaves an absent pad's place for it while there is another.
+        seats.leave('a');
+        assert_eq!(seats.seat('c'), 2);
+        assert_eq!(seats.seat('a'), 0);
+        // With none unused, it takes an absent one's.
+        seats.leave('b');
+        assert_eq!(seats.seat('d'), 1);
+        // All in use: shared with the first, and it stays there until unplugged.
+        assert_eq!(seats.seat('b'), 0);
+        seats.leave('c');
+        assert_eq!(seats.seat('b'), 0);
+        seats.leave('b');
+        assert_eq!(seats.seat('b'), 2);
     }
 }
