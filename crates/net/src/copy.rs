@@ -31,7 +31,7 @@ pub fn host_connect_failed(target: &dyn Display, err: &dyn Display) -> String {
     format!("could not reach {target}: {err}")
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn lookup_failed(code: i32) -> String {
     format!("name lookup failed (code {code})")
 }
