@@ -11,7 +11,7 @@ use crate::copy;
 
 /// Beside the program: the release tag it came from, so an up-to-date install is left alone.
 pub const RELEASE_FILE: &str = "proteus.release";
-/// Beside the program: the names of the files an update moved aside, one per line, so the next
+/// Beside the program: the paths of the files an update moved aside, one per line, so the next
 /// start removes those and no other file of the folder.
 const MOVED_LIST: &str = "proteus.moved";
 /// Added to the name of a file an update replaces, while it may still be open; removed at the next start.
@@ -312,13 +312,13 @@ fn download_and_install(archive: &Path, work: &Path, dir: &Path) -> Result<(), S
     install(&folder, dir)
 }
 
-#[cfg(not(target_os = "macos"))]
-/// Copies every file of `from` into `to`. A running program and the libraries it has loaded
+#[cfg(any(test, not(target_os = "macos")))]
+/// Copies every file of `from`, those in its folders too, into `to`; files only `to` has stay. A running program and the libraries it has loaded
 /// (gfxstream's renderer) cannot be overwritten on Windows, so each file being replaced is moved
 /// aside first and put back if its replacement cannot be copied.
 fn install(from: &Path, to: &Path) -> Result<(), String> {
     let mut moved_names = String::new();
-    let done = install_noting(from, to, &mut moved_names);
+    let done = install_noting(from, to, Path::new(""), &mut moved_names);
     // Written even after a failure: what was moved aside before it still has to go.
     if !moved_names.is_empty() {
         let _ = std::fs::write(to.join(MOVED_LIST), &moved_names);
@@ -326,28 +326,38 @@ fn install(from: &Path, to: &Path) -> Result<(), String> {
     done
 }
 
-#[cfg(not(target_os = "macos"))]
-fn install_noting(from: &Path, to: &Path, moved_names: &mut String) -> Result<(), String> {
-    for entry in std::fs::read_dir(from).map_err(|err| err.to_string())? {
-        let source = entry.map_err(|err| err.to_string())?.path();
-        let Some(name) = source.file_name() else {
+/// Copies folder `within` of `from` (all of it for an empty path) to the same place in `to`.
+#[cfg(any(test, not(target_os = "macos")))]
+fn install_noting(
+    from: &Path,
+    to: &Path,
+    within: &Path,
+    moved_names: &mut String,
+) -> Result<(), String> {
+    let mut entries = std::fs::read_dir(from.join(within))
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|err| err.to_string())?;
+    // The release's tag last, so an update that fails part of the way is not taken for done.
+    entries.sort_by_key(|entry| entry.file_name() == RELEASE_FILE);
+    for entry in entries {
+        let source = entry.path();
+        let name = within.join(entry.file_name());
+        let target = to.join(&name);
+        if source.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|err| err.to_string())?;
+            install_noting(from, to, &name, moved_names)?;
             continue;
-        };
-        // shortcut: only the files beside the program are replaced, not folders (keymaps/);
-        // copy those too once a Linux or Windows release has users.
+        }
         if !source.is_file() {
             continue;
         }
-        let target = to.join(name);
         let old = moved_aside(&target);
         let moved = target.exists();
         if moved {
             let _ = std::fs::remove_file(&old);
             std::fs::rename(&target, &old).map_err(|err| err.to_string())?;
-            if let Some(old_name) = old.file_name() {
-                moved_names.push_str(&old_name.to_string_lossy());
-                moved_names.push('\n');
-            }
+            moved_names.push_str(&moved_aside(&name).to_string_lossy());
+            moved_names.push('\n');
         }
         if let Err(err) = std::fs::copy(&source, &target) {
             if moved {
@@ -405,7 +415,7 @@ fn installed(dir: &Path) -> Option<String> {
     Some(tag.trim().to_owned())
 }
 
-/// Removes the files `MOVED_LIST` in `dir` names, and the list. Only plain names in `dir` itself
+/// Removes the files `MOVED_LIST` in `dir` names, and the list. Only paths that stay inside `dir`
 /// are taken, whatever the list says.
 fn remove_moved(dir: &Path) {
     let list = dir.join(MOVED_LIST);
@@ -413,8 +423,10 @@ fn remove_moved(dir: &Path) {
         return;
     };
     for name in names.lines() {
-        let plain = Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
-        if plain && name.ends_with(&format!(".{OLD_EXTENSION}")) {
+        let inside = Path::new(name)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if inside && name.ends_with(&format!(".{OLD_EXTENSION}")) {
             let _ = std::fs::remove_file(dir.join(name));
         }
     }
@@ -509,14 +521,19 @@ mod tests {
         dir
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn install_replaces_files_and_moves_each_replaced_file_aside() {
         let from = scratch("from");
         let to = scratch("to");
         std::fs::write(from.join("proteus.exe"), "new program").unwrap();
         std::fs::write(from.join("kernel-x86_64"), "new kernel").unwrap();
-        std::fs::create_dir(from.join("skipped")).unwrap();
+        std::fs::create_dir_all(from.join("lib/vulkan")).unwrap();
+        std::fs::write(from.join("lib/vulkan/driver"), "new driver").unwrap();
+        std::fs::create_dir(from.join("keymaps")).unwrap();
+        std::fs::write(from.join("keymaps/new.toml"), "added").unwrap();
+        std::fs::create_dir_all(to.join("lib/vulkan")).unwrap();
+        std::fs::write(to.join("lib/vulkan/driver"), "old driver").unwrap();
+        std::fs::write(to.join("lib/mine"), "kept").unwrap();
         let program = to.join("proteus.exe");
         std::fs::write(&program, "old program").unwrap();
         std::fs::write(to.join("kernel-x86_64"), "old kernel").unwrap();
@@ -529,7 +546,9 @@ mod tests {
             .map(str::to_owned)
             .collect();
         listed.sort();
-        assert_eq!(listed, ["kernel-x86_64.old", "proteus.exe.old"]);
+        let driver = Path::new("lib").join("vulkan").join("driver.old");
+        let driver = driver.to_str().unwrap();
+        assert_eq!(listed, ["kernel-x86_64.old", driver, "proteus.exe.old"]);
 
         let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
         assert_eq!(read(program.clone()), "new program");
@@ -537,7 +556,33 @@ mod tests {
         assert_eq!(read(to.join("kernel-x86_64")), "new kernel");
         assert_eq!(read(moved_aside(&to.join("kernel-x86_64"))), "old kernel");
         assert_eq!(read(to.join("mine.txt")), "kept");
-        assert!(!to.join("skipped").exists());
+        assert_eq!(read(to.join("lib/vulkan/driver")), "new driver");
+        assert_eq!(read(to.join("lib/mine")), "kept");
+        assert_eq!(read(to.join("keymaps/new.toml")), "added");
+
+        // The next start clears away what was moved aside, in folders too.
+        remove_moved(&to);
+        assert!(!to.join("lib/vulkan/driver.old").exists());
+        assert!(!moved_aside(&program).exists());
+        assert_eq!(read(to.join("lib/mine")), "kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_that_failed_part_way_does_not_pass_for_installed() {
+        let from = scratch("part-from");
+        let to = scratch("part-to");
+        std::fs::write(from.join(RELEASE_FILE), "v2").unwrap();
+        std::fs::write(to.join(RELEASE_FILE), "v1").unwrap();
+        // A file that cannot be read stops the copying, as a full disk would.
+        let unreadable =
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o0);
+        for name in ["a", "proteus", "z"] {
+            std::fs::write(from.join(name), "new").unwrap();
+            std::fs::set_permissions(from.join(name), unreadable.clone()).unwrap();
+        }
+        assert!(install(&from, &to).is_err());
+        assert_eq!(installed(&to).as_deref(), Some("v1"));
     }
 
     #[test]
@@ -546,7 +591,11 @@ mod tests {
         std::fs::write(dir.join("proteus.exe.old"), "old program").unwrap();
         std::fs::write(dir.join("notes.old"), "the user's").unwrap();
         std::fs::write(dir.join(MOVED_LIST), "proteus.exe.old\n../escape.old\n").unwrap();
+        let outside = dir.with_file_name("escape.old");
+        std::fs::write(&outside, "not ours").unwrap();
         remove_moved(&dir);
+        assert!(outside.exists());
+        std::fs::remove_file(&outside).unwrap();
         assert!(!dir.join("proteus.exe.old").exists());
         assert!(dir.join("notes.old").exists());
         assert!(!dir.join(MOVED_LIST).exists());
