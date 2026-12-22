@@ -81,15 +81,7 @@ jobs:
           scripts/make-app.sh "$name" "$version" .
           ditto -c -k --keepParent Proteus.app "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip"
           shasum -a 256 "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip" > "proteus-${GITHUB_REF_NAME}-macos-arm64-app.zip.sha256"
-          files="proteus libgfxstream_backend.dylib lib64/vulkan/libvulkan.dylib lib64/vulkan/libMoltenVK.dylib
-            README.md hv.entitlements install-google.sh proteus.release kernel-arm64 kernel-arm64.config
-            kernel-arm64.source.txt KERNEL.md apps/aurora-store.apk licenses/Aurora-Store.txt
-            licenses/Aurora-Store-GPL-3.0.txt
-            resize.f2fs shrink-f2fs licenses/f2fs-tools.txt licenses/f2fs-tools-source.txt $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')"
-          scripts/check-package.sh "$name.tar.gz" "$name" $files
-          scripts/check-package.sh "$name-app.zip" Proteus.app/Contents \
-            MacOS/proteus Resources/apps/aurora-store.apk Resources/install-google.sh Resources/licenses/Aurora-Store-GPL-3.0.txt \
-            Resources/resize.f2fs Resources/shrink-f2fs Resources/licenses/f2fs-tools.txt Resources/licenses/f2fs-tools-source.txt
+          scripts/check-macos-package.sh "$name"
       # `proteus update` installs only a package with its signature beside it. The key is the
       # PROTEUS_SIGNING_KEY secret (the PEM file's text); without it the publish job refuses.
       - name: Sign for proteus update

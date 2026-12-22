@@ -82,6 +82,7 @@ COPYFILE_DISABLE=1 tar -czf "$dir.tar.gz" "$dir"
 grep -qx 'CONFIG_VIRTIO_BALLOON=y' "$dir/kernel-arm64.config"
 sh "$repo/scripts/make-app.sh" "$dir" "${tag#v}" "$out" >/dev/null
 ditto -c -k --keepParent "$out/Proteus.app" "$dir-app.zip"
+"$repo/scripts/check-macos-package.sh" "$dir"
 shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
 shasum -a 256 "$dir-app.zip" > "$dir-app.zip.sha256"
 sh "$repo/scripts/sign-release.sh" "$dir.tar.gz" "$dir-app.zip"   # proteus update needs the .sig
