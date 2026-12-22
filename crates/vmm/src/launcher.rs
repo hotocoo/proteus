@@ -134,6 +134,33 @@ pub fn new_args(image: &str, kernel: &str, gpu: bool) -> Vec<String> {
     args
 }
 
+/// Why this build cannot add Google sign-in, if it cannot. The guest has the host's architecture.
+fn google_unavailable(arm64: bool, installer: bool) -> Option<&'static str> {
+    if !arm64 {
+        Some(text::GOOGLE_NEEDS_ARM64)
+    } else if !installer {
+        Some(text::ADD_GOOGLE_NO_SCRIPT)
+    } else {
+        None
+    }
+}
+
+/// `google_unavailable` for this build, looked up once: it is asked every frame.
+fn no_google() -> Option<&'static str> {
+    static WHY: std::sync::LazyLock<Option<&'static str>> = std::sync::LazyLock::new(|| {
+        google_unavailable(
+            cfg!(target_arch = "aarch64"),
+            config::bundled(config::GOOGLE_INSTALLER).is_some(),
+        )
+    });
+    *WHY
+}
+
+/// Play Protect needs Google's apps, which only an ARM guest can have (with or without our script).
+fn no_play_protect() -> Option<&'static str> {
+    (!cfg!(target_arch = "aarch64")).then_some(text::GOOGLE_NEEDS_ARM64)
+}
+
 /// Runs the release's Google installer on the running instance `name`; blocks until it is done.
 fn add_google(name: &str) -> Result<(), String> {
     let (_, script) = config::bundled(config::GOOGLE_INSTALLER)
@@ -672,20 +699,22 @@ impl Launcher {
                     .take()
                     .or(start_stop(ui, &name, entry.running, starting));
                 if entry.running {
-                    let idle = self.adding_google.is_none();
+                    let idle = self.adding_google.is_none() && no_google().is_none();
                     if ui
                         .add_enabled(idle, egui::Button::new(text::ADD_GOOGLE))
                         .on_hover_text(text::ADD_GOOGLE_HINT)
+                        .on_disabled_hover_text(no_google().unwrap_or_default())
                         .clicked()
                     {
                         act = Some((name.clone(), Act::AddGoogle));
                     }
                     if ui
                         .add_enabled(
-                            self.play_protect_job.is_none(),
+                            self.play_protect_job.is_none() && no_play_protect().is_none(),
                             egui::Button::new(text::PLAY_PROTECT),
                         )
                         .on_hover_text(text::PLAY_PROTECT_HINT)
+                        .on_disabled_hover_text(no_play_protect().unwrap_or_default())
                         .clicked()
                     {
                         act = Some((name.clone(), Act::PlayProtect));
@@ -1163,15 +1192,20 @@ fn card(ui: &mut Ui, entry: &Entry, lit: bool, starting: bool) -> Option<(String
                 egui::Popup::menu(&more).show(|ui| {
                     if entry.running {
                         if ui
-                            .button(text::ADD_GOOGLE)
+                            .add_enabled(no_google().is_none(), egui::Button::new(text::ADD_GOOGLE))
                             .on_hover_text(text::ADD_GOOGLE_HINT)
+                            .on_disabled_hover_text(no_google().unwrap_or_default())
                             .clicked()
                         {
                             act = Some((name.clone(), Act::AddGoogle));
                         }
                         if ui
-                            .button(text::PLAY_PROTECT)
+                            .add_enabled(
+                                no_play_protect().is_none(),
+                                egui::Button::new(text::PLAY_PROTECT),
+                            )
                             .on_hover_text(text::PLAY_PROTECT_HINT)
+                            .on_disabled_hover_text(no_play_protect().unwrap_or_default())
                             .clicked()
                         {
                             act = Some((name.clone(), Act::PlayProtect));
@@ -1639,6 +1673,19 @@ mod tests {
             "Advanced comes into view: {after}"
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn google_sign_in_needs_an_arm_guest_and_the_installer() {
+        assert_eq!(google_unavailable(true, true), None);
+        assert_eq!(
+            google_unavailable(true, false),
+            Some(text::ADD_GOOGLE_NO_SCRIPT)
+        );
+        assert_eq!(
+            google_unavailable(false, true),
+            Some(text::GOOGLE_NEEDS_ARM64)
+        );
     }
 
     #[test]
