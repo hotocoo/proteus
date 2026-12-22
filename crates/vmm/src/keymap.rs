@@ -57,7 +57,7 @@
 use serde::Deserialize;
 use toml::Value;
 
-use crate::config::{KEYMAP_HUD_ASPECT, MAX_KMH};
+use crate::config::{KEYMAP_ANCHOR_ZONES, KEYMAP_HUD_ASPECT, MAX_KMH};
 use crate::copy;
 use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
 use crate::orientation::any_way_up;
@@ -385,7 +385,8 @@ fn circle(center: [u32; 2], radius: u32, display: (u32, u32)) -> Result<(u32, u3
 /// Converts a map that names the `size` it was made for to a panel of `panel` pixels, held the way
 /// the size is. Games size their controls by the screen's short side (by the long side on screens
 /// narrower than `KEYMAP_HUD_ASPECT`) and pin them to the nearest edge or the middle, so each
-/// position keeps its scaled distance from the third of the screen it is in. A map without a size,
+/// position keeps its scaled distance from the edge or middle of its third of the screen; the
+/// mouse's look sensitivity, which is in pixels, scales with them. A map without a size,
 /// or already of this one, is left as it is.
 // shortcut: assumes the game draws into the whole panel; a window resized to another shape
 // (`wm size`) letterboxes inside it. Convert to `fill::shown_rect` and reload if that matters.
@@ -421,9 +422,9 @@ pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
         (short, made_short)
     };
     let along = |at: i64, from: i64, to: i64| {
-        if 3 * at < from {
+        if KEYMAP_ANCHOR_ZONES * at < from {
             (at * num).div_euclid(den)
-        } else if 3 * at > 2 * from {
+        } else if KEYMAP_ANCHOR_ZONES * at > (KEYMAP_ANCHOR_ZONES - 1) * from {
             (to * den - (from - at) * num).div_euclid(den)
         } else {
             (to * den + (2 * at - from) * num).div_euclid(2 * den)
@@ -462,6 +463,17 @@ pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
                     _ => {}
                 }
             }
+        }
+    }
+    if let Some(Value::Table(look)) = map.get_mut("look") {
+        let sensitivity = look
+            .entry("sensitivity")
+            .or_insert(Value::Float(DEFAULT_SENSITIVITY));
+        let number = sensitivity
+            .as_float()
+            .or_else(|| sensitivity.as_integer().map(|whole| whole as f64));
+        if let Some(number) = number {
+            *sensitivity = Value::Float(number * num as f64 / den as f64);
         }
     }
     map.insert("size".to_owned(), vec![target.0, target.1].into());
@@ -1464,6 +1476,7 @@ mod tests {
         // 16:9 scales by the short side; 4:3 is narrower, so by the long one.
         let expected = "size = [1280, 720]\n[[tap]]\nkey = \"KeyB\"\nat = [1155, 43]\n\
                         then = [[640, 360]]\n[look]\ncenter = [250, 538]\nradius = 200\n\
+                        sensitivity = 0.6666666666666666\n\
                         [zoom]\ncenter = [640, 333]\nspread = 133\nstep = 40\n";
         assert_eq!(fitted((720, 1280)), toml::from_str(expected).unwrap());
         let narrow = fitted((1440, 1080));
@@ -1475,10 +1488,13 @@ mod tests {
 
     #[test]
     fn the_presets_load_on_any_screen() {
-        let presets = [
-            include_str!("../../../assets/keymaps/presets/com.kurogame.wutheringwaves.global.toml"),
-            include_str!("../../../assets/keymaps/presets/com.levelinfinite.sgameGlobal.toml"),
-        ];
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps/presets");
+        let presets: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(!presets.is_empty());
         let panels = [
             crate::config::DEFAULT_DISPLAY,
             (1080, 1920),
@@ -1488,13 +1504,13 @@ mod tests {
             (480, 800),
         ];
         for text in presets {
-            let file: File = toml::from_str(text).unwrap();
+            let file: File = toml::from_str(&text).unwrap();
             assert!(
                 file.size.is_some(),
                 "a preset says which screen it was made for"
             );
             for panel in panels {
-                Mapper::parse(text, panel).unwrap_or_else(|why| panic!("{panel:?}: {why}"));
+                Mapper::parse(&text, panel).unwrap_or_else(|why| panic!("{panel:?}: {why}"));
             }
         }
     }
