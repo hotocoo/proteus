@@ -186,8 +186,9 @@ impl Editor {
                 .size()
                 .and_then(|_| self.map.text_for(panel, self.logical).ok()),
         };
-        self.logical = logical;
         let Some(text) = source else {
+            // No size: the positions are the panel's whatever its shape.
+            self.logical = logical;
             return;
         };
         if let Ok(map) = MapFile::parse(&text, panel, logical) {
@@ -197,6 +198,7 @@ impl Editor {
             }
             self.source = Some((map.clone(), text));
             self.map = map;
+            self.logical = logical;
         }
     }
 
@@ -831,12 +833,12 @@ mod tests {
         let saved = std::fs::read_to_string(&path).unwrap();
         let at = |logical| MapFile::parse(&saved, panel, logical).unwrap().tap[0].at;
         assert_eq!(at(narrow), [1860, 1000]);
-        assert_eq!(at(None), [2340, 1000]);
+        assert_eq!(at(None), [2320, 973]);
         let mut again = Editor::open(&path, panel, narrow).unwrap();
         assert_eq!(again.map, editor.map);
         // The window changes shape while the editor is open.
         again.reshape(None);
-        assert_eq!(again.map.tap[0].at, [2340, 1000]);
+        assert_eq!(again.map.tap[0].at, [2320, 973]);
         assert!(
             !again.keeps_open(),
             "moving with the window is not a change"
@@ -866,5 +868,77 @@ mod tests {
             assert_eq!((map.size(), map.tap[0].at), (size, [2000, 900]));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_in_one_shape_after_another_does_not_move_the_map() {
+        let dir = std::env::temp_dir().join(format!("keyedit-drift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("map.toml");
+        // A landscape screen with a 4:3 and a square middle, on panels held either way.
+        for (panel, logical) in [
+            ((2400, 1080), (1440, 1080)),
+            ((2400, 1080), (1080, 1080)),
+            ((1080, 2400), (1080, 1080)),
+        ] {
+            let text = "size = [2400, 1080]\n[[stick]]\nup = \"KeyW\"\ndown = \"KeyS\"\n\
+                        left = \"KeyA\"\nright = \"KeyD\"\ncenter = [2300, 1000]\nradius = 64\n";
+            std::fs::write(&path, text).unwrap();
+            let save = |logical| {
+                let mut editor = Editor::open(&path, panel, logical).unwrap();
+                editor.picture = Some((2400, 1080));
+                editor.save().unwrap();
+                editor.map
+            };
+            let first = save(Some(logical));
+            save(Some(logical));
+            save(None);
+            let again = save(Some(logical));
+            // Positions are whole pixels: converting there and back may lose one.
+            let (was, is) = (&first.stick[0], &again.stick[0]);
+            let near = |a: u32, b: u32| a.abs_diff(b) <= 1;
+            assert!(
+                near(was.center[0], is.center[0])
+                    && near(was.center[1], is.center[1])
+                    && near(was.radius, is.radius),
+                "{panel:?} {logical:?}: {was:?} {is:?}"
+            );
+            assert_eq!(save(None).size(), Some((2400, 1080)));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_maps_first_marker_records_the_screen_as_held() {
+        for picture in [(400, 200), (200, 400)] {
+            let editor = Editor {
+                path: PathBuf::new(),
+                map: MapFile::default(),
+                waiting: Waiting::TapPlace,
+                status: String::new(),
+                panel: (400, 200),
+                logical: None,
+                picture: None,
+                source: None,
+                opened: String::new(),
+            };
+            let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0));
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(200.0, 200.0))
+                .build_ui_state(
+                    move |ui, editor: &mut Editor| editor.overlay(ui, rect, picture),
+                    editor,
+                );
+            harness.run();
+            let at = Pos2::new(20.0, 20.0);
+            harness.hover_at(at);
+            harness.run();
+            harness.drag_at(at);
+            harness.run();
+            harness.drop_at(at);
+            harness.run();
+            assert_eq!(harness.state().map.tap.len(), 1);
+            assert_eq!(harness.state().map.size(), Some(picture));
+        }
     }
 }

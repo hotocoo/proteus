@@ -437,10 +437,9 @@ pub fn unfit(map: &mut toml::Table, panel: (u32, u32), logical: Option<(u32, u32
         _ => Ok(()),
     });
     if all.is_ok() {
-        moved.insert(
-            "size".to_owned(),
-            vec![i64::from(width), i64::from(height)].into(),
-        );
+        let marked = width == height && made.0 > made.1;
+        let size = vec![i64::from(width) + i64::from(marked), i64::from(height)];
+        moved.insert("size".to_owned(), size.into());
         *map = moved;
     }
 }
@@ -466,6 +465,12 @@ pub fn fit(
         return Err(copy::keymap_bad_size(made.0, made.1));
     }
     let landscape = made.0 > made.1;
+    // A square screen held landscape is written a pixel wider than high (see `unfit`).
+    let made = if made.0 == made.1 + 1 {
+        (made.1, made.1)
+    } else {
+        made
+    };
     let (full, (left, top, width, height)) = crate::fill::held_rect(panel, logical, landscape);
     let full = (i64::from(full.0), i64::from(full.1));
     let target = (i64::from(width), i64::from(height));
@@ -478,15 +483,11 @@ pub fn fit(
     } else {
         (target.1, target.0)
     };
+    // Controls are as large as the short side, or what a `KEYMAP_HUD_ASPECT` screen as long as
+    // this one would have: the same rule for both screens, so that converting back is the same.
     let (wide, narrow) = KEYMAP_HUD_ASPECT;
-    let made_short = made.0.min(made.1);
-    let design = made.0.max(made.1).min(made_short * wide / narrow);
-    // The scale, as a fraction: the smaller of short side to short side and long to design.
-    let (num, den) = if long * made_short < short * design {
-        (long, design)
-    } else {
-        (short, made_short)
-    };
+    let num = (short * wide).min(long * narrow);
+    let den = (made.0.min(made.1) * wide).min(made.0.max(made.1) * narrow);
     let along = |at: i64, from: i64, to: i64| {
         if KEYMAP_ANCHOR_ZONES * at < from {
             (at * num).div_euclid(den)
