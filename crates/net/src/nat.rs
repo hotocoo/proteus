@@ -1541,7 +1541,6 @@ mod tests {
         assert!(reachable(&cfg, dst(lan)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_host_has_a_loopback_address_among_its_own() {
         assert!(host_ipv4s().unwrap().contains(&Ipv4Addr::LOCALHOST));

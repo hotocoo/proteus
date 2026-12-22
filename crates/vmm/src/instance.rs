@@ -424,6 +424,16 @@ mod tests {
         dir
     }
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_host_tells_the_free_space_of_a_folder_that_exists() {
+        let dir = scratch("free");
+        assert_eq!(free_bytes(&dir), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(free_bytes(&dir).unwrap() > 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_wipe_takes_the_data_and_what_an_earlier_wipe_left() {
         let root = scratch("wipe");

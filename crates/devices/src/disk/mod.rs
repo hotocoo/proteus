@@ -824,9 +824,10 @@ mod tests {
         assert!(unless_unsupported(io::Error::from_raw_os_error(libc::EIO)).is_err());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[test]
     fn discard_frees_only_whole_blocks_of_writable_files_and_keeps_every_other_byte() {
+        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         const BLOCK: usize = PUNCH_BLOCK as usize;
         const MEMORY_LEN: u64 = 1000;
@@ -839,6 +840,7 @@ mod tests {
         let b = TempFile::new(&bytes(2 * BLOCK, 0x33));
         let a_file = a.open(true);
         a_file.sync_all().unwrap();
+        #[cfg(unix)]
         let blocks_before = a_file.metadata().unwrap().blocks();
         let mut disk = Disk::default();
         disk.push(MEMORY_LEN, Source::Memory(vec![7; MEMORY_LEN as usize]));
@@ -873,6 +875,7 @@ mod tests {
             read(&mut disk, &mem, 0, MEMORY_LEN as usize).unwrap(),
             vec![7; 1000]
         );
+        #[cfg(unix)]
         assert!(a.open(false).metadata().unwrap().blocks() < blocks_before);
     }
 }
