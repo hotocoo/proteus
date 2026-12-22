@@ -92,19 +92,24 @@ pub fn playing_time(frames: &[u8]) -> Duration {
     Duration::from_secs((frames.len() / BYTES_PER_FRAME) as u64) / SAMPLE_RATE
 }
 
-impl AudioSink for Silence {
-    fn play(&mut self, frames: &[u8]) {
-        let lasts = playing_time(frames);
+impl Silence {
+    /// Takes sound that `lasts` this long, at `now`; returns how long to wait before the next.
+    fn take(&mut self, now: Instant, lasts: Duration) -> Duration {
         // After a pause the clock starts again from now, not from where it stopped. Running a
         // little behind is not a pause: each sleep overshoots by a few milliseconds, and starting
         // from now every time added that to every period (21.3 ms periods took 24.6 ms, sound ran
         // 15% slow and Android dropped what did not fit). That is made up from the next sleep.
-        let now = Instant::now();
         if now > self.played_until + SILENCE_PAUSE {
             self.played_until = now;
         }
         self.played_until += lasts;
-        thread::sleep(self.played_until.saturating_duration_since(now));
+        self.played_until.saturating_duration_since(now)
+    }
+}
+
+impl AudioSink for Silence {
+    fn play(&mut self, frames: &[u8]) {
+        thread::sleep(self.take(Instant::now(), playing_time(frames)));
     }
 }
 
@@ -630,26 +635,25 @@ mod tests {
         silence.play(&tenth_of_a_second);
         let took = before.elapsed();
         assert!(took >= Duration::from_millis(95), "{took:?}");
-        assert!(took < Duration::from_millis(400), "{took:?}");
     }
 
     #[test]
-    fn silence_keeps_time_over_many_short_periods() {
-        // 50 periods of 1024 frames: 1.07 s of sound. Oversleeping must not add up: when it did, this
-        // ran 15% (160 ms) over. The last sleep alone runs up to 35 ms over on a busy CI machine.
-        let mut silence = Silence::default();
-        let period = vec![0u8; 1024 * BYTES_PER_FRAME];
-        let before = Instant::now();
+    fn silence_keeps_time_over_many_short_periods_and_starts_afresh_after_a_pause() {
+        // On a clock of the test's own: a busy machine's sleeps say nothing about the sums.
+        let period = playing_time(&vec![0u8; 1024 * BYTES_PER_FRAME]);
+        let oversleep = Duration::from_millis(3);
+        let start = Instant::now();
+        let mut silence = Silence {
+            played_until: start,
+        };
+        let mut now = start;
         for _ in 0..50 {
-            silence.play(&period);
+            now += silence.take(now, period) + oversleep;
         }
-        let took = before.elapsed();
-        let sound = playing_time(&period) * 50;
-        assert!(took >= sound, "{took:?}");
-        assert!(
-            took < sound + Duration::from_millis(100),
-            "{took:?} for {sound:?}"
-        );
+        assert_eq!(now - start, period * 50 + oversleep);
+        // The time nothing played is not caught up on.
+        now += SILENCE_PAUSE * 2;
+        assert_eq!(silence.take(now, period), period);
     }
 
     #[test]
