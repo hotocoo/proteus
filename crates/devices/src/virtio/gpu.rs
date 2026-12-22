@@ -663,7 +663,7 @@ fn drain_control(
             }
         }
         // Re-arming reports commands that slipped in after the last pop; go round again for those.
-        if !queue.enable_notification(mem)? {
+        if !super::rearm(queue, mem)? {
             return Ok(used_any);
         }
     }
@@ -1539,6 +1539,10 @@ mod tests {
             !drain_control(&mut queue, &mem, &mut display, MODE, &irq).unwrap(),
             "nothing left"
         );
+
+        // An index the guest cannot have reached: an error, not a round that never ends.
+        mock.avail().idx().store(2 * QUEUE_LEN);
+        assert!(drain_control(&mut queue, &mem, &mut display, MODE, &irq).is_err());
     }
 
     #[test]

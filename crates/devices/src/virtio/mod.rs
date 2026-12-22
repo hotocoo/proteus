@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use virtio_bindings::virtio_mmio::{VIRTIO_MMIO_INT_CONFIG, VIRTIO_MMIO_INT_VRING};
 pub use virtio_queue::Queue;
+use virtio_queue::{QueueOwnedT, QueueT};
 use vm_memory::GuestMemoryMmap;
 
 use crate::{InterruptLine, copy};
@@ -79,6 +80,19 @@ pub fn copy_config(config: &[u8], offset: u64, data: &mut [u8]) {
             .copied()
             .unwrap_or(0);
     }
+}
+
+/// Lets the guest kick `queue` again once the device has emptied it. Returns whether a request
+/// slipped in before that, which no kick will announce: the caller goes round again for it.
+///
+/// An available index the guest cannot have reached honestly is an error, not "go round again":
+/// nothing can be popped then, and the worker would spin for good, deaf to a reset.
+fn rearm(queue: &mut Queue, mem: &GuestMemoryMmap) -> Result<bool, virtio_queue::Error> {
+    let more = queue.enable_notification(mem)?;
+    if more {
+        queue.iter(mem)?;
+    }
+    Ok(more)
 }
 
 pub trait VirtioDevice: Send {

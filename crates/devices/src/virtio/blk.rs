@@ -303,7 +303,7 @@ fn drain(
             irq.signal_used();
         }
         // Re-arming reports requests that slipped in after the last pop; go round again for those.
-        if !queue.enable_notification(mem)? {
+        if !super::rearm(queue, mem)? {
             return Ok(());
         }
     }
@@ -923,5 +923,29 @@ mod tests {
             assert!(matches!(block.state, State::Idle(_)));
             mem.write_slice(&[0; 512], GuestAddress(DATA_AT)).unwrap();
         }
+    }
+
+    #[test]
+    fn an_impossible_available_index_does_not_keep_the_worker_from_stopping() {
+        let image = TempImage::new();
+        let mut block = Block::new(DiskImage::open(&image.0, true, "").unwrap());
+        let mem = memory();
+        let mock = MockSplitQueue::new(&mem, QUEUE_LEN);
+        mock.avail().idx().store(QUEUE_LEN + 1);
+        block
+            .activate(Activate {
+                mem: mem.clone(),
+                queues: vec![mock.create_queue().unwrap()],
+                irq: VirtioInterrupt::new(Arc::new(LineLog::default())),
+                features: 0,
+            })
+            .unwrap();
+        block.queue_notify(0);
+        let (stopped, wait) = mpsc::channel();
+        thread::spawn(move || {
+            block.reset();
+            let _ = stopped.send(());
+        });
+        assert!(wait.recv_timeout(WORKER_TIMEOUT).is_ok(), "reset hangs");
     }
 }
