@@ -1248,8 +1248,8 @@ pub mod gui {
     pub const SOUND_OFF: &str = "No sound card";
     pub const GAMEPAD: &str = "Gamepads";
     pub const GAMEPAD_AUTO: &str = "If plugged in";
-    pub const GAMEPADS_HINT: &str = "One for each player. Choose a number to plug gamepads in while Android runs; one too \
-         many moves the first player.";
+    pub const GAMEPADS_HINT: &str = "One for each player. \"If plugged in\" adds and removes them as you plug gamepads in \
+         and out; a number keeps that many there.";
     pub fn gamepads_always(count: usize) -> String {
         format!("Always {count}")
     }

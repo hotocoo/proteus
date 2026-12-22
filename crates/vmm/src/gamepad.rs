@@ -3,7 +3,10 @@
 //! Each host pad gets a guest pad of its own, and the same one again when it is plugged back in.
 //! A pad is known by its model, since not every system gives a replugged one its old number, so
 //! two alike that are both away may come back in each other's places.
-//! The guest's pads are fixed at boot; host pads beyond their number drive the first.
+//! The guest's virtio devices are fixed at boot, so when pads come and go by themselves the guest
+//! gets `MAX_GAMEPADS` spare ones, each absent until a host pad takes it, and absent again once that
+//! pad is unplugged (Android then sees it unplugged, as on a phone). A forced number of pads is
+//! always there. Host pads beyond the guest's number drive the first.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -155,14 +158,24 @@ impl<Id: Copy + Eq + Hash, Model: Copy + Eq> Seats<Id, Model> {
         seat
     }
 
+    /// Whether a host pad that is plugged in drives guest pad `seat`.
+    fn taken(&self, seat: usize) -> bool {
+        self.present.values().any(|used| *used == seat)
+    }
+
     fn leave(&mut self, id: Id) {
         self.present.remove(&id);
     }
 }
 
-/// How many guest pads there are for this many host pads plugged in and this many forced.
+/// How many guest pad devices there are for this many host pads plugged in and this many forced.
+/// With none forced they are spares, there to be taken, so all of them.
 fn guest_pads(plugged: usize, forced: usize) -> usize {
-    plugged.max(forced).min(MAX_GAMEPADS)
+    if forced == 0 {
+        MAX_GAMEPADS
+    } else {
+        plugged.max(forced).min(MAX_GAMEPADS)
+    }
 }
 
 /// The controls one host pad last sent away from neutral, by name.
@@ -176,7 +189,7 @@ fn forward(held: &mut Held, seat: usize, event: EventType) -> Vec<Command> {
         control,
         value,
     };
-    if matches!(event, EventType::Disconnected | EventType::Dropped) {
+    if event == EventType::Disconnected {
         return held
             .drain()
             .map(|(_, control)| to_seat(control, 0.0))
@@ -204,8 +217,7 @@ pub struct HostPads {
 
 impl HostPads {
     /// Starts watching. The events are held until `forward_to` says where they go. The receiver
-    /// says, once it is known, how many pads the guest gets: `forced`, or one for each pad plugged
-    /// in at start if that is more, up to `MAX_GAMEPADS`.
+    /// says, once it is known, how many pad devices the guest gets: see `guest_pads`.
     pub fn watch(forced: usize) -> std::io::Result<(Self, mpsc::Receiver<usize>)> {
         let (found, connected) = mpsc::channel();
         let (controller, target) = mpsc::channel::<Arc<Controller>>();
@@ -235,14 +247,25 @@ impl HostPads {
                 let Ok(controller) = target.recv() else {
                     return;
                 };
-                // With no guest pad, events still go to the first, which nothing reads.
-                let mut seats = Seats::new(count.max(1));
+                let mut seats = Seats::new(count);
+                // Forced pads are always there; spares only while a host pad drives them.
+                let show = |seats: &Seats<_, _>, seat: usize| {
+                    if let Some(guest) = controller.gamepads.as_ref().filter(|_| forced == 0) {
+                        guest[seat].set_present(seats.taken(seat));
+                    }
+                };
                 for id in plugged {
-                    seats.seat(id, pads.gamepad(id).uuid());
+                    let seat = seats.seat(id, pads.gamepad(id).uuid());
+                    show(&seats, seat);
                 }
                 let mut held: HashMap<_, Held> = HashMap::new();
                 while let Some(event) = pads.next_event_blocking(None) {
+                    // An event gilrs filtered out says nothing about the pad.
+                    if event.event == EventType::Dropped {
+                        continue;
+                    }
                     let seat = seats.seat(event.id, pads.gamepad(event.id).uuid());
+                    show(&seats, seat);
                     let held = held.entry(event.id).or_default();
                     for command in forward(held, seat, event.event) {
                         if let Err(why) = controller.execute(&command) {
@@ -251,6 +274,7 @@ impl HostPads {
                     }
                     if event.event == EventType::Disconnected {
                         seats.leave(event.id);
+                        show(&seats, seat);
                     }
                 }
             })?;
@@ -347,9 +371,9 @@ mod tests {
     }
 
     #[test]
-    fn the_guest_lists_only_pads_that_are_plugged_in_or_forced() {
-        assert_eq!(guest_pads(0, 0), 0);
-        assert_eq!(guest_pads(2, 0), 2);
+    fn spare_pad_devices_are_all_there_and_forced_ones_as_many_as_asked_or_plugged() {
+        assert_eq!(guest_pads(0, 0), MAX_GAMEPADS);
+        assert_eq!(guest_pads(3, 2), 3);
         assert_eq!(guest_pads(0, 1), 1);
         assert_eq!(guest_pads(MAX_GAMEPADS + 2, 0), MAX_GAMEPADS);
     }
@@ -371,8 +395,12 @@ mod tests {
         // All in use: shared with the first, and it stays there until unplugged.
         assert_eq!(seats.seat(5, 'y'), 0);
         seats.leave(2);
+        assert!(!seats.taken(2));
         assert_eq!(seats.seat(5, 'y'), 0);
+        seats.leave(3);
+        assert!(seats.taken(0), "still shared");
         seats.leave(5);
-        assert_eq!(seats.seat(6, 'y'), 2);
+        assert!(!seats.taken(0));
+        assert_eq!(seats.seat(6, 'y'), 0);
     }
 }

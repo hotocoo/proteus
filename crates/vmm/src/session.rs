@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use devices::virtio::input::InputHandle;
 
 use crate::VmmError;
-use crate::config::{Config, GamepadMode};
+use crate::config::{Config, GamepadMode, MAX_GAMEPADS};
 use crate::ctl::{self, Controller};
 use crate::frames::{self, Screen};
 use crate::input::Touch;
@@ -87,8 +87,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// How many gamepads the guest gets: the forced ones, or one for each host pad plugged in at
-    /// start if that is more. Waits for the host's answer the first time.
+    /// How many gamepad devices the guest gets: the forced ones (more if more host pads are plugged
+    /// in at start), or with none forced all of them as spares. Waits for the host's answer the first time.
     pub fn gamepad_count(&self) -> usize {
         if self.controller.gamepads.is_none() {
             return 0;
@@ -141,8 +141,7 @@ impl Session {
                 Some(crate::gamepad::HostPads::watch(pads_forced).map_err(VmmError::Thread)?)
             }
         };
-        // Whether a host pad is there is found out while the machine is being built; the guest
-        // only gets the device if one is.
+        // What the host pads call for is found out while the machine is being built.
         #[cfg(host_board)]
         let (pads, pads_found) = match pads {
             Some((pads, found)) => (Some(pads), Some(Mutex::new(Some(found)))),
@@ -151,7 +150,12 @@ impl Session {
         #[cfg(not(host_board))]
         let pads_found = None;
         if config.gamepad == GamepadMode::Always || pads_found.is_some() {
-            controller.gamepads = Some(Default::default());
+            let pads: [InputHandle; MAX_GAMEPADS] = Default::default();
+            // Spares are absent until the watcher finds a host pad for them.
+            if config.gamepad == GamepadMode::Auto {
+                pads.iter().for_each(|pad| pad.set_present(false));
+            }
+            controller.gamepads = Some(pads);
         }
         let targets: Vec<_> = config
             .sync

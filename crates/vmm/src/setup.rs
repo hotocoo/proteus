@@ -20,7 +20,11 @@ use crate::config::{
     SHADER_CACHE_BYTES, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
-use crate::session::PowerSwitch;
+use crate::ctl::Controller;
+#[cfg(target_arch = "aarch64")]
+use arch::aarch64::layout::virtio_mmio_base;
+#[cfg(target_arch = "x86_64")]
+use arch::x86_64::layout::virtio_mmio_base;
 
 /// Prints `1` once Android has finished booting.
 const BOOT_COMPLETED: &str = "getprop sys.boot_completed";
@@ -424,8 +428,7 @@ fn apps_dir() -> Option<PathBuf> {
 /// `data` is the instance's Android data folder, where installed bundled apps are noted;
 /// `wanted_data` the size, in bytes, its data partition is set to.
 pub fn spawn(
-    adb_port: Arc<AtomicU16>,
-    power: Arc<PowerSwitch>,
+    controller: Arc<Controller>,
     done: Arc<AtomicBool>,
     keep_log_stream: bool,
     reset_shape: bool,
@@ -435,9 +438,10 @@ pub fn spawn(
     std::thread::Builder::new()
         .name(copy::SETUP_THREAD.into())
         .spawn(move || {
+            let (adb_port, power) = (&controller.adb_port, &controller.power);
             while !done.load(Ordering::SeqCst) {
                 let boot = power.boot();
-                let Some(port) = booted(&adb_port, &done) else {
+                let Some(port) = booted(adb_port, &done) else {
                     return;
                 };
                 set_up(
@@ -451,7 +455,18 @@ pub fn spawn(
                 // Booting reads gigabytes the cache keeps; dropped now, not a minute later.
                 let mut trimmed = std::time::Instant::now() - CACHE_TRIM_PERIOD;
                 let mut written_back = std::time::Instant::now();
+                // Which gamepads the guest was last told are there.
+                let mut shown = None;
                 while !done.load(Ordering::SeqCst) && !power.wait_for(boot, SETUP_POLL) {
+                    let present = controller.pads_present();
+                    if !present.is_empty() && shown.as_ref() != Some(&present) {
+                        match adb::output(port, &pad_sync(&present)) {
+                            // A slot that could not be changed is tried again.
+                            Ok(printed) if printed.trim().is_empty() => shown = Some(present),
+                            Ok(printed) => log::debug!("{}", copy::setup_failed(&printed.trim())),
+                            Err(err) => log::debug!("{}", copy::setup_failed(&err)),
+                        }
+                    }
                     if written_back.elapsed() >= ZRAM_WRITEBACK_PERIOD {
                         written_back = std::time::Instant::now();
                         if let Err(err) = adb::output(port, ZRAM_WRITEBACK) {
@@ -469,6 +484,25 @@ pub fn spawn(
                 }
             }
         })
+}
+
+/// Binds the guest's driver to each gamepad slot that is now present, and unbinds it from each
+/// that is not. A slot's platform device is named for its address where a device tree describes
+/// it (`/proc/iomem` does not list an unbound one of those); one from the x86 command line is
+/// numbered instead, so it is looked up there by address (not yet tried on an x86_64 guest).
+fn pad_sync(present: &[bool]) -> String {
+    let wanted: Vec<_> = crate::input::gamepad_slots()
+        .zip(present)
+        .map(|(slot, there)| format!("{:x}:{}", virtio_mmio_base(slot), u8::from(*there)))
+        .collect();
+    format!(
+        "su 0 sh -c 'r=/sys/bus/platform/drivers/virtio-mmio; for p in {}; do \
+         d=${{p%:*}}.virtio_mmio; [ -e /sys/bus/platform/devices/$d ] || {{ \
+         d=$(grep -m1 \"^ *0*${{p%:*}}-\" /proc/iomem); d=${{d##* }}; }}; [ -n \"$d\" ] || continue; \
+         if [ -e $r/$d ]; then [ ${{p#*:}} = 1 ] || echo $d > $r/unbind || echo failed; \
+         else [ ${{p#*:}} = 0 ] || echo $d > $r/bind || echo failed; fi; done'",
+        wanted.join(" ")
+    )
 }
 
 /// Waits until Android has booted and gives its adb port, or `None` once `done` is set.
@@ -875,6 +909,15 @@ mod tests {
         );
         assert_eq!(parse_growth(""), None);
         assert_eq!(parse_growth("adbd not ready\n"), None);
+    }
+
+    #[test]
+    fn each_gamepad_slot_is_told_whether_its_pad_is_there() {
+        let script = pad_sync(&[true, false]);
+        let slot = |slot| format!("{:x}", virtio_mmio_base(slot));
+        let mut slots = crate::input::gamepad_slots().map(slot);
+        let (first, second) = (slots.next().unwrap(), slots.next().unwrap());
+        assert!(script.contains(&format!("for p in {first}:1 {second}:0; do")));
     }
 
     #[test]

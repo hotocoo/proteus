@@ -247,12 +247,14 @@ Protect** and register the device ID it shows with Google, or the Play Store ref
 
 ### Gamepads
 
-Each gamepad plugged into this machine when `proteus` starts becomes a gamepad of its own in
-Android, up to four, so two-player games on one screen see two controllers. Devices are fixed when
-the guest boots: a pad plugged in later takes a guest pad whose own pad is away, or else drives the
-first one, as one too many does. Restart to give it its own, or start with `--gamepads <n>` to always
-have `n` (`--gamepad` for one, `--no-gamepad` for none), or choose it under Controls in the launcher. A pad plugged back in gets the guest pad it
-had where that is still free. `proteus ctl <socket> pad 2 a down` moves the second pad. Android gives out its own controller
+Each gamepad plugged into this machine becomes a gamepad of its own in Android, up to four, so
+two-player games on one screen see two controllers. It can be plugged in before or after Android
+starts, and shows up a few seconds later. While none is plugged in, Android has none, so games keep
+their touch controls. Unplugging one (or a wireless one going to sleep) removes it from Android too,
+and it gets the same guest pad when it is back, where that is still free. A fifth drives the first.
+Start with `--gamepads <n>` to always have `n` (`--gamepad` for one; host pads beyond that drive the
+first), or `--no-gamepad` for none, or choose it under Controls in the launcher.
+`proteus ctl <socket> pad 2 a down` moves the second pad. Android gives out its own controller
 numbers, which need not match the order here.
 
 ## Build
@@ -373,7 +375,7 @@ Honest list, most important first:
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
 - **Not yet tried for real:** physical gamepads, one or several, unplugged and plugged back in (the
-  guest pads were checked with `--gamepads` and the `pad` command), dropping a file on the window (the
+  guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (the
   same install was checked through `proteus ctl ... install`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).
 - **An image of this project's own.** Building Android needs a large Linux machine this project does

@@ -799,8 +799,7 @@ pub fn run_in(
         ],
         None => &[],
     };
-    let gamepad_slots: Vec<u32> = std::iter::once(layout::VIRTIO_GAMEPAD_SLOT)
-        .chain(layout::VIRTIO_MORE_GAMEPAD_SLOTS)
+    let gamepad_slots: Vec<u32> = input::gamepad_slots()
         .take(session.gamepad_count())
         .collect();
     let console_slot = config.android.as_ref().map(|_| layout::VIRTIO_CONSOLE_SLOT);

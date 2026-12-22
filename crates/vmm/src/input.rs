@@ -4,6 +4,8 @@
 
 use std::ops::RangeInclusive;
 
+use arch::slots;
+
 use devices::virtio::input::{AbsInfo, DeviceIds, InputDescription, InputEvent};
 
 use crate::copy;
@@ -170,6 +172,11 @@ pub fn keyboard() -> InputDescription {
         events: vec![(EV_KEY, KEYBOARD_CODES.chain([KEY_APPSELECT]).collect())],
         axes: Vec::new(),
     }
+}
+
+/// The virtio slot of each guest gamepad, in order.
+pub fn gamepad_slots() -> impl Iterator<Item = u32> {
+    std::iter::once(slots::VIRTIO_GAMEPAD_SLOT).chain(slots::VIRTIO_MORE_GAMEPAD_SLOTS)
 }
 
 /// Guest gamepad `index` (from 0), with two sticks, two analogue triggers, a direction pad and the usual buttons.
