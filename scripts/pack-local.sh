@@ -66,6 +66,8 @@ fi
 for licence in "$repo"/assets/fonts/OFL-*.txt; do
     cp "$licence" "$dir/licenses/font-$(basename "$licence")"
 done
+# The base tarball carries only the note about Aurora Store, not its licence's text.
+cp "$repo"/packaging/licenses/Aurora-Store* "$dir/licenses/"
 # The guest's in-place data shrinker (guest/f2fs-shrink), built here.
 sh "$repo/guest/f2fs-shrink/build.sh" "$out/shrink" >/dev/null
 cp "$out/shrink/shrink-f2fs" "$dir/shrink-f2fs"
