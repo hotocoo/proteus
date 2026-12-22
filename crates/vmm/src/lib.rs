@@ -145,8 +145,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
     let setting_up = match &config.android {
         Some(android) => Some(
             setup::spawn(
-                std::sync::Arc::clone(&session.controller.adb_port),
-                std::sync::Arc::clone(&session.controller.power),
+                std::sync::Arc::clone(&session.controller),
                 std::sync::Arc::clone(&done),
                 config.logcat.is_some(),
                 !config.window,

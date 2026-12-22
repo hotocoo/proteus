@@ -838,6 +838,13 @@ impl Controller {
         self.ask_window(|reply| WindowRequest::Quit { reply })
     }
 
+    /// For each guest gamepad the machine has, whether it is there for the guest now.
+    pub fn pads_present(&self) -> Vec<bool> {
+        let attached = self.pads_attached.load(Ordering::SeqCst);
+        let pads = self.gamepads.iter().flatten().take(attached);
+        pads.map(InputHandle::is_present).collect()
+    }
+
     /// Runs `command` in the guest's shell and gives back what it printed.
     pub fn shell(&self, command: &str) -> Result<String, String> {
         let port = self.adb_port.load(Ordering::SeqCst);
@@ -979,8 +986,11 @@ impl Controller {
                 let pads = self.gamepads.as_ref().ok_or(copy::CTL_NO_GAMEPAD)?;
                 // The first pad takes commands before the machine is built, as it always has.
                 let attached = self.pads_attached.load(Ordering::SeqCst);
-                if pad > 0 && pad >= attached {
-                    return Err(copy::ctl_no_such_gamepad(pad + 1, attached));
+                // A spare with no host pad is not there.
+                let absent = attached > 0 && !pads[pad].is_present();
+                if (pad > 0 && pad >= attached) || absent {
+                    let there = self.pads_present().into_iter().filter(|there| *there);
+                    return Err(copy::ctl_no_such_gamepad(pad + 1, there.count()));
                 }
                 send(&pads[pad], &input::pad_event(control, value))
             }
@@ -1400,6 +1410,9 @@ mod tests {
             [copy::CTL_OK, copy::CTL_OK]
         );
         assert!(replies(&controller, "pad 3 a down\n")[0].contains("gamepad 3"));
+        // A spare that no host pad has taken is not there.
+        controller.gamepads.as_ref().unwrap()[0].set_present(false);
+        assert!(replies(&controller, "pad a down\n")[0].contains("it has 1"));
     }
 
     #[test]

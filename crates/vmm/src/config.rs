@@ -881,11 +881,11 @@ impl Config {
     }
 }
 
-/// When the guest gets a gamepad. virtio devices are fixed at boot, so a pad plugged in later needs
-/// a restart, or `Always`. Each pad plugged in at start gets a guest pad, up to `MAX_GAMEPADS`.
+/// When the guest gets a gamepad. virtio devices are fixed at boot, so under `Auto` it gets
+/// `MAX_GAMEPADS` spares, each absent until a host pad is plugged in for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GamepadMode {
-    /// If the window is shown and a host pad is plugged in at start.
+    /// If the window is shown, as many as there are host pads plugged in.
     Auto,
     Always,
     Never,

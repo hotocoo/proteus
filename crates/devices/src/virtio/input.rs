@@ -5,6 +5,7 @@
 //! through it from any thread.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -155,6 +156,8 @@ struct Shared {
     pending: Mutex<VecDeque<InputEvent>>,
     /// Present while the driver is active.
     wake: Mutex<Option<Sender<Wake>>>,
+    /// Set while the device is not to be there for the guest.
+    absent: AtomicBool,
 }
 
 impl Shared {
@@ -196,6 +199,23 @@ impl InputHandle {
         drop(pending);
         self.0.wake();
         true
+    }
+
+    /// Whether the guest is to find a device here. An absent one reads as virtio device 0, which a
+    /// driver probing its slot skips; one already bound stays until the guest unbinds it.
+    pub fn set_present(&self, present: bool) {
+        // What was sent to a device that was not there is stale by the time it comes.
+        if self.0.absent.swap(!present, Ordering::SeqCst) && present {
+            self.0
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+        }
+    }
+
+    pub fn is_present(&self) -> bool {
+        !self.0.absent.load(Ordering::SeqCst)
     }
 }
 
@@ -310,7 +330,11 @@ impl Input {
 
 impl VirtioDevice for Input {
     fn device_type(&self) -> u32 {
-        VIRTIO_ID_INPUT
+        if self.shared.absent.load(Ordering::SeqCst) {
+            0
+        } else {
+            VIRTIO_ID_INPUT
+        }
     }
 
     fn queue_max_sizes(&self) -> &[u16] {
@@ -575,6 +599,22 @@ mod tests {
         assert!(second.shared.pending.lock().unwrap().is_empty());
         assert!(handle.send(&[event]));
         assert_eq!(second.shared.pending.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_absent_device_is_none_to_the_guest_and_comes_back_with_nothing_waiting() {
+        let (device, handle) = Input::new(touchscreen());
+        handle.set_present(false);
+        assert_eq!(device.device_type(), 0);
+        let event = InputEvent {
+            kind: EV_SYN,
+            code: 0,
+            value: 0,
+        };
+        assert!(handle.send(&[event]));
+        handle.set_present(true);
+        assert_eq!(device.device_type(), VIRTIO_ID_INPUT);
+        assert!(device.shared.pending.lock().unwrap().is_empty());
     }
 
     #[test]
