@@ -853,6 +853,8 @@ pub mod gui {
         can sign in with a Google account. Android restarts up to three times (about 2 minutes).";
     pub const ADD_GOOGLE_NEEDS_WRITABLE: &str = "Turn on the writable system in Settings and \
         restart the instance first: Google's apps are installed into its own copy of the system.";
+    pub const GOOGLE_NEEDS_ARM64: &str = "Google sign-in is not available on this computer: it \
+        needs an ARM processor, such as in a Mac with Apple silicon.";
     pub const ADD_GOOGLE_NO_SCRIPT: &str =
         "This build carries no Google installer (install-google.sh).";
 

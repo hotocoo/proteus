@@ -72,8 +72,8 @@ to what the Mac can spare), **Balanced** or **Low-end**.
 
 **Apps:** the release carries **Aurora Store**, installed on first start: Google Play's catalogue,
 signed in anonymously, without Google services. The image has no Google services; apps that need them
-(Google sign-in, some games' logins and purchases) work after **Add Google sign-in** (see "Google
-sign-in" below). APKs,
+(Google sign-in, some games' logins and purchases) work after **Add Google sign-in**, on Macs with
+Apple silicon only (see "Google sign-in" below). APKs,
 split sets and `.apks`/`.xapk` files can also be dropped on the window.
 
 **The window:** Android's own Back, Home and Recents are at the bottom of the screen (or the
@@ -239,7 +239,8 @@ keys and gamepad moves are sent to the others as well. Give them all the same di
 
 ### Google sign-in
 
-Google's apps are downloaded by you, never shipped here. Turn on the writable system in **Settings**,
+On Macs with Apple silicon only: there is no Google package for x86_64 guests, so the Linux and
+Windows builds leave these buttons off. Google's apps are downloaded by you, never shipped here. Turn on the writable system in **Settings**,
 restart the instance, then press **Add Google sign-in** in the launcher (or run
 `scripts/install-google.sh <instance>`). Android restarts up to three times. Then press **Play
 Protect** and register the device ID it shows with Google, or the Play Store refuses the device.
