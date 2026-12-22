@@ -54,6 +54,14 @@ const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PENDING_ECHOES: usize = 64;
 /// How long a guest's ping is remembered. Android's `ping` waits 10 s for a reply.
 const ECHO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Fragmented datagrams of the guest put together at once; one more forgets the oldest.
+const MAX_REASSEMBLIES: usize = 16;
+/// Bytes all of them may hold, the oldest being forgotten to make room. Four of the largest.
+const MAX_REASSEMBLY_BYTES: usize = 256 * 1024;
+/// Fragments one datagram may come in. The largest one takes 45 on the guest's link.
+const MAX_FRAGMENTS: usize = 64;
+/// How long the fragments of a datagram are waited for. The link does not reorder for seconds.
+const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
 const DHCP_LEASE_SECS: u32 = 24 * 60 * 60;
 /// Lifetime of DNS answers handed to the guest. Short, because the host resolver's own TTLs are not visible.
 const DNS_TTL_SECS: u32 = 60;
@@ -110,6 +118,10 @@ pub struct NetConfig {
     pub max_udp_peers: usize,
     pub max_pending_echoes: usize,
     pub echo_timeout: Duration,
+    pub max_reassemblies: usize,
+    pub max_reassembly_bytes: usize,
+    pub max_fragments: usize,
+    pub reassembly_timeout: Duration,
     pub max_queued_frames: usize,
     pub max_pending_lookups: usize,
     pub max_waiting_per_name: usize,
@@ -144,6 +156,10 @@ impl Default for NetConfig {
             max_udp_peers: MAX_UDP_PEERS,
             max_pending_echoes: MAX_PENDING_ECHOES,
             echo_timeout: ECHO_TIMEOUT,
+            max_reassemblies: MAX_REASSEMBLIES,
+            max_reassembly_bytes: MAX_REASSEMBLY_BYTES,
+            max_fragments: MAX_FRAGMENTS,
+            reassembly_timeout: REASSEMBLY_TIMEOUT,
             max_queued_frames: MAX_QUEUED_FRAMES,
             max_pending_lookups: MAX_PENDING_LOOKUPS,
             max_waiting_per_name: MAX_WAITING_PER_NAME,

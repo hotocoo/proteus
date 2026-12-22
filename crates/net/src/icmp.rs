@@ -13,6 +13,9 @@ pub const ECHO_REQUEST: u8 = 8;
 pub const ECHO_REPLY: u8 = 0;
 /// The unit an IPv4 header counts its own length in.
 const IP_HEADER_WORD: usize = 4;
+/// Room for replies to large pings; macOS gives an ICMP socket 8 KiB, and drops what is longer.
+#[cfg(unix)]
+const RECEIVE_BUFFER_LEN: usize = 256 * 1024;
 /// Type, code, checksum, identifier and sequence number.
 const HEADER_LEN: usize = 8;
 
@@ -105,8 +108,12 @@ impl Pinger {
     /// `None` if this host gives an unprivileged process no ICMP socket (Windows, or a Linux whose
     /// `net.ipv4.ping_group_range` leaves the user out).
     pub fn open(max: usize, timeout: Duration) -> Option<Self> {
+        let socket = icmp_socket()?;
+        crate::nat::allow_large_datagrams(&socket);
+        #[cfg(unix)]
+        crate::nat::set_buffer(&socket, libc::SO_RCVBUF, RECEIVE_BUFFER_LEN);
         Some(Self {
-            socket: icmp_socket()?,
+            socket,
             echoes: Echoes {
                 pending: VecDeque::new(),
                 max,

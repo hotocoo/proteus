@@ -38,6 +38,7 @@ use crate::dns::{self, Answer};
 use crate::frames::{self, Echo, Ingress, UdpDatagram};
 use crate::icmp::{self, Pinger};
 use crate::policy::{DNS_PORT, FlowPolicy, Proto, Verdict};
+use crate::reassembly::Reassembler;
 use crate::resolver::{Resolution, Resolver};
 use crate::sni::{self, Sni};
 use crate::{copy, dhcp};
@@ -290,8 +291,10 @@ struct Worker {
     /// answer and the deadline past which those are failed (see `expired_waiters`). A name stays
     /// until its lookup ends, so a guest retrying a hung one does not start another.
     waiting: HashMap<String, (Instant, Vec<Lookup>)>,
-    /// Whether a datagram too big for one frame was logged already (once is enough).
-    oversize_noted: bool,
+    /// The guest's fragmented datagrams being put together.
+    fragments: Reassembler,
+    /// The identification of the last packet fragmented toward the guest.
+    fragment_ident: u16,
     adb: Option<TcpListener>,
     /// `None` where the host gives no ICMP socket: the stack then answers every ping itself.
     pinger: Option<Pinger>,
@@ -321,6 +324,31 @@ fn allow_open_files(wanted: usize) {
         // SAFETY: `limit` is a valid `rlimit`. If refused, the old limit stands.
         unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
     }
+}
+
+/// macOS refuses to send a datagram past 9216 bytes until the socket's send buffer is raised.
+pub(crate) fn allow_large_datagrams(socket: &UdpSocket) {
+    #[cfg(unix)]
+    set_buffer(socket, libc::SO_SNDBUF, MAX_DATAGRAM_LEN);
+    #[cfg(not(unix))]
+    let _ = socket;
+}
+
+#[cfg(unix)]
+pub(crate) fn set_buffer(socket: &UdpSocket, option: libc::c_int, size: usize) {
+    use std::os::fd::AsRawFd;
+    let size = size as libc::c_int;
+    // SAFETY: the descriptor is open, and `size` is a live `c_int` of the length given.
+    // If refused, datagrams past the default stay unsendable.
+    unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            option,
+            (&raw const size).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
 }
 
 /// Binds the loopback port `adb` connects to, moving up a little if the wanted one is taken.
@@ -411,7 +439,8 @@ impl Worker {
             lookup_done,
             resolved,
             waiting: HashMap::new(),
-            oversize_noted: false,
+            fragments: Reassembler::new(&cfg),
+            fragment_ident: 0,
             adb,
             pinger,
             next_token: FIRST_DYNAMIC_TOKEN,
@@ -453,22 +482,29 @@ impl Worker {
         tcp::Socket::new(buffer(), buffer())
     }
 
-    fn queue_to_guest(&mut self, frame: Vec<u8>) {
-        if self.wire.to_guest.len() < self.cfg.max_queued_frames {
-            self.wire.to_guest.push_back(frame);
-        }
-    }
-
     fn udp_to_guest(&mut self, src: SocketAddrV4, guest_port: u16, payload: &[u8]) {
         let dst = SocketAddrV4::new(self.cfg.guest_ip, guest_port);
-        match frames::udp_frame(self.cfg.gateway_mac, self.cfg.guest_mac, src, dst, payload) {
-            Some(frame) => self.queue_to_guest(frame),
-            // The guest link has no IP fragments, so a datagram past one frame cannot reach it.
-            None if !self.oversize_noted => {
-                self.oversize_noted = true;
-                log::warn!("{}", copy::udp_too_big(&src, payload.len()));
-            }
-            None => {}
+        let ident = self.next_ident();
+        let frames = frames::udp_frames(
+            self.cfg.gateway_mac,
+            self.cfg.guest_mac,
+            src,
+            dst,
+            payload,
+            ident,
+        );
+        self.queue_all_to_guest(frames);
+    }
+
+    fn next_ident(&mut self) -> u16 {
+        self.fragment_ident = self.fragment_ident.wrapping_add(1);
+        self.fragment_ident
+    }
+
+    /// The fragments of one datagram: all of them or none, as a part is no use to the guest.
+    fn queue_all_to_guest(&mut self, frames: Vec<Vec<u8>>) {
+        if self.wire.to_guest.len() + frames.len() <= self.cfg.max_queued_frames {
+            self.wire.to_guest.extend(frames);
         }
     }
 
@@ -495,12 +531,29 @@ impl Worker {
                 self.ping_from_guest(&echo)
             }
             Ingress::Echo(_) | Ingress::Stack => self.queue_to_stack(frame),
+            // Only the guest's own, so that no made-up source takes room from it. The whole
+            // datagram then goes through the same checks as one that came in one frame.
+            Ingress::Fragment(fragment) if fragment.src == self.cfg.guest_ip => {
+                if let Some(body) = self.fragments.add(Instant::now(), &fragment) {
+                    let whole = frames::ipv4_frame(
+                        self.cfg.guest_mac,
+                        self.cfg.gateway_mac,
+                        fragment.src,
+                        fragment.dst,
+                        fragment.protocol,
+                        &body,
+                    );
+                    self.handle_guest_frame(&whole);
+                }
+            }
+            Ingress::Fragment(_) => {}
             Ingress::Drop => {}
         }
     }
 
     fn queue_to_stack(&mut self, frame: &[u8]) {
-        if self.wire.to_stack.len() < self.cfg.max_queued_frames {
+        // A reassembled message can be longer than the stack's link takes.
+        if frame.len() <= MAX_FRAME_LEN && self.wire.to_stack.len() < self.cfg.max_queued_frames {
             let mut copied = Wire::buffer(&mut self.wire.spare);
             copied.extend_from_slice(frame);
             self.wire.to_stack.push_back(copied);
@@ -550,16 +603,15 @@ impl Worker {
             if let Some(reply) = dhcp::reply(datagram.payload, &self.cfg) {
                 let src = SocketAddrV4::new(gateway, DHCP_SERVER_PORT);
                 let dst = SocketAddrV4::new(frames::BROADCAST_IP, DHCP_CLIENT_PORT);
-                let frame = frames::udp_frame(
+                let frames = frames::udp_frames(
                     self.cfg.gateway_mac,
                     frames::BROADCAST_MAC,
                     src,
                     dst,
                     &reply,
+                    self.next_ident(),
                 );
-                frame
-                    .into_iter()
-                    .for_each(|frame| self.queue_to_guest(frame));
+                self.queue_all_to_guest(frames);
             }
             return;
         }
@@ -619,17 +671,17 @@ impl Worker {
             .and_then(|pinger| pinger.receive(Instant::now(), &mut buffer))
         {
             let reply = icmp::message(icmp::ECHO_REPLY, ident, seq, &buffer[payload]);
-            let frame = frames::ipv4_frame(
+            let ident_of_packet = self.next_ident();
+            let frames = frames::ipv4_frames(
                 self.cfg.gateway_mac,
                 self.cfg.guest_mac,
                 from,
                 self.cfg.guest_ip,
                 IpProtocol::Icmp,
                 &reply,
+                ident_of_packet,
             );
-            if let Some(frame) = frame {
-                self.queue_to_guest(frame);
-            }
+            self.queue_all_to_guest(frames);
         }
         self.datagram = buffer;
     }
@@ -641,6 +693,7 @@ impl Worker {
             return None;
         }
         let mut socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).ok()?;
+        allow_large_datagrams(&socket);
         let token = self.token();
         self.poll
             .registry()

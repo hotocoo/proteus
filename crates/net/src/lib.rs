@@ -9,6 +9,7 @@ mod frames;
 mod icmp;
 mod nat;
 pub mod policy;
+mod reassembly;
 mod resolver;
 pub mod sni;
 

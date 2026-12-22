@@ -491,7 +491,7 @@ fn a_ping_the_datagram_rules_refuse_gets_no_reply_and_the_gateway_still_answers(
     let (guest, gateway) = (worker.cfg.guest_ip, worker.cfg.gateway_ip);
     let ping = |dst| {
         let request = icmp::message(icmp::ECHO_REQUEST, 1, 1, b"data");
-        frames::ipv4_frame([0; 6], [0xff; 6], guest, dst, IpProtocol::Icmp, &request).unwrap()
+        frames::ipv4_frame([0; 6], [0xff; 6], guest, dst, IpProtocol::Icmp, &request)
     };
     // Without an ICMP socket the stack answers everything, as it always did.
     if worker.pinger.is_some() {
@@ -500,4 +500,61 @@ fn a_ping_the_datagram_rules_refuse_gets_no_reply_and_the_gateway_still_answers(
     }
     worker.handle_guest_frame(&ping(gateway));
     assert_eq!(worker.wire.to_stack.len(), 1);
+}
+
+#[test]
+fn a_fragmented_datagram_is_judged_and_relayed_as_one() {
+    let host = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    host.set_read_timeout(Some(WAIT_LIMIT)).unwrap();
+    let cfg = NetConfig {
+        host_loopback: true,
+        ..NetConfig::default()
+    };
+    let mut worker = worker(cfg.clone(), Arc::new(NoResolver));
+    let src = SocketAddrV4::new(cfg.guest_ip, GUEST_PORT);
+    let dst = SocketAddrV4::new(cfg.gateway_ip, host.local_addr().unwrap().port());
+    // Past what macOS sends without a raised send buffer.
+    let payload = vec![5u8; 20_000];
+    for frame in frames::udp_frames([0; 6], cfg.gateway_mac, src, dst, &payload, 3) {
+        worker.handle_guest_frame(&frame);
+    }
+    let mut got = vec![0u8; MAX_DATAGRAM_LEN];
+    let (len, from) = host.recv_from(&mut got).unwrap();
+    assert_eq!(&got[..len], &payload[..]);
+    // And back: the answer reaches the guest in pieces that fit its link.
+    host.send_to(&got[..9000], from).unwrap();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while worker.wire.to_guest.is_empty() && Instant::now() < deadline {
+        let token = *worker.udp.keys().next().unwrap();
+        worker.udp_from_host(token);
+        thread::sleep(STEP);
+    }
+    assert_eq!(worker.wire.to_guest.len(), 7);
+    assert!(
+        worker
+            .wire
+            .to_guest
+            .iter()
+            .all(|f| f.len() <= MAX_FRAME_LEN)
+    );
+}
+
+#[test]
+fn fragments_to_a_refused_destination_or_from_another_source_go_nowhere() {
+    let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
+    let (guest, gateway) = (worker.cfg.guest_ip, worker.cfg.gateway_ip);
+    let payload = vec![5u8; 4000];
+    let outside = Ipv4Addr::new(198, 51, 100, 7);
+    for (from, to) in [
+        (guest, Ipv4Addr::LOCALHOST),
+        (guest, gateway),
+        (outside, outside),
+    ] {
+        let src = SocketAddrV4::new(from, GUEST_PORT);
+        let dst = SocketAddrV4::new(to, GUEST_PORT);
+        for frame in frames::udp_frames([0; 6], [0xff; 6], src, dst, &payload, 3) {
+            worker.handle_guest_frame(&frame);
+        }
+    }
+    assert!(worker.udp.is_empty());
 }
