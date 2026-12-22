@@ -56,8 +56,13 @@ pub struct MapFile {
 }
 
 impl MapFile {
-    pub fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|err| err.to_string())
+    /// Reads a map file, with its positions converted to a panel of `panel` pixels.
+    pub fn parse(text: &str, panel: (u32, u32)) -> Result<Self, String> {
+        let mut table: toml::Table = toml::from_str(text).map_err(|err| err.to_string())?;
+        crate::keymap::fit(&mut table, panel)?;
+        table
+            .try_into()
+            .map_err(|err: toml::de::Error| err.to_string())
     }
 
     pub fn to_text(&self) -> Result<String, String> {
@@ -86,18 +91,20 @@ pub struct Editor {
     map: MapFile,
     waiting: Waiting,
     status: String,
+    /// The guest panel's own size, which the positions are in.
+    panel: (u32, u32),
     /// The map as it was opened, to tell whether closing would lose anything.
     opened: String,
 }
 
 impl Editor {
     /// Opens the key map at `path`, or a new one if there is no file there yet.
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, panel: (u32, u32)) -> Result<Self, String> {
         if path.as_os_str().is_empty() {
             return Err(text::KEYMAP_NEEDS_PATH.to_owned());
         }
         let map = match std::fs::read_to_string(path) {
-            Ok(text) => MapFile::parse(&text)?,
+            Ok(text) => MapFile::parse(&text, panel)?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => MapFile::default(),
             Err(err) => return Err(crate::copy::file(path, &err)),
         };
@@ -107,6 +114,7 @@ impl Editor {
             map,
             waiting: Waiting::Nothing,
             status: String::new(),
+            panel,
             opened,
         })
     }
@@ -199,9 +207,9 @@ impl Editor {
     }
 
     /// Writes the map. A map the emulator would refuse is not written.
-    fn save(&self, display: (u32, u32)) -> Result<(), String> {
+    fn save(&self) -> Result<(), String> {
         let text = self.map.to_text()?;
-        crate::keymap::Mapper::parse(&text, display)?;
+        crate::keymap::Mapper::parse(&text, self.panel)?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|err| crate::copy::file(dir, &err))?;
         }
@@ -262,6 +270,8 @@ impl Editor {
             });
             ui.add(
                 egui::Slider::new(&mut stick.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
+                    // A map converted from another screen may be outside the range: keep it.
+                    .clamping(egui::SliderClamping::Edits)
                     .text(text::RADIUS),
             );
         }
@@ -273,6 +283,8 @@ impl Editor {
             });
             ui.add(
                 egui::Slider::new(&mut look.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
+                    // A map converted from another screen may be outside the range: keep it.
+                    .clamping(egui::SliderClamping::Edits)
                     .text(text::RADIUS),
             );
         }
@@ -293,8 +305,7 @@ impl Editor {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button(text::SAVE_AND_USE).clicked() {
-                let display = ui.data(|data| data.get_temp(egui::Id::unique(DISPLAY_KEY)));
-                match self.save(display.unwrap_or_default()) {
+                match self.save() {
                     Ok(()) => effects.push(Effect::CloseEditor(Some(self.path.clone()))),
                     Err(why) => self.status = why,
                 }
@@ -308,9 +319,6 @@ impl Editor {
     /// Markers over the picture, drawn in `rect` for an upright picture of `picture` pixels; a click
     /// there places what the editor is waiting to place.
     pub fn overlay(&mut self, ui: &mut Ui, rect: Rect, picture: (u32, u32)) {
-        // The display size the map is checked against when it is saved: any way up.
-        let any = crate::orientation::any_way_up(picture);
-        ui.data_mut(|data| data.insert_temp(egui::Id::unique(DISPLAY_KEY), any));
         let scale = rect.width() / picture.0.max(1) as f32;
         let to_screen = |at: [u32; 2]| {
             Pos2::new(
@@ -415,7 +423,6 @@ impl Editor {
     }
 }
 
-const DISPLAY_KEY: &str = "keymap editor display";
 const OVERLAY_ID: &str = "keymap editor overlay";
 const TAP_MARKER_ID: &str = "keymap editor tap";
 const STICK_MARKER_ID: &str = "keymap editor stick";
@@ -474,6 +481,7 @@ mod tests {
             map: MapFile::default(),
             waiting: Waiting::TapPlace,
             status: String::new(),
+            panel: DISPLAY,
             opened: MapFile::default().to_text().unwrap(),
         };
         assert!(!editor.keeps_open(), "nothing placed yet: closes");
@@ -501,8 +509,8 @@ mod tests {
         let original = "toggle = \"F12\"\n\n[[tap]]\nkey = \"Space\"\nat = [10, 20]\n\
                         pointer = true\nthen = [[30, 40]]\n\n\
                         [look]\nkey = \"Backquote\"\ncenter = [900, 300]\nradius = 250\n";
-        let map = MapFile::parse(original).unwrap();
-        let again = MapFile::parse(&map.to_text().unwrap()).unwrap();
+        let map = MapFile::parse(original, DISPLAY).unwrap();
+        let again = MapFile::parse(&map.to_text().unwrap(), DISPLAY).unwrap();
         assert_eq!(again, map);
         let look = again.look.as_ref().unwrap();
         assert_eq!((look.center, look.radius), ([900, 300], 250));
@@ -521,14 +529,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let original = "# my notes\n[[tap]]\nkey = \"Space\"\nat = [10, 20]\n";
         std::fs::write(&path, original).unwrap();
-        let editor = Editor::open(&path).unwrap();
-        editor.save(DISPLAY).unwrap();
+        let editor = Editor::open(&path, DISPLAY).unwrap();
+        editor.save().unwrap();
         let backup = dir.join(format!("map.toml{}", crate::config::KEYMAP_BACKUP_SUFFIX));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
         // A second save leaves the first backup, comments and all.
-        editor.save(DISPLAY).unwrap();
+        editor.save().unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
-        let saved = MapFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = MapFile::parse(&std::fs::read_to_string(&path).unwrap(), DISPLAY).unwrap();
         assert_eq!(saved.tap[0].at, [10, 20]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -554,7 +562,7 @@ mod tests {
              center = [468, 858]\nradius = 150\n",
         )
         .unwrap();
-        let editor = Editor::open(&path).unwrap();
+        let editor = Editor::open(&path, DISPLAY).unwrap();
         let width = crate::config::PANEL_WIDTH;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(width, 900.0))
@@ -589,10 +597,12 @@ mod tests {
                 "[[tap]]\nkey = \"Space\"\nat = [100, 100]\n[[stick]]\nup = \"KeyW\"\n\
                  down = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\ncenter = [300, 300]\n\
                  radius = 50\n",
+                DISPLAY,
             )
             .unwrap(),
             waiting: Waiting::Nothing,
             status: String::new(),
+            panel: DISPLAY,
             opened: String::new(),
         };
         // A 400 by 400 picture shown at half size: a point is two pixels.
@@ -635,6 +645,7 @@ mod tests {
             map: MapFile::default(),
             waiting: Waiting::Nothing,
             status: String::new(),
+            panel: DISPLAY,
             opened: String::new(),
         };
         editor.waiting = Waiting::LookPlace;
@@ -649,9 +660,29 @@ mod tests {
         // A camera the file already had keeps what the editor does not show.
         let kept = MapFile::parse(
             "[look]\nkey = \"Backquote\"\ncenter = [1, 2]\nradius = 3\nsensitivity = 2.0\n",
+            DISPLAY,
         )
         .unwrap();
         let again = kept.to_text().unwrap();
         assert!(again.contains("key = \"Backquote\"") && again.contains("sensitivity = 2.0"));
+    }
+
+    #[test]
+    fn a_map_made_for_another_screen_is_edited_and_saved_in_this_ones_size() {
+        let dir = std::env::temp_dir().join(format!("keyedit-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("map.toml");
+        let preset =
+            include_str!("../../../assets/keymaps/presets/com.kurogame.wutheringwaves.global.toml");
+        std::fs::write(&path, preset).unwrap();
+        let panel = crate::config::DEFAULT_DISPLAY;
+        let mut editor = Editor::open(&path, panel).unwrap();
+        assert!(!editor.keeps_open(), "opening alone changes nothing");
+        editor.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(MapFile::parse(&saved, panel).unwrap(), editor.map);
+        assert_eq!(editor.map.rest["size"], toml::Value::from(vec![1280, 720]));
+        assert_eq!(editor.map.rest["zoom"]["spread"].as_integer(), Some(133));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -6,7 +6,7 @@
 //! buttons.
 //!
 //! ```toml
-//! size = [1280, 720]        # optional: the screen it was made for; refused on any other
+//! size = [1280, 720]        # optional: the screen it was made for; see `fit` for others
 //! toggle = "F12"            # switches the whole map off and on
 //!
 //! [[tap]]                   # a finger that is down while the key is
@@ -55,10 +55,12 @@
 //! tested without a window or a guest.
 
 use serde::Deserialize;
+use toml::Value;
 
-use crate::config::MAX_KMH;
+use crate::config::{KEYMAP_HUD_ASPECT, MAX_KMH};
 use crate::copy;
 use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
+use crate::orientation::any_way_up;
 
 /// Fingers the map may use. The first one is the mouse's and the last one the control socket's.
 const FIRST_FINGER: u32 = 1;
@@ -114,7 +116,7 @@ pub enum Touch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    /// The screen the positions were measured on; a map for another size is refused.
+    /// The screen the positions were measured on; `fit` converts them to another.
     size: Option<[u32; 2]>,
     toggle: Option<String>,
     #[serde(default)]
@@ -380,23 +382,114 @@ fn circle(center: [u32; 2], radius: u32, display: (u32, u32)) -> Result<(u32, u3
     }
 }
 
-/// Reads the key map in the file at `path`, for a guest display of `display` pixels.
-pub fn load(path: &std::path::Path, display: (u32, u32)) -> Result<Mapper, String> {
+/// Converts a map that names the `size` it was made for to a panel of `panel` pixels, held the way
+/// the size is. Games size their controls by the screen's short side (by the long side on screens
+/// narrower than `KEYMAP_HUD_ASPECT`) and pin them to the nearest edge or the middle, so each
+/// position keeps its scaled distance from the third of the screen it is in. A map without a size,
+/// or already of this one, is left as it is.
+// shortcut: assumes the game draws into the whole panel; a window resized to another shape
+// (`wm size`) letterboxes inside it. Convert to `fill::shown_rect` and reload if that matters.
+pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
+    let pair = |value: &Value| match value.as_array()?.as_slice() {
+        [x, y] => Some((x.as_integer()?, y.as_integer()?)),
+        _ => None,
+    };
+    let Some(made) = map.get("size").and_then(pair) else {
+        return Ok(());
+    };
+    let sizes = 1..=i64::from(u16::MAX);
+    if !sizes.contains(&made.0) || !sizes.contains(&made.1) {
+        return Err(copy::keymap_bad_size(made.0, made.1));
+    }
+    let long = i64::from(panel.0.max(panel.1));
+    let short = i64::from(panel.0.min(panel.1));
+    let target = if made.0 > made.1 {
+        (long, short)
+    } else {
+        (short, long)
+    };
+    if target == made {
+        return Ok(());
+    }
+    let (wide, narrow) = KEYMAP_HUD_ASPECT;
+    let made_short = made.0.min(made.1);
+    let design = made.0.max(made.1).min(made_short * wide / narrow);
+    // The scale, as a fraction: the smaller of short side to short side and long to design.
+    let (num, den) = if long * made_short < short * design {
+        (long, design)
+    } else {
+        (short, made_short)
+    };
+    let along = |at: i64, from: i64, to: i64| {
+        if 3 * at < from {
+            (at * num).div_euclid(den)
+        } else if 3 * at > 2 * from {
+            (to * den - (from - at) * num).div_euclid(den)
+        } else {
+            (to * den + (2 * at - from) * num).div_euclid(2 * den)
+        }
+    };
+    let point = |value: &mut Value| -> Result<(), String> {
+        let Some((x, y)) = pair(value) else {
+            return Ok(()); // Not a position: reading the map says so.
+        };
+        if !(0..made.0).contains(&x) || !(0..made.1).contains(&y) {
+            return Err(copy::keymap_off_screen(x, y));
+        }
+        let (new_x, new_y) = (along(x, made.0, target.0), along(y, made.1, target.1));
+        if new_x < 0 || new_y < 0 {
+            return Err(copy::keymap_off_screen(x, y));
+        }
+        *value = vec![new_x, new_y].into();
+        Ok(())
+    };
+    for section in ["tap", "stick", "look", "zoom"] {
+        let entries: Vec<&mut Value> = match map.get_mut(section) {
+            Some(Value::Array(entries)) => entries.iter_mut().collect(),
+            Some(entry) => vec![entry],
+            None => continue,
+        };
+        for entry in entries.into_iter().filter_map(Value::as_table_mut) {
+            for (name, value) in entry.iter_mut() {
+                match (name.as_str(), value) {
+                    ("at" | "center", value) => point(value)?,
+                    ("then", Value::Array(points)) => points.iter_mut().try_for_each(point)?,
+                    ("radius" | "spread" | "step", Value::Integer(length))
+                        if (0..=i64::from(u32::MAX)).contains(length) =>
+                    {
+                        *length = *length * num / den;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    map.insert("size".to_owned(), vec![target.0, target.1].into());
+    Ok(())
+}
+
+/// Reads the key map in the file at `path`, for a guest panel of `panel` pixels.
+pub fn load(path: &std::path::Path, panel: (u32, u32)) -> Result<Mapper, String> {
     let text = std::fs::read_to_string(path).map_err(|err| copy::file(path, &err))?;
-    Mapper::parse(&text, display).map_err(|why| copy::keymap_refused(path, &why))
+    Mapper::parse(&text, panel).map_err(|why| copy::keymap_refused(path, &why))
 }
 
 impl Mapper {
-    /// Reads a key map for a guest display of `display` pixels.
-    pub fn parse(text: &str, display: (u32, u32)) -> Result<Self, String> {
-        let file: File = toml::from_str(text).map_err(|err| err.to_string())?;
-        // shortcut: `display` is the square that holds the screen either way up, so only the
-        // long side is compared; pass the panel's own size if screens of one length but another
-        // shape need telling apart.
-        if let Some([width, height]) = file.size
-            && width.max(height) != display.0.max(display.1)
-        {
-            return Err(copy::keymap_other_size(width, height, display));
+    /// Reads a key map for a guest panel of `panel` pixels.
+    pub fn parse(text: &str, panel: (u32, u32)) -> Result<Self, String> {
+        // Read as written first, so that a mistake is reported with its line.
+        let mut file: File = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut display = any_way_up(panel);
+        if file.size.is_some() {
+            let mut table: toml::Table = toml::from_str(text).map_err(|err| err.to_string())?;
+            fit(&mut table, panel)?;
+            file = table
+                .try_into()
+                .map_err(|err: toml::de::Error| err.to_string())?;
+            // `fit` left the size the positions are now in.
+            if let Some([width, height]) = file.size {
+                display = (width, height);
+            }
         }
         let mut used = Vec::new();
         // Sticks, the look and the zoom keep their fingers, taken from the top; taps borrow
@@ -1036,25 +1129,6 @@ mod tests {
     }
 
     #[test]
-    fn bundled_presets_are_valid_maps_for_their_screen_and_refused_on_others() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps/presets");
-        let mut checked = 0;
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-            let file: File = toml::from_str(&text).unwrap();
-            let [width, height] = file
-                .size
-                .expect("a preset says which screen it was made for");
-            let square = (width.max(height), width.max(height));
-            assert!(Mapper::parse(&text, square).is_ok());
-            assert!(Mapper::parse(&text, (square.0 / 2, square.0 / 2)).is_err());
-            checked += 1;
-        }
-        assert!(checked > 0);
-    }
-
-    #[test]
     fn a_view_turned_from_the_start_puts_its_finger_down_on_the_first_move_and_hold_frees_it() {
         // No key named: the emulator's pointer key (Left Alt), the same in every map.
         let text = "[look]\ncenter = [900, 300]\nradius = 250\n\
@@ -1373,5 +1447,55 @@ mod tests {
         assert!(refused("togle = \"F1\"").contains("togle"));
         // An empty map is a map that does nothing.
         assert!(Mapper::parse("", DISPLAY).is_ok());
+    }
+
+    #[test]
+    fn a_map_is_converted_to_another_screen() {
+        let text = "size = [2400, 1080]\n[[tap]]\nkey = \"KeyB\"\nat = [2213, 65]\n\
+                    then = [[1200, 540]]\n[look]\ncenter = [375, 807]\nradius = 300\n\
+                    [zoom]\ncenter = [1200, 500]\nspread = 200\nstep = 60\n";
+        let fitted = |panel| {
+            let mut map: toml::Table = toml::from_str(text).unwrap();
+            fit(&mut map, panel).unwrap();
+            map
+        };
+        // The same size: nothing moves.
+        assert_eq!(fitted((1080, 2400)), toml::from_str(text).unwrap());
+        // 16:9 scales by the short side; 4:3 is narrower, so by the long one.
+        let expected = "size = [1280, 720]\n[[tap]]\nkey = \"KeyB\"\nat = [1155, 43]\n\
+                        then = [[640, 360]]\n[look]\ncenter = [250, 538]\nradius = 200\n\
+                        [zoom]\ncenter = [640, 333]\nspread = 133\nstep = 40\n";
+        assert_eq!(fitted((720, 1280)), toml::from_str(expected).unwrap());
+        let narrow = fitted((1440, 1080));
+        assert_eq!(narrow["look"]["radius"].as_integer(), Some(225));
+        assert_eq!(narrow["look"]["center"], Value::from(vec![281, 875]));
+        assert!(Mapper::parse("size = [0, 1080]", (720, 1280)).is_err());
+        assert!(Mapper::parse(&text.replace("2213", "2400"), (720, 1280)).is_err());
+    }
+
+    #[test]
+    fn the_presets_load_on_any_screen() {
+        let presets = [
+            include_str!("../../../assets/keymaps/presets/com.kurogame.wutheringwaves.global.toml"),
+            include_str!("../../../assets/keymaps/presets/com.levelinfinite.sgameGlobal.toml"),
+        ];
+        let panels = [
+            crate::config::DEFAULT_DISPLAY,
+            (1080, 1920),
+            (1080, 2400),
+            (1200, 1600),
+            (1440, 3200),
+            (480, 800),
+        ];
+        for text in presets {
+            let file: File = toml::from_str(text).unwrap();
+            assert!(
+                file.size.is_some(),
+                "a preset says which screen it was made for"
+            );
+            for panel in panels {
+                Mapper::parse(text, panel).unwrap_or_else(|why| panic!("{panel:?}: {why}"));
+            }
+        }
     }
 }
