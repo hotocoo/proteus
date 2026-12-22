@@ -182,7 +182,7 @@ pub(crate) mod tests {
         let mut disk = Disk::default();
         let len = append(&mut disk, file.open(false))? as usize;
         let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), len.max(1))]).unwrap();
-        disk.read_to_guest(&mem, GuestAddress(0), 0, len as u64)?;
+        disk.read_to_guest(&mem, &[(GuestAddress(0), len as u64)], 0)?;
         let mut out = vec![0; len];
         mem.read_slice(&mut out, GuestAddress(0)).unwrap();
         Ok(out)
@@ -246,7 +246,7 @@ pub(crate) mod tests {
         append(&mut disk, file.open(false)).unwrap();
         let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), BLOCK as usize)]).unwrap();
         assert!(
-            disk.write_from_guest(&mem, GuestAddress(0), 0, 512)
+            disk.write_from_guest(&mem, &[(GuestAddress(0), 512)], 0)
                 .is_err()
         );
     }

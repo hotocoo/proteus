@@ -1,7 +1,8 @@
 //! virtio-blk backed by a raw image file.
 //!
 //! Requests are served on a worker thread; the vCPU thread that writes QueueNotify only wakes it.
-//! Data moves straight between the file and guest memory, with no intermediate buffer.
+//! Data moves straight between the file and guest memory, with no intermediate buffer, and all
+//! buffers of a request move in one go.
 //! Every field of a request comes from the guest and is checked before it is used.
 
 use std::path::Path;
@@ -18,7 +19,7 @@ use vm_memory::{Address, Bytes, GuestMemoryMmap};
 
 use super::{Activate, DeviceError, VirtioDevice, VirtioInterrupt};
 use crate::copy;
-use crate::disk::{Disk, PUNCH_BLOCK, open_image};
+use crate::disk::{Disk, GuestBuffer, PUNCH_BLOCK, open_image};
 
 /// virtio-blk addresses the disk in 512-byte sectors whatever the image's block size.
 const SECTOR_SHIFT: u32 = 9;
@@ -64,9 +65,11 @@ const UNSUPPORTED: Status = VIRTIO_BLK_S_UNSUPP as Status;
 enum Op {
     Read {
         offset: u64,
+        end: u64,
     },
     Write {
         offset: u64,
+        end: u64,
     },
     Flush,
     GetId {
@@ -81,6 +84,10 @@ pub struct DiskImage {
     capacity_bytes: u64,
     read_only: bool,
     id: [u8; ID_LEN],
+    /// The data buffers of the request in progress, moved together once all are known to be good.
+    buffers: Vec<GuestBuffer>,
+    /// The host already failed this disk once and the log says so.
+    failure_logged: bool,
 }
 
 impl DiskImage {
@@ -103,6 +110,8 @@ impl DiskImage {
             capacity_bytes,
             read_only,
             id: id_bytes,
+            buffers: Vec::new(),
+            failure_logged: false,
         }
     }
 
@@ -128,9 +137,21 @@ impl DiskImage {
         let sector = u64::from_le_bytes(sector.try_into().expect("eight bytes"));
         let offset = || sector.checked_mul(SECTOR_SIZE).ok_or(IO_ERROR);
         match kind {
-            VIRTIO_BLK_T_IN => Ok(Op::Read { offset: offset()? }),
+            VIRTIO_BLK_T_IN => {
+                let offset = offset()?;
+                Ok(Op::Read {
+                    offset,
+                    end: offset,
+                })
+            }
             VIRTIO_BLK_T_OUT if self.read_only => Err(IO_ERROR),
-            VIRTIO_BLK_T_OUT => Ok(Op::Write { offset: offset()? }),
+            VIRTIO_BLK_T_OUT => {
+                let offset = offset()?;
+                Ok(Op::Write {
+                    offset,
+                    end: offset,
+                })
+            }
             VIRTIO_BLK_T_DISCARD if self.read_only => Err(IO_ERROR),
             VIRTIO_BLK_T_DISCARD => Ok(Op::Discard),
             VIRTIO_BLK_T_FLUSH => Ok(Op::Flush),
@@ -139,8 +160,18 @@ impl DiskImage {
         }
     }
 
-    /// Moves one data buffer. Returns how many bytes were written into guest memory.
-    fn transfer(
+    /// A failed access, as the guest is told of it. The guest cannot say what went wrong on the
+    /// host (a full disk, say), so the log does, once.
+    fn failed(&mut self, error: &std::io::Error) -> Status {
+        if error.raw_os_error().is_some() && !std::mem::replace(&mut self.failure_logged, true) {
+            log::error!("{}", copy::disk_access_failed(error));
+        }
+        IO_ERROR
+    }
+
+    /// Takes one data buffer: disk bytes are only noted, for `finish` to move, the rest is done
+    /// here. Returns how many bytes were written into guest memory.
+    fn take_buffer(
         &mut self,
         mem: &GuestMemoryMmap,
         op: &mut Op,
@@ -148,20 +179,14 @@ impl DiskImage {
     ) -> Result<u32, Status> {
         let len = buffer.len();
         match op {
-            Op::Read { offset } if buffer.is_write_only() => {
-                let end = self.span(*offset, u64::from(len))?;
-                self.disk
-                    .read_to_guest(mem, buffer.addr(), *offset, u64::from(len))
-                    .map_err(|_| IO_ERROR)?;
-                *offset = end;
-                Ok(len)
+            Op::Read { end, .. } if buffer.is_write_only() => {
+                *end = self.span(*end, u64::from(len))?;
+                self.buffers.push((buffer.addr(), u64::from(len)));
+                Ok(0)
             }
-            Op::Write { offset } if !buffer.is_write_only() => {
-                let end = self.span(*offset, u64::from(len))?;
-                self.disk
-                    .write_from_guest(mem, buffer.addr(), *offset, u64::from(len))
-                    .map_err(|_| IO_ERROR)?;
-                *offset = end;
+            Op::Write { end, .. } if !buffer.is_write_only() => {
+                *end = self.span(*end, u64::from(len))?;
+                self.buffers.push((buffer.addr(), u64::from(len)));
                 Ok(0)
             }
             Op::GetId { answered } if buffer.is_write_only() && !*answered => {
@@ -204,16 +229,26 @@ impl DiskImage {
             let offset = sector.checked_mul(SECTOR_SIZE).ok_or(IO_ERROR)?;
             let bytes = u64::from(word(RANGE_SECTORS_AT)) << SECTOR_SHIFT;
             self.span(offset, bytes)?;
-            self.disk.discard(offset, bytes).map_err(|_| IO_ERROR)?;
+            self.disk
+                .discard(offset, bytes)
+                .map_err(|err| self.failed(&err))?;
         }
         Ok(())
     }
 
-    fn finish(&mut self, op: Op) -> Status {
-        match op {
-            Op::Flush if self.disk.flush().is_err() => IO_ERROR,
-            Op::Flush | Op::Read { .. } | Op::Write { .. } | Op::GetId { .. } | Op::Discard => OK,
-        }
+    /// Does what the request asks for as a whole. Returns how many bytes were written into guest
+    /// memory.
+    fn finish(&mut self, mem: &GuestMemoryMmap, op: Op) -> Result<u32, Status> {
+        let (done, written) = match op {
+            Op::Read { offset, end } => (
+                self.disk.read_to_guest(mem, &self.buffers, offset),
+                u32::try_from(end - offset).unwrap_or(u32::MAX),
+            ),
+            Op::Write { offset, .. } => (self.disk.write_from_guest(mem, &self.buffers, offset), 0),
+            Op::Flush => (self.disk.flush(), 0),
+            Op::GetId { .. } | Op::Discard => (Ok(()), 0),
+        };
+        done.map(|()| written).map_err(|err| self.failed(&err))
     }
 
     /// Serves one request. Returns the byte count for the used ring: everything the device wrote
@@ -230,17 +265,24 @@ impl DiskImage {
             return 0;
         };
         let mut written = 0u32;
+        self.buffers.clear();
         let mut outcome = self.begin(mem, &header);
         for next in chain {
             if let Ok(op) = &mut outcome {
-                match self.transfer(mem, op, &held) {
+                match self.take_buffer(mem, op, &held) {
                     Ok(bytes) => written = written.saturating_add(bytes),
                     Err(status) => outcome = Err(status),
                 }
             }
             held = next;
         }
-        let status = outcome.map_or_else(|status| status, |op| self.finish(op));
+        let status = match outcome.and_then(|op| self.finish(mem, op)) {
+            Ok(bytes) => {
+                written = written.saturating_add(bytes);
+                OK
+            }
+            Err(status) => status,
+        };
         if !held.is_write_only()
             || held.len() < STATUS_LEN
             || mem.write_obj(status, held.addr()).is_err()
@@ -303,7 +345,7 @@ fn drain(
             irq.signal_used();
         }
         // Re-arming reports requests that slipped in after the last pop; go round again for those.
-        if !queue.enable_notification(mem)? {
+        if !super::rearm(queue, mem)? {
             return Ok(());
         }
     }
@@ -923,5 +965,29 @@ mod tests {
             assert!(matches!(block.state, State::Idle(_)));
             mem.write_slice(&[0; 512], GuestAddress(DATA_AT)).unwrap();
         }
+    }
+
+    #[test]
+    fn an_impossible_available_index_does_not_keep_the_worker_from_stopping() {
+        let image = TempImage::new();
+        let mut block = Block::new(DiskImage::open(&image.0, true, "").unwrap());
+        let mem = memory();
+        let mock = MockSplitQueue::new(&mem, QUEUE_LEN);
+        mock.avail().idx().store(QUEUE_LEN + 1);
+        block
+            .activate(Activate {
+                mem: mem.clone(),
+                queues: vec![mock.create_queue().unwrap()],
+                irq: VirtioInterrupt::new(Arc::new(LineLog::default())),
+                features: 0,
+            })
+            .unwrap();
+        block.queue_notify(0);
+        let (stopped, wait) = mpsc::channel();
+        thread::spawn(move || {
+            block.reset();
+            let _ = stopped.send(());
+        });
+        assert!(wait.recv_timeout(WORKER_TIMEOUT).is_ok(), "reset hangs");
     }
 }

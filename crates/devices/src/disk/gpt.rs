@@ -203,7 +203,7 @@ mod tests {
     fn bytes_of(mut disk: Disk) -> Vec<u8> {
         let len = disk.len() as usize;
         let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), len)]).unwrap();
-        disk.read_to_guest(&mem, GuestAddress(0), 0, len as u64)
+        disk.read_to_guest(&mem, &[(GuestAddress(0), len as u64)], 0)
             .unwrap();
         let mut out = vec![0; len];
         mem.read_slice(&mut out, GuestAddress(0)).unwrap();

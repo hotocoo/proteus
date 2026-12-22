@@ -4,9 +4,11 @@
 //! of one GPT disk, and maps an Android sparse image in place, without copying either.
 
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom};
+use std::io;
 use std::sync::Arc;
 
+#[cfg(unix)]
+use vm_memory::GuestMemoryBackend;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryMmap};
 
 pub mod gpt;
@@ -19,6 +21,13 @@ const FILL_CHUNK: usize = 4096;
 /// The block size host filesystems free space in (APFS, ext4 and XFS all use 4 KiB): a punched
 /// hole must start and end on it.
 pub const PUNCH_BLOCK: u64 = 4096;
+
+/// Most buffers handed to the host in one call: `IOV_MAX` on both macOS and Linux.
+#[cfg(unix)]
+const IOV_LIMIT: usize = 1024;
+
+/// A run of guest memory: address and length.
+pub type GuestBuffer = (GuestAddress, u64);
 
 /// Where the bytes of one piece of a disk come from.
 #[derive(Debug)]
@@ -166,111 +175,61 @@ impl Disk {
         self.len == 0
     }
 
+    /// Moves the bytes from disk `offset` on between the disk and `buffers`, in order.
     fn transfer(
         &mut self,
         mem: &GuestMemoryMmap,
-        addr: GuestAddress,
+        buffers: &[GuestBuffer],
         offset: u64,
-        len: u64,
         direction: &Direction,
     ) -> io::Result<()> {
-        let end = offset
-            .checked_add(len)
+        let end = buffers
+            .iter()
+            .try_fold(offset, |end, (_, len)| end.checked_add(*len))
             .filter(|end| *end <= self.len)
             .ok_or_else(|| refuse(crate::copy::DISK_OUT_OF_RANGE))?;
         let mut index = self
             .segments
             .partition_point(|segment| segment.start + segment.len <= offset);
         let mut at = offset;
+        let mut left = buffers.iter().copied();
+        let mut started = None;
         while at < end {
             let segment = &mut self.segments[index];
-            let within = at - segment.start;
+            let mut within = at - segment.start;
             let step = (segment.len - within).min(end - at);
-            let guest = addr
-                .checked_add(at - offset)
-                .ok_or_else(|| refuse(crate::copy::DISK_BAD_GUEST_ADDRESS))?;
-            let count =
-                usize::try_from(step).map_err(|_| refuse(crate::copy::DISK_OUT_OF_RANGE))?;
-            match (&mut segment.source, direction) {
-                (Source::File { file, offset, .. }, Direction::DiskToGuest) => {
-                    let mut file: &File = file;
-                    file.seek(SeekFrom::Start(*offset + within))?;
-                    #[cfg(unix)]
-                    mem.read_exact_volatile_from(guest, &mut file, count)
-                        .map_err(io::Error::other)?;
-                    // shortcut: vm-memory reads files straight into guest memory only on Unix, so
-                    // Windows bounces through a buffer; read into the slice directly if disks are slow.
-                    #[cfg(not(unix))]
-                    {
-                        let mut bounce = vec![0; count];
-                        io::Read::read_exact(&mut file, &mut bounce)?;
-                        mem.write_slice(&bounce, guest).map_err(io::Error::other)?;
-                    }
+            // The buffers, or parts of them, that this piece of the disk fills or is filled from.
+            let mut part = Vec::with_capacity(buffers.len());
+            let mut wanted = step;
+            while wanted > 0
+                && let Some((addr, len)) = started.take().or_else(|| left.next())
+            {
+                let take = wanted.min(len);
+                part.push((addr, take));
+                wanted -= take;
+                if take < len {
+                    let rest = addr
+                        .checked_add(take)
+                        .ok_or_else(|| refuse(crate::copy::DISK_BAD_GUEST_ADDRESS))?;
+                    started = Some((rest, len - take));
                 }
-                (
-                    Source::File {
-                        file,
-                        offset,
-                        writable: true,
-                    },
-                    Direction::GuestToDisk,
-                ) => {
-                    let mut file: &File = file;
-                    file.seek(SeekFrom::Start(*offset + within))?;
-                    #[cfg(unix)]
-                    mem.write_all_volatile_to(guest, &mut file, count)
-                        .map_err(io::Error::other)?;
-                    #[cfg(not(unix))]
-                    {
-                        let mut bounce = vec![0; count];
-                        mem.read_slice(&mut bounce, guest)
-                            .map_err(io::Error::other)?;
-                        io::Write::write_all(&mut file, &bounce)?;
-                    }
+            }
+            if let Source::File {
+                file,
+                offset,
+                writable,
+            } = &segment.source
+            {
+                if matches!(direction, Direction::GuestToDisk) && !writable {
+                    return Err(read_only());
                 }
-                (Source::Memory(bytes), Direction::DiskToGuest) => {
-                    let from = within as usize;
-                    mem.write_slice(&bytes[from..from + count], guest)
-                        .map_err(io::Error::other)?;
-                }
-                (Source::Memory(bytes), Direction::GuestToDisk) => {
-                    let from = within as usize;
-                    mem.read_slice(&mut bytes[from..from + count], guest)
-                        .map_err(io::Error::other)?;
-                }
-                (Source::Fill(pattern), Direction::DiskToGuest) => {
-                    // The pattern repeats from the start of the piece, so a read in the middle starts mid-pattern.
-                    let phase = (within % FILL_LEN as u64) as usize;
-                    let chunk: Vec<u8> = pattern
-                        .iter()
-                        .cycle()
-                        .skip(phase)
-                        .take(FILL_CHUNK.min(count))
-                        .copied()
-                        .collect();
-                    let mut done = 0;
-                    while done < count {
-                        let take = chunk.len().min(count - done);
-                        // A chunk is a whole number of patterns unless it is the only one, so each starts in phase.
-                        let target = guest
-                            .checked_add(done as u64)
-                            .ok_or_else(|| refuse(crate::copy::DISK_BAD_GUEST_ADDRESS))?;
-                        mem.write_slice(&chunk[..take], target)
-                            .map_err(io::Error::other)?;
-                        done += take;
-                    }
-                }
-                (
-                    Source::File {
-                        writable: false, ..
-                    }
-                    | Source::Fill(_),
-                    Direction::GuestToDisk,
-                ) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        crate::copy::DISK_READ_ONLY_AREA,
-                    ));
+                move_file(file, *offset + within, mem, &part, direction)?;
+            } else {
+                for (guest, len) in part {
+                    let count =
+                        usize::try_from(len).map_err(|_| refuse(crate::copy::DISK_OUT_OF_RANGE))?;
+                    move_held(&mut segment.source, within, mem, guest, count, direction)?;
+                    within += len;
                 }
             }
             at += step;
@@ -279,26 +238,24 @@ impl Disk {
         Ok(())
     }
 
-    /// Copies `len` bytes at disk `offset` into guest memory at `addr`.
+    /// Fills `buffers`, in order, with the bytes from disk `offset` on.
     pub fn read_to_guest(
         &mut self,
         mem: &GuestMemoryMmap,
-        addr: GuestAddress,
+        buffers: &[GuestBuffer],
         offset: u64,
-        len: u64,
     ) -> io::Result<()> {
-        self.transfer(mem, addr, offset, len, &Direction::DiskToGuest)
+        self.transfer(mem, buffers, offset, &Direction::DiskToGuest)
     }
 
-    /// Copies `len` bytes of guest memory at `addr` to disk `offset`.
+    /// Copies `buffers`, in order, to the disk from `offset` on.
     pub fn write_from_guest(
         &mut self,
         mem: &GuestMemoryMmap,
-        addr: GuestAddress,
+        buffers: &[GuestBuffer],
         offset: u64,
-        len: u64,
     ) -> io::Result<()> {
-        self.transfer(mem, addr, offset, len, &Direction::GuestToDisk)
+        self.transfer(mem, buffers, offset, &Direction::GuestToDisk)
     }
 
     /// Gives the host back the space under `len` bytes at disk `offset`, which the guest no longer
@@ -356,6 +313,156 @@ impl Disk {
         }
         Ok(())
     }
+}
+
+fn read_only() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        crate::copy::DISK_READ_ONLY_AREA,
+    )
+}
+
+/// Moves `count` bytes between guest memory and a piece that is not a file, `within` bytes into it.
+fn move_held(
+    source: &mut Source,
+    within: u64,
+    mem: &GuestMemoryMmap,
+    guest: GuestAddress,
+    count: usize,
+    direction: &Direction,
+) -> io::Result<()> {
+    match (source, direction) {
+        (Source::Memory(bytes), Direction::DiskToGuest) => {
+            let from = within as usize;
+            mem.write_slice(&bytes[from..from + count], guest)
+                .map_err(io::Error::other)
+        }
+        (Source::Memory(bytes), Direction::GuestToDisk) => {
+            let from = within as usize;
+            mem.read_slice(&mut bytes[from..from + count], guest)
+                .map_err(io::Error::other)
+        }
+        (Source::Fill(pattern), Direction::DiskToGuest) => {
+            // The pattern repeats from the start of the piece, so a read in the middle starts mid-pattern.
+            let phase = (within % FILL_LEN as u64) as usize;
+            let chunk: Vec<u8> = pattern
+                .iter()
+                .cycle()
+                .skip(phase)
+                .take(FILL_CHUNK.min(count))
+                .copied()
+                .collect();
+            let mut done = 0;
+            while done < count {
+                let take = chunk.len().min(count - done);
+                // A chunk is a whole number of patterns unless it is the only one, so each starts in phase.
+                let target = guest
+                    .checked_add(done as u64)
+                    .ok_or_else(|| refuse(crate::copy::DISK_BAD_GUEST_ADDRESS))?;
+                mem.write_slice(&chunk[..take], target)
+                    .map_err(io::Error::other)?;
+                done += take;
+            }
+            Ok(())
+        }
+        (Source::File { .. } | Source::Fill(_), _) => Err(read_only()),
+    }
+}
+
+/// Moves `buffers`, in order, between guest memory and `file` from `offset` on, with as few system
+/// calls as the host allows: Linux often spreads one request over a page here and a page there.
+#[cfg(unix)]
+fn move_file(
+    file: &File,
+    offset: u64,
+    mem: &GuestMemoryMmap,
+    buffers: &[GuestBuffer],
+    direction: &Direction,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let too_far = |_| refuse(crate::copy::DISK_OUT_OF_RANGE);
+    let mut pieces = Vec::with_capacity(buffers.len());
+    for &(addr, len) in buffers {
+        let len = usize::try_from(len).map_err(too_far)?;
+        for slice in mem.get_slices(addr, len) {
+            let slice = slice.map_err(io::Error::other)?;
+            pieces.push(libc::iovec {
+                iov_base: slice.ptr_guard_mut().as_ptr().cast(),
+                iov_len: slice.len(),
+            });
+        }
+    }
+    let mut offset =
+        libc::off_t::try_from(offset).map_err(|_| refuse(crate::copy::DISK_OUT_OF_RANGE))?;
+    let mut left = pieces.as_mut_slice();
+    while !left.is_empty() {
+        let count = left.len().min(IOV_LIMIT) as libc::c_int;
+        // SAFETY: the first `count` entries of `left` each cover guest memory `get_slices` checked,
+        // which `mem` keeps mapped across the call. The guest may change it meanwhile; only the
+        // kernel accesses it here, never through a Rust reference.
+        let moved = unsafe {
+            match direction {
+                Direction::DiskToGuest => {
+                    libc::preadv(file.as_raw_fd(), left.as_ptr(), count, offset)
+                }
+                Direction::GuestToDisk => {
+                    libc::pwritev(file.as_raw_fd(), left.as_ptr(), count, offset)
+                }
+            }
+        };
+        let Ok(mut moved) = usize::try_from(moved) else {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        };
+        if moved == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        offset += moved as libc::off_t;
+        // The host may move less than asked: go on from there.
+        while let Some(piece) = left.first_mut() {
+            if moved < piece.iov_len {
+                piece.iov_base = piece.iov_base.wrapping_byte_add(moved);
+                piece.iov_len -= moved;
+                break;
+            }
+            moved -= piece.iov_len;
+            left = &mut left[1..];
+        }
+    }
+    Ok(())
+}
+
+// shortcut: vm-memory reads files straight into guest memory only on Unix, so
+// Windows bounces through a buffer; read into the slice directly if disks are slow.
+#[cfg(not(unix))]
+fn move_file(
+    mut file: &File,
+    offset: u64,
+    mem: &GuestMemoryMmap,
+    buffers: &[GuestBuffer],
+    direction: &Direction,
+) -> io::Result<()> {
+    io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
+    for &(guest, len) in buffers {
+        let len = usize::try_from(len).map_err(|_| refuse(crate::copy::DISK_OUT_OF_RANGE))?;
+        let mut bounce = vec![0; len];
+        match direction {
+            Direction::DiskToGuest => {
+                io::Read::read_exact(&mut file, &mut bounce)?;
+                mem.write_slice(&bounce, guest).map_err(io::Error::other)?;
+            }
+            Direction::GuestToDisk => {
+                mem.read_slice(&mut bounce, guest)
+                    .map_err(io::Error::other)?;
+                io::Write::write_all(&mut file, &bounce)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Puts a file's writes on the drive in order. On macOS `sync_data` is `F_FULLFSYNC`, which waits
@@ -488,7 +595,7 @@ mod tests {
         offset: u64,
         len: usize,
     ) -> io::Result<Vec<u8>> {
-        disk.read_to_guest(mem, BUFFER, offset, len as u64)?;
+        disk.read_to_guest(mem, &[(BUFFER, len as u64)], offset)?;
         let mut bytes = vec![0; len];
         mem.read_slice(&mut bytes, BUFFER).unwrap();
         Ok(bytes)
@@ -496,7 +603,7 @@ mod tests {
 
     fn write(disk: &mut Disk, mem: &GuestMemoryMmap, offset: u64, bytes: &[u8]) -> io::Result<()> {
         mem.write_slice(bytes, BUFFER).unwrap();
-        disk.write_from_guest(mem, BUFFER, offset, bytes.len() as u64)
+        disk.write_from_guest(mem, &[(BUFFER, bytes.len() as u64)], offset)
     }
 
     /// file A (bytes 100..110 of it), memory, a patterned fill, then read-only file B.
@@ -585,15 +692,53 @@ mod tests {
         let mem = memory();
         assert!(read(&mut disk, &mem, 28, 1).is_err());
         assert!(read(&mut disk, &mem, 20, 9).is_err());
-        assert!(disk.read_to_guest(&mem, BUFFER, u64::MAX, 2).is_err());
+        assert!(disk.read_to_guest(&mem, &[(BUFFER, 2)], u64::MAX).is_err());
         assert!(
-            disk.read_to_guest(&mem, GuestAddress(MEM_SIZE as u64), 0, 4)
+            disk.read_to_guest(&mem, &[(GuestAddress(MEM_SIZE as u64), 4)], 0)
                 .is_err()
         );
         assert!(
             read(&mut disk, &mem, 28, 0).is_ok(),
             "an empty read at the very end is fine"
         );
+    }
+
+    #[test]
+    fn scattered_buffers_are_filled_and_written_in_order_across_pieces() {
+        /// More than the host takes in one call (`IOV_MAX`, 1024).
+        const COUNT: usize = 1500;
+        const LEN: usize = 7;
+        let total = COUNT * LEN;
+        let first = 4001;
+        let contents: Vec<u8> = (0..total).map(|i| (i % 253) as u8).collect();
+        let a = TempFile::new(&contents[..first]);
+        let b = TempFile::new(&contents[first..]);
+        let mut disk = Disk::from_file(a.open(true), first as u64, true);
+        disk.append(Disk::from_file(b.open(true), (total - first) as u64, true));
+        let mem = memory();
+        // Highest address first, with gaps, so nothing works by accident of being contiguous.
+        let buffers: Vec<GuestBuffer> = (0..COUNT)
+            .rev()
+            .map(|i| (GuestAddress((i * 2 * LEN) as u64), LEN as u64))
+            .collect();
+        disk.read_to_guest(&mem, &buffers, 0).unwrap();
+        for (nth, (addr, _)) in buffers.iter().enumerate() {
+            let mut got = [0u8; LEN];
+            mem.read_slice(&mut got, *addr).unwrap();
+            assert_eq!(got, contents[nth * LEN..][..LEN], "buffer {nth}");
+            mem.write_slice(&got.map(|byte| !byte), *addr).unwrap();
+        }
+        disk.write_from_guest(&mem, &buffers, 0).unwrap();
+        let written: Vec<u8> = contents.iter().map(|byte| !byte).collect();
+        assert_eq!([a.contents(), b.contents()].concat(), written);
+    }
+
+    #[test]
+    fn a_file_shorter_than_its_piece_is_an_error_not_an_endless_read() {
+        let a = TempFile::new(&[1; 100]);
+        let mut disk = Disk::from_file(a.open(true), 200, true);
+        let error = read(&mut disk, &memory(), 50, 100).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]
