@@ -10,8 +10,8 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use kvm_bindings::{
-    CpuId, KVM_MAX_CPUID_ENTRIES, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN, kvm_dtable,
-    kvm_regs, kvm_segment, kvm_userspace_memory_region,
+    CpuId, KVM_MAX_CPUID_ENTRIES, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN, Msrs,
+    kvm_dtable, kvm_msr_entry, kvm_regs, kvm_segment, kvm_userspace_memory_region,
 };
 use kvm_ioctls::{Cap, Kvm as KvmSystem, VcpuExit, VcpuFd, VmFd};
 
@@ -41,6 +41,12 @@ const APIC_MODE_NMI: u32 = 0b100;
 const CPUID_FEATURES: u32 = 1;
 const CPUID_APIC_ID_SHIFT: u32 = 24;
 const CPUID_TOPOLOGY: [u32; 2] = [0xb, 0x1f];
+
+/// IA32_MISC_ENABLE and its fast-string bit. Firmware sets the bit on a PC; KVM leaves it clear.
+/// Linux on an Intel processor then drops ERMS but may keep FSRM (6.1.77 does), and its `memmove`,
+/// patched for that pair, copies 32 bytes or more when asked for fewer: the boot stalls early.
+const MSR_IA32_MISC_ENABLE: u32 = 0x1a0;
+const MISC_ENABLE_FAST_STRING: u64 = 1;
 
 fn failed(call: &'static str) -> impl Fn(kvm_ioctls::Error) -> HvError {
     move |err| HvError::Backend {
@@ -233,6 +239,7 @@ impl Vm for KvmVm {
             }
         }
         fd.set_lapic(&lapic).map_err(failed("KVM_SET_LAPIC"))?;
+        enable_fast_strings(&fd)?;
         let mut fd = fd;
         let run = std::ptr::addr_of_mut!(fd.get_kvm_run().immediate_exit) as usize;
         // SAFETY: pthread_self has no preconditions; this is the thread that will run the vCPU.
@@ -242,6 +249,23 @@ impl Vm for KvmVm {
             kick: KvmKick(Arc::new(Mutex::new(Some(Target { run, thread })))),
         })
     }
+}
+
+/// Sets the bit firmware would have set, keeping what KVM put in the register.
+fn enable_fast_strings(fd: &VcpuFd) -> Result<(), HvError> {
+    let entry = kvm_msr_entry {
+        index: MSR_IA32_MISC_ENABLE,
+        ..Default::default()
+    };
+    let mut msrs = Msrs::from_entries(&[entry]).expect("one entry is within the limit");
+    let read = fd.get_msrs(&mut msrs).map_err(failed("KVM_GET_MSRS"))?;
+    msrs.as_mut_slice()[0].data |= MISC_ENABLE_FAST_STRING;
+    let written = fd.set_msrs(&msrs).map_err(failed("KVM_SET_MSRS"))?;
+    // Both calls report how many registers they got through, not an error, for one KVM refuses.
+    if [read, written] != [msrs.as_slice().len(); 2] {
+        return Err(HvError::Unsupported(copy::KVM_CAPABILITY));
+    }
+    Ok(())
 }
 
 pub struct KvmIrqchip(Arc<VmFd>);

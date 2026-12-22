@@ -35,6 +35,14 @@ const IO_GUEST: [u8; 25] = [
     0xb0, WRITTEN, 0xba, 0xf8, 0x03, 0xee, 0xec, 0xba, 0xf9, 0x03, 0xee, 0xc6, 0x06, 0x00, 0xf0,
     STORED, 0xba, 0xfa, 0x03, 0xee, 0xeb, 0xfe, 0x90, 0x90, 0x90,
 ];
+/// mov ecx, 0x1a0; rdmsr; mov dx, 0x3fa; out dx, al; jmp $
+#[cfg(target_os = "linux")]
+const MISC_ENABLE_GUEST: [u8; 14] = [
+    0x66, 0xb9, 0xa0, 0x01, 0x00, 0x00, 0x0f, 0x32, 0xba, 0xfa, 0x03, 0xee, 0xeb, 0xfe,
+];
+/// IA32_MISC_ENABLE's fast-string bit.
+#[cfg(target_os = "linux")]
+const FAST_STRING: u8 = 1;
 /// jmp $
 const SPIN_GUEST: [u8; 2] = [0xeb, 0xfe];
 
@@ -149,5 +157,24 @@ fn a_kick_from_another_thread_stops_a_spinning_guest_and_one_before_run_is_kept(
         vcpu.kicker().kick();
         assert_eq!(vcpu.run(&recorder).unwrap(), Exit::Kicked);
         assert!(recorder.seen.lock().unwrap().is_empty());
+    });
+}
+
+/// Without the bit, Linux can stall in early boot on Intel processors with fast short `rep movsb`.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_vcpu_starts_with_fast_strings_on_as_firmware_leaves_them() {
+    within_deadline(|| {
+        let (_vm, mut vcpu, _ram) = real_mode(&MISC_ENABLE_GUEST);
+        let recorder = Recorder {
+            seen: Mutex::new(Vec::new()),
+            kick: vcpu.kicker(),
+        };
+        assert_eq!(vcpu.run(&recorder).unwrap(), Exit::Kicked);
+        let seen = recorder.seen.lock().unwrap();
+        let [Seen::PortOut(DONE_PORT, low)] = seen.as_slice() else {
+            panic!("the guest reported {seen:?}");
+        };
+        assert_eq!(low[0] & FAST_STRING, FAST_STRING);
     });
 }
