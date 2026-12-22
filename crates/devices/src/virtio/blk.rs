@@ -75,8 +75,10 @@ enum Op {
     GetId {
         answered: bool,
     },
-    /// Data buffers hold the ranges to free, not disk bytes.
-    Discard,
+    /// Data buffers hold the ranges to free, not disk bytes; `left` more may be listed.
+    Discard {
+        left: usize,
+    },
 }
 
 pub struct DiskImage {
@@ -153,7 +155,9 @@ impl DiskImage {
                 })
             }
             VIRTIO_BLK_T_DISCARD if self.read_only => Err(IO_ERROR),
-            VIRTIO_BLK_T_DISCARD => Ok(Op::Discard),
+            VIRTIO_BLK_T_DISCARD => Ok(Op::Discard {
+                left: MAX_DISCARD_SEG as usize,
+            }),
             VIRTIO_BLK_T_FLUSH => Ok(Op::Flush),
             VIRTIO_BLK_T_GET_ID => Ok(Op::GetId { answered: false }),
             _ => Err(UNSUPPORTED),
@@ -196,14 +200,20 @@ impl DiskImage {
                 *answered = true;
                 Ok(take as u32)
             }
-            Op::Discard if !buffer.is_write_only() => {
+            Op::Discard { left } if !buffer.is_write_only() => {
+                // Each range costs a call to the host, and a buffer can list millions: past
+                // the advertised count the disk worker would not stop for hours.
+                let ranges = buffer.len() as usize / RANGE_LEN;
+                *left = left.checked_sub(ranges).ok_or(IO_ERROR)?;
                 self.discard(mem, buffer)?;
                 Ok(0)
             }
             // A buffer facing the wrong way, a second ID buffer, or data on a flush.
-            Op::Read { .. } | Op::Write { .. } | Op::GetId { .. } | Op::Flush | Op::Discard => {
-                Err(IO_ERROR)
-            }
+            Op::Read { .. }
+            | Op::Write { .. }
+            | Op::GetId { .. }
+            | Op::Flush
+            | Op::Discard { .. } => Err(IO_ERROR),
         }
     }
 
@@ -246,7 +256,7 @@ impl DiskImage {
             ),
             Op::Write { offset, .. } => (self.disk.write_from_guest(mem, &self.buffers, offset), 0),
             Op::Flush => (self.disk.flush(), 0),
-            Op::GetId { .. } | Op::Discard => (Ok(()), 0),
+            Op::GetId { .. } | Op::Discard { .. } => (Ok(()), 0),
         };
         done.map(|()| written).map_err(|err| self.failed(&err))
     }
@@ -916,6 +926,25 @@ mod tests {
             (1, IO_ERROR)
         );
         assert_eq!(image.contents(), pattern());
+    }
+
+    #[test]
+    fn a_discard_with_more_ranges_than_advertised_is_refused() {
+        let image = TempImage::new();
+        let mut disk = DiskImage::open(&image.0, false, "").unwrap();
+        let mem = memory();
+        let ranges = vec![(0, 0, 0); MAX_DISCARD_SEG as usize + 1];
+        let all = put_ranges(&mem, &ranges);
+        assert_eq!(
+            run(&mut disk, &mem, VIRTIO_BLK_T_DISCARD, 0, &[all]),
+            (1, IO_ERROR)
+        );
+        // Spread over two buffers they are still one request.
+        let half = readable(DATA_AT, (RANGE_LEN * ranges.len().div_ceil(2)) as u32);
+        assert_eq!(
+            run(&mut disk, &mem, VIRTIO_BLK_T_DISCARD, 0, &[half, half]),
+            (1, IO_ERROR)
+        );
     }
 
     #[test]
