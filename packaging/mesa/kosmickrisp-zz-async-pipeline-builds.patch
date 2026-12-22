@@ -93,7 +93,7 @@ index 0597f99..3e2cc80 100644
     cnd_t compile_done;
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d7d5a09..316dd9b 100644
+index d7d5a09..5a3b24a 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
 @@ -5,6 +5,8 @@
@@ -105,7 +105,7 @@ index d7d5a09..316dd9b 100644
  #include "kk_shader.h"
  
  #include "kk_cmd_buffer.h"
-@@ -1782,6 +1784,45 @@ kk_queue_pipeline_build(struct kk_device *dev, struct kk_shader *shader)
+@@ -1782,6 +1784,46 @@ kk_queue_pipeline_build(struct kk_device *dev, struct kk_shader *shader)
                        0);
  }
  
@@ -117,7 +117,8 @@ index d7d5a09..316dd9b 100644
 +}
 +
 +/* With KK_ASYNC_PIPELINES, the draws of a device together wait at most this
-+ * long for builds in each window, then are left out. A draw made only once (a
++ * long (plus what the timer oversleeps) for builds in each window, then are left
++ * out. A draw made only once (a
 + * screenshot, a cached layer) is lost for good when left out, and its build
 + * mostly takes 0.2 to 11 ms; builds of up to 640 ms must not hold frames. */
 +#define KK_DRAW_WAIT_BUDGET_NS (12 * 1000 * 1000)
@@ -151,7 +152,7 @@ index d7d5a09..316dd9b 100644
  void
  kk_shader_wait_compiled(struct kk_device *dev, struct kk_shader *shader)
  {
-@@ -1900,8 +1941,10 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -1900,8 +1942,10 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
      * 2. Graphics with all stages (since we don't support GPL nor shader
      * objects for now). This will be addressed later.
      */
@@ -164,7 +165,7 @@ index d7d5a09..316dd9b 100644
     if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
        struct kk_shader *s = shaders[0];
        uint32_t local_size_threads = s->info.cs.local_size.x *
-@@ -2034,7 +2077,13 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -2034,7 +2078,13 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
        }
     }
  
@@ -179,7 +180,7 @@ index d7d5a09..316dd9b 100644
        uint32_t local_size_threads = shader->info.cs.local_size.x *
                                      shader->info.cs.local_size.y *
                                      shader->info.cs.local_size.z;
-@@ -2076,7 +2125,13 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -2076,7 +2126,13 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     if (stage != MESA_SHADER_VERTEX)
        return;
  
@@ -194,7 +195,7 @@ index d7d5a09..316dd9b 100644
  
     bool requires_dynamic_depth_stencil = shader->pipeline.gfx.ds_handle == NULL;
     if (cmd->state.gfx.is_depth_stencil_dynamic) {
-@@ -2096,6 +2151,19 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -2096,6 +2152,19 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     cmd->state.gfx.pipeline_sample_count = shader->info.vs.sample_count;
  }
  

@@ -262,9 +262,11 @@ and `cargo clippy` after the fixes.
     was sometimes empty or partial. With a fresh shader cache and a log in the driver, every such
     capture coincided with four full-screen draws of one pipeline left out, whose build ended
     0.2 ms after the first of them. A draw now waits for its build before it is left out; the
-    draws of a device share 12 ms in every 100 ms, so the frames cannot be held for longer than
-    that however many pipelines are new. Builds here took 0.2 to 11 ms mostly, with outliers to
-    640 ms (cold Metal compiler): a one-time draw behind such a build is still lost.
+    draws of a device share 12 ms in every 100 ms (up to 18 ms measured, the timed wait
+    oversleeping), so that is all the frames are held however many pipelines are new. Builds here took 0.2 to 11 ms mostly, with outliers to
+    640 ms (cold Metal compiler): a one-time draw behind such a build is still lost, and on a
+    first run, with Metal's cache empty, most waits run out. First captures of fresh-cache boots:
+    7 of 17 bad before, 0 of 19 after (not all alternated; alternated ones alone, 2 of 19 and 0).
 
 ## Fixed
 
