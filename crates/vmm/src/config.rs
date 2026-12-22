@@ -599,6 +599,16 @@ pub const BUNDLED_APPS_DIR: &str = "apps";
 pub const POINTER_KEY: &str = "AltLeft";
 /// Key maps for particular games a release carries, copied into an instance's key map folder.
 pub const BUNDLED_KEYMAPS_DIR: &str = "keymaps";
+/// Length and CRC-32 of the game maps releases up to alpha.49 copied into instances without noting
+/// it, and which later releases changed: a copy that still matches is untouched, so it is updated.
+/// Complete as it is: every copy made since is noted.
+pub const UNNOTED_KEYMAPS: [(usize, u32); 5] = [
+    (1891, 0xe0b5_dd83), // Wuthering Waves, alpha.15 to .25
+    (3307, 0x16b5_5a90), // Wuthering Waves, alpha.26
+    (3570, 0x9dc7_ff67), // Wuthering Waves, alpha.27 and .28
+    (3640, 0xe8d1_c648), // Wuthering Waves, alpha.29 to .31
+    (1058, 0x6494_f46f), // Honor of Kings, alpha.43
+];
 /// How long a key map waits before each `then` tap: long enough for the menu the key's own tap
 /// opened to be on screen (Wuthering Waves' Terminal takes over a second from the finger lifting).
 pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
@@ -685,8 +695,6 @@ pub const ADB_IDLE_TIMEOUT: Duration = Duration::from_secs(240);
 pub const ADB_CHUNK: usize = 64 * 1024;
 /// The guest's shared storage, where OBB files go.
 pub const GUEST_SHARED_STORAGE: &str = "/sdcard";
-/// Largest compressed archive entry inflated while installing.
-pub const ZIP_MAX_INFLATED: u64 = 1 << 30;
 /// Where the guest writes a screen recording before it is copied out.
 pub const GUEST_RECORDING: &str = "/data/local/tmp/proteus-screenrecord.mp4";
 /// Longest recording the guest's `screenrecord` makes, and the default length.

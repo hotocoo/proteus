@@ -497,7 +497,6 @@ pub const ADB_NOT_ANSWERING: &str =
     "Android's adb is not answering; wait until Android has started";
 pub const INSTALL_BAD_ARCHIVE: &str = "not an APK, a directory of APKs or an archive of them";
 pub const INSTALL_ZIP64: &str = "archives over 4 GiB are not supported";
-pub const INSTALL_TOO_LARGE: &str = "a compressed APK in this archive is too large to unpack";
 pub const INSTALL_NOTHING: &str = "there is no APK there to install";
 pub fn ctl_record_too_long(max: Duration) -> String {
     format!("a screen recording lasts at most {} seconds", max.as_secs())

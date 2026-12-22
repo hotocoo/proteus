@@ -6,11 +6,14 @@
 //! the same place in the guest's shared storage that they have in the archive (`Android/obb/...`).
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use miniz_oxide::inflate::stream::{InflateState, inflate};
+use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+
 use crate::adb::{self, Input};
-use crate::config::{GUEST_SHARED_STORAGE, ZIP_MAX_INFLATED};
+use crate::config::GUEST_SHARED_STORAGE;
 use crate::copy;
 
 const APK_EXTENSION: &str = "apk";
@@ -110,9 +113,45 @@ fn zip_entries<R: Read + Seek>(archive: &mut R) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Inflates a deflated entry as it is read, so an app of any size takes no memory to speak of.
+struct Inflater<R> {
+    packed: BufReader<R>,
+    state: Box<InflateState>,
+    /// Bytes the entry's size says are still to come.
+    left: u64,
+    ended: bool,
+}
+
+impl<R: Read> Read for Inflater<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        while !self.ended && !out.is_empty() {
+            let packed = self.packed.fill_buf()?;
+            let cut_short = packed.is_empty();
+            let step = inflate(&mut self.state, packed, out, MZFlush::None);
+            self.packed.consume(step.bytes_consumed);
+            let written = step.bytes_written;
+            self.left = self
+                .left
+                .checked_sub(written as u64)
+                .ok_or_else(bad_archive)?;
+            match step.status {
+                Ok(MZStatus::StreamEnd) if self.left == 0 => self.ended = true,
+                Ok(MZStatus::Ok) => {}
+                // It could not go on without more input, which the next round brings.
+                Err(MZError::Buf) if !cut_short => {}
+                _ => return Err(bad_archive()),
+            }
+            if written > 0 {
+                return Ok(written);
+            }
+        }
+        Ok(0)
+    }
+}
+
 /// Opens one entry of an archive for reading.
-fn zip_open<'a, R: Read + Seek>(
-    archive: &'a mut R,
+fn zip_open<'a, R: Read + Seek + 'a>(
+    mut archive: R,
     entry: &Entry,
 ) -> io::Result<Box<dyn Read + 'a>> {
     archive.seek(SeekFrom::Start(entry.offset))?;
@@ -123,28 +162,15 @@ fn zip_open<'a, R: Read + Seek>(
     }
     let skip = i64::from(u16_at(&local, 26)) + i64::from(u16_at(&local, 28));
     archive.seek(SeekFrom::Current(skip))?;
-    let mut data = archive.take(entry.compressed);
+    let data = archive.take(entry.compressed);
     match entry.method {
         ZIP_STORED if entry.compressed == entry.size => Ok(Box::new(data)),
-        ZIP_DEFLATED => {
-            // shortcut: a deflated entry is inflated in memory, up to ZIP_MAX_INFLATED; stream it
-            // if archives with large deflated entries turn up (APKs and OBBs are usually stored).
-            if entry.size > ZIP_MAX_INFLATED {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    copy::INSTALL_TOO_LARGE,
-                ));
-            }
-            let mut packed = Vec::new();
-            data.read_to_end(&mut packed)?;
-            let inflated =
-                miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, entry.size as usize);
-            let inflated = inflated.map_err(|_| bad_archive())?;
-            if inflated.len() as u64 != entry.size {
-                return Err(bad_archive());
-            }
-            Ok(Box::new(io::Cursor::new(inflated)))
-        }
+        ZIP_DEFLATED => Ok(Box::new(Inflater {
+            packed: BufReader::new(data),
+            state: InflateState::new_boxed(DataFormat::Raw),
+            left: entry.size,
+            ended: false,
+        })),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             copy::INSTALL_BAD_ARCHIVE,
@@ -370,8 +396,11 @@ pub fn install(port: u16, path: &Path) -> io::Result<()> {
         }
         Parts::Archive { path, apks, obbs } => {
             let total = apks.iter().map(|entry| entry.size).sum();
-            let mut archive = File::open(&path)?;
-            // Each APK is read whole before the next is opened, so one handle to the archive does.
+            // Read through once first: a damaged OBB file must not replace a good one in the guest.
+            // (A damaged APK only fails its install session.)
+            for entry in obbs.iter().filter(|entry| entry.method == ZIP_DEFLATED) {
+                io::copy(&mut zip_open(File::open(&path)?, entry)?, &mut io::sink())?;
+            }
             let mut readers = apks.iter().map(|entry| {
                 let name = entry
                     .name
@@ -379,20 +408,10 @@ pub fn install(port: u16, path: &Path) -> io::Result<()> {
                     .next()
                     .unwrap_or(&entry.name)
                     .to_owned();
-                // Read whole, so held to the same size as a deflated entry.
-                if entry.size > ZIP_MAX_INFLATED {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        copy::INSTALL_TOO_LARGE,
-                    ));
-                }
-                let mut reader = zip_open(&mut archive, entry)?;
-                let mut bytes = Vec::new();
-                reader.read_to_end(&mut bytes)?;
                 Ok(Apk {
                     name,
                     size: entry.size,
-                    reader: Box::new(io::Cursor::new(bytes)),
+                    reader: zip_open(File::open(&path)?, entry)?,
                 })
             });
             install_session(port, &mut readers, total)?;
@@ -588,6 +607,51 @@ mod tests {
         assert_eq!(read(&entries[0]), b"stored apk");
         assert_eq!(read(&entries[1]), big);
         assert!(zip_entries(&mut Cursor::new(b"not a zip".to_vec())).is_err());
+    }
+
+    #[test]
+    fn a_deflated_entry_is_read_a_piece_at_a_time_and_checked_against_its_size() {
+        // Longer than the inflater's window, and not all one byte.
+        let data: Vec<u8> = (0..200_000u32)
+            .map(|n| (n.wrapping_mul(n) >> 7) as u8)
+            .collect();
+        let bytes = zip(&[("base.apk", &data, true)]);
+        let entry = zip_entries(&mut Cursor::new(&bytes)).unwrap().remove(0);
+        let read = |bytes: &[u8], entry: &Entry| {
+            let mut out: Vec<u8> = Vec::new();
+            let mut reader = zip_open(Cursor::new(bytes), entry).unwrap();
+            let mut piece = [0; 777];
+            loop {
+                match reader.read(&mut piece) {
+                    Ok(0) => return Ok(out),
+                    Ok(count) => out.extend(&piece[..count]),
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+        };
+        assert_eq!(read(&bytes, &entry).unwrap(), data);
+        let bad = Err(copy::INSTALL_BAD_ARCHIVE.to_owned());
+        for size in [entry.size - 1, entry.size + 1] {
+            let lying = Entry {
+                size,
+                ..entry.clone()
+            };
+            assert_eq!(read(&bytes, &lying), bad, "{size}");
+        }
+        let cut = Entry {
+            compressed: entry.compressed / 2,
+            ..entry.clone()
+        };
+        assert_eq!(read(&bytes, &cut), bad);
+    }
+
+    #[test]
+    fn an_app_past_a_gigabyte_is_opened_not_refused() {
+        // Only the header is read when it is opened: the data is not held in memory.
+        let bytes = zip(&[("base.apk", b"data", true)]);
+        let mut entry = zip_entries(&mut Cursor::new(&bytes)).unwrap().remove(0);
+        entry.size = 3 << 30;
+        assert!(zip_open(Cursor::new(&bytes), &entry).is_ok());
     }
 
     #[test]

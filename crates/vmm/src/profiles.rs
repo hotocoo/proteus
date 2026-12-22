@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::thread::JoinHandle;
 
 use crate::adb;
-use crate::config::{FOREGROUND_POLL, FOREGROUND_TIMEOUT};
+use crate::config::{FOREGROUND_POLL, FOREGROUND_TIMEOUT, UNNOTED_KEYMAPS};
 use crate::copy;
+use devices::disk::gpt::crc32;
 
 /// The guest command that prints the app in front, in a line like
 /// `ResumedActivity: ActivityRecord{201862590 u0 com.android.launcher3/.Launcher t7}` (older
@@ -153,7 +154,12 @@ pub fn seed(dir: &Path, presets: &Path) -> std::io::Result<usize> {
         let preset = std::fs::read(&from)?;
         let (to, record) = (dir.join(name), records.join(name));
         let copy = std::fs::read(&to).ok();
-        let unchanged = copy.is_some() && copy == std::fs::read(&record).ok();
+        let unchanged = copy
+            .as_ref()
+            .is_some_and(|copy| match std::fs::read(&record) {
+                Ok(noted) => *copy == noted,
+                Err(_) => UNNOTED_KEYMAPS.contains(&(copy.len(), crc32(copy))),
+            });
         if copy.is_none() || (unchanged && copy.as_ref() != Some(&preset)) {
             // Whole or not at all: a half-written map would pass for the user's own edit for good.
             crate::instance::write_atomic(&to, &preset)?;
@@ -267,6 +273,28 @@ mod tests {
         assert!(valid_layout("battle_2"));
         assert!(!valid_layout("../x") && !valid_layout("a b") && !valid_layout(""));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_preset_from_before_copies_were_noted_is_updated() {
+        let root = std::env::temp_dir().join(format!("proteus-seed-old-{}", std::process::id()));
+        let (presets, dir) = (root.join("presets"), root.join("maps"));
+        std::fs::create_dir_all(&presets).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        // Honor of Kings as alpha.43 shipped it: Q and E the other way round.
+        let name = "com.levelinfinite.sgameGlobal.toml";
+        let old = include_bytes!("../tests/fixtures/sgame-alpha43.toml");
+        std::fs::write(presets.join(name), "newer").unwrap();
+        std::fs::write(dir.join(name), old).unwrap();
+        assert_eq!(seed(&dir, &presets).unwrap(), 1);
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"newer");
+        // The same map with one change in it is the user's.
+        std::fs::remove_dir_all(dir.join(PRESET_RECORDS)).unwrap();
+        let mine = [old.as_slice(), b"# mine\n"].concat();
+        std::fs::write(dir.join(name), &mine).unwrap();
+        assert_eq!(seed(&dir, &presets).unwrap(), 0);
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), mine);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

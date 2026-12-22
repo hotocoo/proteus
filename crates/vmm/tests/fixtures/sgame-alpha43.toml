@@ -1,0 +1,32 @@
+# Honor of Kings (com.levelinfinite.sgameGlobal), landscape, default battle layout.
+# The game has no keyboard controls on Android, so each key taps the touch button that does the same.
+# The mouse stays a pointer (no camera to turn): click the minimap, shop and menus as with a finger.
+# Skills cast on tap with the game's auto-aim.
+# Positions measured on a 2400x1080 screen in the tutorial match. Not here yet (the tutorial had not
+# shown them): summoner spell, recall, restore, skill level-up, shop, minimap.
+size = [2400, 1080]
+toggle = "F12"            # whole map off, for typing in chat
+
+[[stick]]                 # movement wheel: centre of its knob
+up = "KeyW"
+left = "KeyA"
+down = "KeyS"
+right = "KeyD"
+center = [468, 858]
+radius = 150
+
+[[tap]]                   # basic attack (hold to keep attacking)
+key = "Space"
+at = [1988, 922]
+
+[[tap]]                   # skill 1
+key = "KeyQ"
+at = [1780, 744]
+
+[[tap]]                   # skill 2
+key = "KeyE"
+at = [1663, 943]
+
+[[tap]]                   # skill 3 (ultimate)
+key = "KeyR"
+at = [1980, 632]
