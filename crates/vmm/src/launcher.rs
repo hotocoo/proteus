@@ -17,7 +17,7 @@ use crate::copy::gui as text;
 use crate::painter::Painter;
 use crate::settings_ui::{Action, Form};
 use crate::style::{self, Pick, icons::Icon};
-use crate::{copy, instance, update};
+use crate::{copy, image_download, instance, update};
 
 /// One instance as the list shows it.
 #[derive(Default)]
@@ -35,12 +35,23 @@ struct Entry {
     keymap_dir: String,
 }
 
-#[derive(Default)]
 struct NewInstance {
     name: String,
     image: String,
     kernel: String,
     gpu: bool,
+}
+
+/// Every new instance, not only the first, is offered with the GPU on.
+impl Default for NewInstance {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            image: String::new(),
+            kernel: String::new(),
+            gpu: true,
+        }
+    }
 }
 
 struct Launcher {
@@ -58,6 +69,8 @@ struct Launcher {
     failed: Option<String>,
     /// The update the Update button started, while it runs.
     updating: Option<std::thread::JoinHandle<Result<update::Outcome, String>>>,
+    /// The Download Android button's download, while it runs.
+    downloading: Option<std::thread::JoinHandle<Result<std::path::PathBuf, String>>>,
     /// The instance the Add Google button is installing into, while it runs.
     adding_google: Option<(String, std::thread::JoinHandle<Result<(), String>>)>,
     /// The instance a Play Protect button asked, what it asked, and the answer, while it runs.
@@ -277,6 +290,20 @@ impl Launcher {
             ctx.request_repaint_after(soon);
         }
         if self
+            .downloading
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+            && let Some(job) = self.downloading.take()
+        {
+            self.status = match job.join() {
+                Ok(Ok(folder)) => self.use_downloaded(&folder.to_string_lossy()),
+                Ok(Err(why)) => why,
+                Err(_) => copy::UPDATE_STOPPED.to_owned(),
+            };
+        } else if self.downloading.is_some() {
+            ctx.request_repaint_after(soon);
+        }
+        if self
             .adding_google
             .as_ref()
             .is_some_and(|(_, job)| job.is_finished())
@@ -308,6 +335,24 @@ impl Launcher {
             };
         } else if self.play_protect_job.is_some() {
             ctx.request_repaint_after(soon);
+        }
+    }
+
+    /// Puts a downloaded image into the New instance dialog, opened unless settings are being
+    /// edited; an image chosen by hand meanwhile stays. Gives the status line.
+    fn use_downloaded(&mut self, folder: &str) -> String {
+        if self.new.image.trim().is_empty() {
+            self.new.image = folder.to_owned();
+            if self.form.is_none() {
+                self.creating = true;
+            }
+        }
+        text::android_downloaded(folder)
+    }
+
+    fn start_download(&mut self, asked: bool) {
+        if asked && self.downloading.is_none() {
+            self.downloading = Some(std::thread::spawn(image_download::download));
         }
     }
 
@@ -658,13 +703,8 @@ impl Launcher {
         }
         ui.add_space(tune::GAP);
         style::title(ui, text::GET_ANDROID, tune::SECTION_TITLE_SIZE);
-        style::hint(ui, text::GET_ANDROID_HINT);
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Label::new(RichText::new(config::ANDROID_IMAGES_URL).monospace()).wrap());
-            if ui.button(text::COPY).clicked() {
-                ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
-            }
-        });
+        let asked = get_android(ui, self.downloading.is_some());
+        self.start_download(asked);
         act
     }
 
@@ -714,13 +754,8 @@ impl Launcher {
         }
         ui.add_space(tune::GAP);
         style::title(ui, text::GET_ANDROID, tune::SECTION_TITLE_SIZE);
-        style::hint(ui, text::GET_ANDROID_HINT);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(config::ANDROID_IMAGES_URL).monospace());
-            if ui.button(text::COPY).clicked() {
-                ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
-            }
-        });
+        let asked = get_android(ui, self.downloading.is_some());
+        self.start_download(asked);
     }
 
     /// The maps that come with Proteus, and each instance's folder of per-app maps.
@@ -877,6 +912,7 @@ impl Launcher {
         if !self.creating {
             return;
         }
+        let mut asked = false;
         let (choice, dismissed) =
             style::dialog(ctx, copy::NEW_INSTANCE_ID, text::NEW_INSTANCE, |ui| {
                 style::row(ui, text::NAME, |ui| {
@@ -902,14 +938,8 @@ impl Launcher {
                 ui.checkbox(&mut self.new.gpu, text::USE_GPU);
                 ui.separator();
                 style::label(ui, text::GET_ANDROID);
-                style::hint(ui, text::GET_ANDROID_HINT);
+                asked = get_android(ui, self.downloading.is_some());
                 style::hint(ui, text::CHOOSE_ABOVE);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(config::ANDROID_IMAGES_URL).monospace());
-                    if ui.button(text::COPY).clicked() {
-                        ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
-                    }
-                });
                 if !self.status.is_empty() {
                     style::hint(ui, &self.status);
                 }
@@ -925,6 +955,7 @@ impl Launcher {
                 });
                 choice
             });
+        self.start_download(asked);
         match choice {
             Some(true) => match self.make() {
                 Ok(status) => {
@@ -1009,6 +1040,29 @@ const PAGES: [(&str, &[PageLink]); 2] = [
         ],
     ),
 ];
+
+/// How to get an Android image: the button that fetches one, and the page to do it by hand.
+/// Whether the button was pressed.
+fn get_android(ui: &mut Ui, downloading: bool) -> bool {
+    let label = if downloading {
+        text::downloading_android(image_download::received())
+    } else {
+        text::DOWNLOAD_ANDROID.to_owned()
+    };
+    let asked = ui
+        .add_enabled(!downloading, egui::Button::new(label))
+        .on_hover_text(text::DOWNLOAD_ANDROID_HINT)
+        .clicked();
+    style::hint(ui, text::DOWNLOAD_ANDROID_HINT);
+    ui.add_space(tune::GAP);
+    style::label(ui, text::BY_HAND);
+    style::hint(ui, text::GET_ANDROID_HINT);
+    ui.add(egui::Label::new(RichText::new(config::ANDROID_IMAGES_URL).monospace()).wrap());
+    if ui.button(text::COPY).clicked() {
+        ui.ctx().copy_text(config::ANDROID_IMAGES_URL.to_owned());
+    }
+    asked
+}
 
 /// A card titled `title` (with its `folder` under it, if any) listing `files` by name, or
 /// `empty` when there are none.
@@ -1313,16 +1367,14 @@ pub fn run() -> Result<(), String> {
         window: None,
         entries: Vec::new(),
         listed_at: None,
-        new: NewInstance {
-            gpu: true,
-            ..NewInstance::default()
-        },
+        new: NewInstance::default(),
         form: None,
         confirm_delete: None,
         creating: false,
         status: String::new(),
         failed: None,
         updating: None,
+        downloading: None,
         adding_google: None,
         play_protect_job: None,
         play_protect: None,
@@ -1361,6 +1413,7 @@ mod tests {
             status: String::new(),
             failed: None,
             updating: None,
+            downloading: None,
             adding_google: None,
             play_protect_job: None,
             play_protect: None,
@@ -1378,6 +1431,11 @@ mod tests {
         harness.get_by_label(text::CREATE_AND_START).click();
         harness.run();
         assert_eq!(harness.state().status, text::NEEDS_IMAGE);
+    }
+
+    #[test]
+    fn a_new_instance_is_offered_with_the_gpu_on() {
+        assert!(NewInstance::default().gpu);
     }
 
     #[test]
@@ -1405,6 +1463,7 @@ mod tests {
             status: String::new(),
             failed: None,
             updating: None,
+            downloading: None,
             adding_google: None,
             play_protect_job: None,
             play_protect: None,
@@ -1475,6 +1534,7 @@ mod tests {
             status: String::new(),
             failed: None,
             updating: None,
+            downloading: None,
             adding_google: None,
             play_protect_job: None,
             play_protect: None,
@@ -1519,6 +1579,7 @@ mod tests {
             status: String::new(),
             failed: None,
             updating: None,
+            downloading: None,
             adding_google: None,
             play_protect_job: None,
             play_protect: None,
@@ -1598,6 +1659,7 @@ mod tests {
             status: String::new(),
             failed: None,
             updating: None,
+            downloading: None,
             adding_google: None,
             play_protect_job: None,
             play_protect: None,
@@ -1642,6 +1704,7 @@ mod tests {
             status: String::new(),
             failed: None,
             updating: None,
+            downloading: None,
             adding_google: None,
             play_protect_job: None,
             play_protect: Some(("phone".to_owned(), "1234567890".to_owned())),

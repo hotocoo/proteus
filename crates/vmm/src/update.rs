@@ -175,6 +175,11 @@ fn download(package: &Package, suffix: &str, work: &Path) -> Result<PathBuf, Str
 /// Takes the update lock in `dir`, released when the returned file is dropped; an update already
 /// running there is an error, not a second download into its folder.
 fn lock_updates(dir: &Path) -> Result<std::fs::File, String> {
+    lock(dir, copy::UPDATE_BUSY)
+}
+
+/// Takes `dir`'s download lock, or gives `busy` when another download holds it.
+pub(crate) fn lock(dir: &Path, busy: &str) -> Result<std::fs::File, String> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -183,7 +188,7 @@ fn lock_updates(dir: &Path) -> Result<std::fs::File, String> {
         .map_err(|err| err.to_string())?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(copy::UPDATE_BUSY.to_owned()),
+        Err(std::fs::TryLockError::WouldBlock) => Err(busy.to_owned()),
         Err(std::fs::TryLockError::Error(err)) => Err(err.to_string()),
     }
 }
@@ -438,7 +443,7 @@ pub fn remove_leftovers() {
 }
 
 /// Runs `curl` with `args` (redirects followed, failures as errors) and returns what it printed.
-fn fetch(args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch(args: &[&str]) -> Result<Vec<u8>, String> {
     let output = crate::no_console_window(&mut Command::new(CURL))
         .args(CURL_ARGS)
         .args(args)

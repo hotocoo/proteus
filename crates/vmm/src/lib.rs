@@ -21,6 +21,8 @@ pub mod gamepad;
 mod gui;
 #[cfg(target_os = "macos")]
 mod host_ram;
+#[cfg(host_board)]
+mod image_download;
 pub mod input;
 pub mod install;
 pub mod instance;

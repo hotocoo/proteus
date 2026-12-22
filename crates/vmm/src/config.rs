@@ -484,6 +484,25 @@ pub const DEFAULT_INSTANCE: &str = "phone";
 /// Where Google's prebuilt Android images are listed.
 pub const ANDROID_IMAGES_URL: &str =
     "https://ci.android.com/builds/branches/aosp-android-latest-release/grid";
+/// The parts of that site the Download Android button reads: the branch and build names, and the
+/// start of a package's signed address.
+pub const ANDROID_BUILDS_URL: &str = "https://ci.android.com/builds";
+pub const ANDROID_IMAGE_BRANCH: &str = "aosp-android-latest-release";
+pub const ANDROID_IMAGE_PRODUCT: &str = if cfg!(target_arch = "x86_64") {
+    "aosp_cf_x86_64_only_phone"
+} else {
+    "aosp_cf_arm64_only_phone"
+};
+pub const ANDROID_IMAGE_VARIANT: &str = "-userdebug";
+pub const ANDROID_PACKAGES_URL: &str = "https://storage.googleapis.com/android-build/";
+/// Where downloaded images are kept, beside `INSTANCES_DIR`; in it, the scratch folder of a running
+/// download, its package and the folder it is unpacked into.
+pub const IMAGES_DIR: &str = "images";
+pub const IMAGE_WORK_DIR: &str = ".download";
+pub const IMAGE_PACKAGE: &str = "image.zip";
+pub const IMAGE_UNPACK_DIR: &str = "unpacked";
+/// The file every usable image folder has.
+pub const SYSTEM_IMAGE: &str = "super.img";
 /// Options the launcher and settings write, by name.
 pub const ANDROID_OPTION: &str = "--android";
 pub const KERNEL_OPTION: &str = "--kernel";

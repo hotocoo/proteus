@@ -621,10 +621,19 @@ pub const INSTANCE_KEPT: &str = "nothing was deleted";
 pub const UPDATE_UNSUPPORTED: &str =
     "this build cannot update itself; download the newest release instead";
 pub const UPDATE_NEEDS_CURL: &str =
-    "updating needs curl, which comes with this system; it was not found";
+    "downloading needs curl, which comes with this system; it was not found";
 pub const UPDATE_STOPPED: &str = "the update stopped unexpectedly";
 pub const UPDATE_BUSY: &str =
     "another update of this copy of Proteus is running; try again when it is done";
+pub const IMAGE_BUSY: &str = "an Android image is already being downloaded";
+pub const IMAGE_NOT_LISTED: &str =
+    "Google's build site offers no Android image right now; try again later, or get one by hand";
+pub const IMAGE_INCOMPLETE: &str = "the downloaded package holds no Android system image";
+
+pub fn image_unpack_failed(why: &str) -> String {
+    format!("the Android image could not be unpacked: {why}")
+}
+
 pub const UPDATE_NO_RELEASE: &str = "the repository has no release yet";
 pub const UPDATE_NO_ASSET: &str = "the newest release has no package for this system";
 pub const UPDATE_UNPACK_FAILED: &str = "the downloaded package could not be unpacked";
@@ -644,7 +653,7 @@ pub fn update_bad_listing(why: &str) -> String {
 }
 
 pub fn update_fetch_failed(why: &str) -> String {
-    format!("could not reach GitHub: {why}")
+    format!("the download failed: {why}")
 }
 
 pub fn up_to_date(tag: &str) -> String {
@@ -790,6 +799,22 @@ pub mod gui {
         aosp_cf_arm64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder."
     };
     pub const CHOOSE_ABOVE: &str = "Choose that folder above.";
+    pub const DOWNLOAD_ANDROID: &str = "Download Android";
+    pub const DOWNLOAD_ANDROID_HINT: &str = "Fetches Google's newest prebuilt Android image from \
+        Google (about 1.1 GB) and unpacks it for you.";
+    pub const BY_HAND: &str = "Or by hand:";
+
+    pub fn downloading_android(bytes: u64) -> String {
+        if bytes == 0 {
+            "Preparing Android…".to_owned()
+        } else {
+            format!("Downloading Android… {} MB", bytes / 1_000_000)
+        }
+    }
+
+    pub fn android_downloaded(folder: &str) -> String {
+        format!("Android is ready in {folder}")
+    }
     pub const COPY: &str = "Copy";
     pub const RESTART_FROM_WINDOW: &str =
         "Saved. Stop and start the instance, or use Restart in its window, to apply.";
