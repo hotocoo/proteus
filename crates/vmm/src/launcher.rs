@@ -703,7 +703,7 @@ impl Launcher {
                     if ui
                         .add_enabled(idle, egui::Button::new(text::ADD_GOOGLE))
                         .on_hover_text(text::ADD_GOOGLE_HINT)
-                        .on_disabled_hover_text(no_google().unwrap_or_default())
+                        .on_disabled_hover_text(no_google().unwrap_or(text::ADD_GOOGLE_HINT))
                         .clicked()
                     {
                         act = Some((name.clone(), Act::AddGoogle));
@@ -714,7 +714,9 @@ impl Launcher {
                             egui::Button::new(text::PLAY_PROTECT),
                         )
                         .on_hover_text(text::PLAY_PROTECT_HINT)
-                        .on_disabled_hover_text(no_play_protect().unwrap_or_default())
+                        .on_disabled_hover_text(
+                            no_play_protect().unwrap_or(text::PLAY_PROTECT_HINT),
+                        )
                         .clicked()
                     {
                         act = Some((name.clone(), Act::PlayProtect));
@@ -1194,7 +1196,7 @@ fn card(ui: &mut Ui, entry: &Entry, lit: bool, starting: bool) -> Option<(String
                         if ui
                             .add_enabled(no_google().is_none(), egui::Button::new(text::ADD_GOOGLE))
                             .on_hover_text(text::ADD_GOOGLE_HINT)
-                            .on_disabled_hover_text(no_google().unwrap_or_default())
+                            .on_disabled_hover_text(no_google().unwrap_or(text::ADD_GOOGLE_HINT))
                             .clicked()
                         {
                             act = Some((name.clone(), Act::AddGoogle));
@@ -1205,7 +1207,9 @@ fn card(ui: &mut Ui, entry: &Entry, lit: bool, starting: bool) -> Option<(String
                                 egui::Button::new(text::PLAY_PROTECT),
                             )
                             .on_hover_text(text::PLAY_PROTECT_HINT)
-                            .on_disabled_hover_text(no_play_protect().unwrap_or_default())
+                            .on_disabled_hover_text(
+                                no_play_protect().unwrap_or(text::PLAY_PROTECT_HINT),
+                            )
                             .clicked()
                         {
                             act = Some((name.clone(), Act::PlayProtect));
