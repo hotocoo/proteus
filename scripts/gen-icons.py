@@ -46,7 +46,6 @@ SVG = {
     'more': '<circle cx="5.5" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor" stroke="none"/>',
     'info': '<circle cx="12" cy="12" r="8.5"/><path d="M12 10.5v6"/><circle cx="12" cy="7.6" r="0.95" fill="currentColor" stroke="none"/>',
     'refresh': '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 3.5v4.75h-4.75"/>',
-    'arch': '<path d="M5 21V10a7 7 0 0 1 14 0v11M3 21h18"/><circle cx="12" cy="10" r="1.5"/>',
 }
 
 # Points per curve when flattening: enough that a 24 px icon shows no facets.

@@ -1672,9 +1672,11 @@ pub mod style {
     /// A dialog: its width and the room inside its edge.
     pub const DIALOG_WIDTH: f32 = 420.0;
     pub const DIALOG_PAD: i8 = 24;
-    /// The starting screen: the loader's size and how tall the loader and words stand together.
-    pub const SPINNER_SIZE: f32 = 36.0;
-    pub const STARTING_HEIGHT: f32 = 90.0;
+    /// The starting screen: the coin's and the loader's size, and how tall coin, words and loader
+    /// stand together.
+    pub const STARTING_LOGO_SIZE: f32 = 96.0;
+    pub const SPINNER_SIZE: f32 = 28.0;
+    pub const STARTING_HEIGHT: f32 = 190.0;
     /// An empty list: the size of the drawing in its niche.
     pub const EMPTY_ICON_SIZE: f32 = 40.0;
     /// The column of section names beside an instance's settings in the launcher.
@@ -1715,8 +1717,8 @@ pub mod style {
     pub const BADGE_GROUND: f32 = 0.16;
     /// A small square icon button (settings, more) on a card or in a header.
     pub const ICON_BUTTON: f32 = 30.0;
-    /// The launcher's header: the arch mark's size and the search field's width.
-    pub const MARK_SIZE: f32 = 22.0;
+    /// The launcher's header: the coin's size and the search field's width.
+    pub const MARK_SIZE: f32 = 30.0;
     pub const SEARCH_WIDTH: f32 = 320.0;
     /// The launcher's page: room around it, its large heading, and the aside's width.
     pub const PAGE_PAD: f32 = 28.0;

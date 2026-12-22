@@ -521,12 +521,11 @@ pub(crate) fn no_console_window(command: &mut std::process::Command) -> &mut std
     command
 }
 
-/// The coin logo as a window icon: 64x64 RGBA, made from `assets/logo.svg`.
+/// The coin logo as a window icon. (On a Mac the icon is the app's: `assets/Proteus.icns`.)
 #[cfg(host_board)]
 pub(crate) fn app_icon() -> Option<winit::window::Icon> {
-    const SIDE: u32 = 64;
-    let rgba = include_bytes!("../../../assets/icon-64.rgba").to_vec();
-    winit::window::Icon::from_rgba(rgba, SIDE, SIDE).ok()
+    let (side, rgba) = style::LOGO_SMALL;
+    winit::window::Icon::from_rgba(rgba.to_vec(), side, side).ok()
 }
 
 /// Entry point of the `proteus` binary.

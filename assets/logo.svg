@@ -58,11 +58,11 @@
     <path transform="translate(136 340)" fill="none" stroke="url(#relief)" stroke-width="9" stroke-linecap="round" d="M0 44 C22 44 16 6 34 6 C44 6 48 16 44 24 C40 32 32 30 31 24 C30 18 34 14 37 18 M44 26 C44 40 46 44 48 44 M48 44 C70 44 64 6 82 6 C92 6 96 16 92 24 C88 32 80 30 79 24 C78 18 82 14 85 18 M92 26 C92 40 94 44 96 44 M96 44 C118 44 112 6 130 6 C140 6 144 16 140 24 C136 32 128 30 127 24 C126 18 130 14 133 18 M140 26 C140 40 142 44 144 44 M144 44 C166 44 160 6 178 6 C188 6 192 16 188 24 C184 32 176 30 175 24 C174 18 178 14 181 18 M188 26 C188 40 190 44 192 44 M192 44 C214 44 208 6 226 6 C236 6 240 16 236 24 C232 32 224 30 223 24 C222 18 226 14 229 18 M236 26 C236 40 238 44 240 44"/>
   </g>
 
-  <!-- ΠΡΩΤΕΥΣ along the top of the field, as a coin's legend. -->
-  <path id="legend" d="M76 256 A180 180 0 0 1 436 256" fill="none"/>
-  <text font-family="Georgia, 'Times New Roman', serif" font-size="30" letter-spacing="9" fill="#ffe3a1" stroke="#3f2810" stroke-width="0.8">
-    <textPath xlink:href="#legend" startOffset="50%" text-anchor="middle">ΠΡΩΤΕΥΣ</textPath>
-  </text>
+  <!-- ΠΡΩΤΕΥΣ along the top of the field, as a coin's legend: letter by letter, because not every
+       renderer sets text on a path. -->
+  <g id="legend" transform="translate(256 256)" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#ffe3a1" stroke="#3f2810" stroke-width="0.8">
+    <text y="-180" transform="rotate(-28.5)">Π</text><text y="-180" transform="rotate(-19)">Ρ</text><text y="-180" transform="rotate(-9.5)">Ω</text><text y="-180" transform="rotate(0)">Τ</text><text y="-180" transform="rotate(9.5)">Ε</text><text y="-180" transform="rotate(19)">Υ</text><text y="-180" transform="rotate(28.5)">Σ</text>
+  </g>
 
   <!-- Age over everything. -->
   <path d="M256 10 C392 8 504 118 502 254 C504 392 390 504 254 502 C118 503 8 390 10 256 C9 120 122 11 256 10 Z" fill="#000" filter="url(#age)" opacity="0.55"/>

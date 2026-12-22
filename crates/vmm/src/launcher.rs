@@ -356,14 +356,11 @@ impl Launcher {
         }
     }
 
-    /// The window's head: the arch and name at the left; search and Update at the right.
+    /// The window's head: the coin and name at the left; search and Update at the right.
     fn header(&mut self, ui: &mut Ui) {
         ui.add_space(tune::GAP);
         ui.horizontal(|ui| {
-            let gold = style::color(style::palette(ui.visuals()).accent);
-            let (mark, _) =
-                ui.allocate_exact_size(egui::Vec2::splat(tune::MARK_SIZE), egui::Sense::hover());
-            style::icon(ui.painter(), mark, style::icons::ARCH, gold);
+            style::logo(ui, tune::MARK_SIZE);
             style::inscription(ui, copy::LAUNCHER_TITLE);
             style::hint(ui, text::LAUNCHER_TITLE);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

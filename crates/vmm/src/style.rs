@@ -21,6 +21,11 @@ const DISPLAY: &str = "display";
 const LABEL: &str = "label";
 const INSCRIPTION: &str = "inscription";
 
+/// The coin logo as RGBA, with its side in pixels: small for the header and window icons, large for
+/// the starting screen. Made from `assets/logo.svg` by `scripts/gen-logo.sh`.
+pub const LOGO_SMALL: (u32, &[u8]) = (64, include_bytes!("../../../assets/icon-64.rgba"));
+const LOGO: (u32, &[u8]) = (192, include_bytes!("../../../assets/logo-192.rgba"));
+
 /// The design system's faces, as embedded files (static instances of its variable fonts; the
 /// licences are beside them in assets/fonts).
 const FACES: [(&str, &[u8]); 5] = [
@@ -678,6 +683,27 @@ pub fn display(ui: &mut Ui, text: &str) {
     title(ui, text, tune::DISPLAY_SIZE);
 }
 
+/// The coin logo, `size` points across.
+pub fn logo(ui: &mut Ui, size: f32) {
+    let (side, rgba) = if size * ui.ctx().pixels_per_point() <= LOGO_SMALL.0 as f32 {
+        LOGO_SMALL
+    } else {
+        LOGO
+    };
+    let id = egui::Id::unique(("logo", side));
+    let kept = ui.data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = kept.unwrap_or_else(|| {
+        let image = egui::ColorImage::from_rgba_unmultiplied([side as usize; 2], rgba);
+        let texture = ui
+            .ctx()
+            .load_texture("logo", image, egui::TextureOptions::LINEAR);
+        ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    let coin = egui::Image::new((texture.id(), Vec2::splat(size)));
+    ui.add(coin.alt_text(crate::copy::LAUNCHER_TITLE));
+}
+
 /// Draws `icon` centred in `rect`, as large as its shorter side.
 pub fn icon(painter: &egui::Painter, rect: Rect, icon: Icon, ink: Color32) {
     let side = rect.width().min(rect.height());
@@ -880,16 +906,18 @@ pub fn dialog<R>(
 pub fn starting(ui: &mut Ui, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() - tune::STARTING_HEIGHT).max(0.0) / 2.0);
-        ui.add(
-            egui::Spinner::new()
-                .size(tune::SPINNER_SIZE)
-                .color(color(OBSIDIAN.accent)),
-        );
+        logo(ui, tune::STARTING_LOGO_SIZE);
         ui.add_space(tune::GAP);
         ui.label(
             RichText::new(text)
                 .font(FontId::new(tune::DISPLAY_SIZE, family(ui.ctx(), DISPLAY)))
                 .color(color(OBSIDIAN.ink)),
+        );
+        ui.add_space(tune::GAP);
+        ui.add(
+            egui::Spinner::new()
+                .size(tune::SPINNER_SIZE)
+                .color(color(OBSIDIAN.accent)),
         );
     });
 }
