@@ -225,6 +225,9 @@ pub const MACRO_MAX_BYTES: u64 = 1 << 20;
 pub const CTL_SUBCOMMAND: &str = "ctl";
 /// How long to listen for host gamepads being announced at start, before deciding there are none.
 pub const GAMEPAD_SETTLE: Duration = Duration::from_millis(150);
+/// Pause before listening again when the host's gamepads had nothing to tell, so that a listener
+/// that always answers at once cannot take a whole CPU. No press is lost, only this much later.
+pub const GAMEPAD_NOTHING_PAUSE: Duration = Duration::from_millis(1);
 /// The most gamepads the guest can have, and so the most players with a pad of their own.
 pub const MAX_GAMEPADS: usize = 1 + arch::slots::VIRTIO_MORE_GAMEPAD_SLOTS.len();
 /// Guest pads there are under `GamepadMode::Always` unless `--gamepads` asks for more.

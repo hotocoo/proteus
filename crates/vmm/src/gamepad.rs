@@ -12,11 +12,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gilrs::{Axis, Button, EventType, Gilrs};
 
-use crate::config::{GAMEPAD_SETTLE, MAX_GAMEPADS};
+use crate::config::{GAMEPAD_NOTHING_PAUSE, GAMEPAD_SETTLE, MAX_GAMEPADS};
 use crate::copy;
 use crate::ctl::{Command, Controller};
 use crate::input::{self, PadControl};
@@ -210,6 +210,17 @@ fn forward(held: &mut Held, seat: usize, event: EventType) -> Vec<Command> {
     commands.collect()
 }
 
+/// Waits for what the host's pads do next. `None` is only "nothing this time", however long the
+/// wait was to be: on Linux gilrs says it at its first wake-up and after every press, and on
+/// Windows for a pad it could not open.
+fn next_event(pads: &mut Gilrs, wait: Option<Duration>) -> Option<gilrs::Event> {
+    let event = pads.next_event_blocking(wait);
+    if event.is_none() {
+        std::thread::sleep(GAMEPAD_NOTHING_PAUSE);
+    }
+    event
+}
+
 /// Watches the host's gamepads on a thread of its own.
 pub struct HostPads {
     controller: mpsc::Sender<Arc<Controller>>,
@@ -237,9 +248,7 @@ impl HostPads {
                 // thread, a moment after start, so they are listened for before counting.
                 let settled = Instant::now() + GAMEPAD_SETTLE;
                 while let Some(left) = settled.checked_duration_since(Instant::now()) {
-                    if pads.next_event_blocking(Some(left)).is_none() {
-                        break;
-                    }
+                    next_event(&mut pads, Some(left));
                 }
                 let plugged: Vec<_> = pads.gamepads().map(|(id, _)| id).collect();
                 let count = guest_pads(plugged.len(), forced);
@@ -259,7 +268,10 @@ impl HostPads {
                     show(&seats, seat);
                 }
                 let mut held: HashMap<_, Held> = HashMap::new();
-                while let Some(event) = pads.next_event_blocking(None) {
+                loop {
+                    let Some(event) = next_event(&mut pads, None) else {
+                        continue;
+                    };
                     // An event gilrs filtered out says nothing about the pad.
                     if event.event == EventType::Dropped {
                         continue;
