@@ -956,8 +956,9 @@ pub mod gui {
 
     pub const WAIT_FOR_SHADERS: &str = "Wait for shader builds";
     pub const WAIT_FOR_SHADERS_HINT: &str = "Off: something a game shows for the first time can \
-        appear a few frames late (or stay missing if drawn only once), with no stutter. On: every frame waits until all it draws is \
-        ready, which stutters (up to half a second) in places seen for the first time.";
+        appear a few frames late, with hardly any stutter; the rare thing drawn only once can stay \
+        missing. On: every frame waits until all it draws is ready, which stutters (up to half a \
+        second) in places seen for the first time.";
     pub const WRITABLE_SYSTEM: &str = "Writable system";
     pub const WRITABLE_SYSTEM_HINT: &str = "Copies Android's system into this instance so it \
         can be changed: needed to install Google apps or root.";
