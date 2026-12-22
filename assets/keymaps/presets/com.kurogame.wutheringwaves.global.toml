@@ -9,6 +9,8 @@
 # A gamepad needs no map: the game supports controllers itself.
 # Positions measured on a 2400x1080 screen. Not here yet (no touch button found): T, Tab, X, V,
 # Ctrl, middle click, O, F1, F3, F4.
+# On another screen size the Terminal's items (B, L, H, N, F2) are converted by estimate and may
+# miss; check them in the key map editor.
 size = [2400, 1080]
 toggle = "F12"            # whole map off, for typing
 

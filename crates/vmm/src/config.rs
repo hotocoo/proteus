@@ -414,6 +414,12 @@ pub const MACRO_EDITOR_ROWS: usize = 12;
 /// Where macros and saved places are kept, under an instance's folder or the emulator's home.
 pub const MACROS_DIR: &str = "macros";
 pub const MACRO_EXTENSION: &str = ".txt";
+/// The widest-to-short shape games lay their controls out for: on a narrower screen they shrink
+/// them to fit its long side. Used to convert a key map made for another screen.
+pub const KEYMAP_HUD_ASPECT: (i64, i64) = (16, 9);
+/// A converted position in the first or last of this many equal parts of a screen axis keeps to
+/// that edge; one between them keeps to the middle.
+pub const KEYMAP_ANCHOR_ZONES: i64 = 3;
 /// Beside a key map the editor saved over: the file as it was before the editor's first save,
 /// comments and all, since the editor writes the map anew and keeps none.
 pub const KEYMAP_BACKUP_SUFFIX: &str = ".bak";

@@ -214,7 +214,9 @@ To have the map follow the app in front, put maps in a folder named after the ap
 `--keymap-dir <folder>`. The emulator checks which app is in front once a second.
 
 Releases carry ready-made maps for some games (`assets/keymaps/presets`, so far Wuthering Waves
-and Honor of Kings, on a 2400x1080 screen). Each start copies the ones a `--keymap-dir` folder has no map for into it;
+and Honor of Kings, measured on a 2400x1080 screen). A map that names its `size` is converted to
+your screen: positions keep their place by the nearest edge or the middle and scale with the short
+side. That follows how games usually lay out their buttons, so check them in the editor. Each start copies the ones a `--keymap-dir` folder has no map for into it;
 your own map for a game is never replaced. A map may hold more keys than the touchscreen has
 fingers: a key borrows a finger while it is down.
 

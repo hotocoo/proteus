@@ -255,7 +255,7 @@ pub fn keymap_key_twice(name: &str) -> String {
     format!("key map: `{name}` is used more than once")
 }
 
-pub fn keymap_off_screen(x: u32, y: u32) -> String {
+pub fn keymap_off_screen(x: impl std::fmt::Display, y: impl std::fmt::Display) -> String {
     format!("key map: position {x}, {y} is not on the guest's screen")
 }
 
@@ -274,11 +274,8 @@ pub fn keymap_presets_failed(why: &std::io::Error) -> String {
     format!("key maps: the game presets could not be added: {why}")
 }
 
-pub fn keymap_other_size(width: u32, height: u32, display: (u32, u32)) -> String {
-    format!(
-        "key map: made for a {width}x{height} screen, but the guest's long side is {}",
-        display.0.max(display.1)
-    )
+pub fn keymap_bad_size(width: i64, height: i64) -> String {
+    format!("key map: {width}x{height} is not a screen size")
 }
 
 pub fn keymap_circle_off_screen(x: u32, y: u32, radius: u32) -> String {

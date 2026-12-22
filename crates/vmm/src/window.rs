@@ -1091,7 +1091,7 @@ impl App {
             Effect::NewLayout(name) => self.new_layout(&name),
             Effect::EditKeymap => {
                 let path = self.edit_target();
-                match Editor::open(&path) {
+                match Editor::open(&path, self.guest) {
                     Ok(editor) => self.open_editor(editor),
                     Err(why) => self.gui.set_status(why),
                 }
@@ -1133,7 +1133,7 @@ impl App {
         // A map's fingers may include the wheel's.
         self.lift_wheel();
         let mapper = match &path {
-            Some(path) => match keymap::load(path, orientation::any_way_up(self.guest)) {
+            Some(path) => match keymap::load(path, self.guest) {
                 Ok(mapper) => {
                     self.gui.set_status(copy::gui::keymap_in_use(path));
                     Some(mapper)
@@ -1220,7 +1220,7 @@ impl App {
             self.gui.set_status(copy::file(&path, &err));
             return;
         }
-        match Editor::open(&path) {
+        match Editor::open(&path, self.guest) {
             Ok(editor) => self.open_editor(editor),
             Err(why) => self.gui.set_status(why),
         }
@@ -2083,7 +2083,7 @@ impl WindowLoop {
             Some(Box::new(move |request| link(Notice::Request(request))));
         let mapper = keymap
             .as_ref()
-            .map(|path| keymap::load(path, orientation::any_way_up(guest)))
+            .map(|path| keymap::load(path, guest))
             .transpose()
             .map_err(VmmError::Device)?;
         let fill_notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(self.notifier());
