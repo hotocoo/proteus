@@ -585,6 +585,9 @@ impl Worker {
         match frames::classify(frame) {
             Ingress::Udp(datagram) => self.udp_from_guest(&datagram, frame),
             Ingress::TcpSyn { src, dst } => {
+                if self.expired_syn(src, dst, frame) {
+                    return;
+                }
                 self.expect_connection(src, dst);
                 self.queue_to_stack(frame);
             }
@@ -743,6 +746,23 @@ impl Worker {
                 let _ = peer.socket.send_to(datagram.payload, host_dst);
             }
         }
+    }
+
+    /// Answers a connection's first packet if its hop limit ends at the gateway. A refused one is
+    /// left to be refused as any other.
+    fn expired_syn(&mut self, src: SocketAddrV4, dst: SocketAddrV4, frame: &[u8]) -> bool {
+        let Some((ttl, quote)) = frames::hop(frame) else {
+            return false;
+        };
+        let expired = ttl <= LAST_HOP
+            && *src.ip() == self.cfg.guest_ip
+            && *dst.ip() != self.cfg.gateway_ip
+            && reachable(&self.cfg, dst)
+            && self.policy.connect(dst, Proto::Tcp) == Verdict::Allow;
+        if expired {
+            self.time_exceeded(&quote);
+        }
+        expired
     }
 
     /// The gateway's own answer to a packet whose hop limit ends at it.

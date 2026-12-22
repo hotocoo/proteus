@@ -669,6 +669,27 @@ fn the_gateway_answers_a_hop_limit_that_ends_at_it_and_sends_nothing_on() {
     }
     assert!(worker.udp.is_empty());
 
+    // A connection's first packet too.
+    let mut syn = [0u8; 20];
+    let mut tcp = smoltcp::wire::TcpPacket::new_unchecked(&mut syn[..]);
+    tcp.set_src_port(GUEST_PORT);
+    tcp.set_dst_port(80);
+    tcp.set_header_len(20);
+    tcp.set_syn(true);
+    let mut frame = frames::ipv4_frame(
+        cfg.guest_mac,
+        cfg.gateway_mac,
+        cfg.guest_ip,
+        outside,
+        IpProtocol::Tcp,
+        &syn,
+    );
+    frames::set_as_sent(&mut frame, 1, 9);
+    worker.handle_guest_frame(&frame);
+    let replies = icmp_to_guest(&mut worker);
+    assert_error(&replies[0].1, icmp::TIME_EXCEEDED, icmp::IN_TRANSIT, &frame);
+    assert!(worker.opening.is_empty() && worker.wire.to_stack.is_empty());
+
     // A refused destination stays silent, and the gateway itself is one hop away.
     worker.handle_guest_frame(&ping_frame(&cfg, Ipv4Addr::LOCALHOST, 1));
     assert!(worker.wire.to_stack.is_empty() || worker.pinger.is_none());

@@ -22,8 +22,10 @@ pub const ECHO_REQUEST: u8 = 8;
 pub const ECHO_REPLY: u8 = 0;
 /// Type, code, checksum, identifier and sequence number.
 const HEADER_LEN: usize = 8;
-/// Where the header's second word starts.
+/// Where the header's second word starts, and where the MTU is inside it.
 const REST_AT: usize = 4;
+const MTU_AT: usize = 2;
+const WORD_LEN: usize = 4;
 
 pub const UNREACHABLE: u8 = 3;
 pub const TIME_EXCEEDED: u8 = 11;
@@ -64,15 +66,15 @@ pub struct Report {
     pub kind: u8,
     pub code: u8,
     /// The second word of the header: zero but for the MTU of "fragmentation needed".
-    pub rest: [u8; 4],
+    pub rest: [u8; WORD_LEN],
 }
 
 impl Report {
     /// `None` for the errors that are not passed on to the guest.
     pub fn new(kind: u8, code: u8, mtu: u16) -> Option<Self> {
-        let mut rest = [0; 4];
+        let mut rest = [0; WORD_LEN];
         if (kind, code) == (UNREACHABLE, FRAGMENTATION_NEEDED) {
-            rest[2..].copy_from_slice(&mtu.to_be_bytes());
+            rest[MTU_AT..].copy_from_slice(&mtu.to_be_bytes());
         }
         matches!(kind, UNREACHABLE | TIME_EXCEEDED).then_some(Self { kind, code, rest })
     }

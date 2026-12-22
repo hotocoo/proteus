@@ -10,8 +10,8 @@ use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token, Waker};
 
 use super::{
-    ECHO_REPLY, ECHO_REQUEST, HEADER_LEN, Incoming, Outgoing, Quote, REST_AT, Report, message,
-    parse,
+    ECHO_REPLY, ECHO_REQUEST, HEADER_LEN, Incoming, MTU_AT, Outgoing, Quote, REST_AT, Report,
+    message, parse,
 };
 
 /// The shortest IPv4 header, and what of the transport header an error must quote.
@@ -204,7 +204,7 @@ impl Pinger {
                 port: word(UDP_PORT_AT),
                 dst: SocketAddrV4::new(failed.dst, word(UDP_DST_PORT_AT)),
             }),
-            libc::IPPROTO_ICMP if failed.transport[0] == ECHO_REQUEST => {
+            libc::IPPROTO_ICMP if failed.transport.first() == Some(&ECHO_REQUEST) => {
                 let quote = self.echoes.take_failed(
                     now,
                     failed.dst,
@@ -238,13 +238,15 @@ fn quoted(bytes: &[u8]) -> Option<Failed<'_>> {
         header[0],
         header[1],
         // The MTU is the second half of the second word.
-        u16::from_be_bytes([header[REST_AT + 2], header[REST_AT + 3]]),
+        u16::from_be_bytes([header[REST_AT + MTU_AT], header[REST_AT + MTU_AT + 1]]),
     )?;
     let len = ip_header_len(inner);
     if len < MIN_IP_HEADER_LEN || inner.len() < len + QUOTED_LEN {
         return None;
     }
-    let dst: [u8; 4] = inner[IP_DST_AT..][..4].try_into().ok()?;
+    let dst: [u8; size_of::<Ipv4Addr>()] = inner[IP_DST_AT..][..size_of::<Ipv4Addr>()]
+        .try_into()
+        .ok()?;
     Some(Failed {
         report,
         protocol: inner[IP_PROTOCOL_AT],

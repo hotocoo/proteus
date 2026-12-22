@@ -401,9 +401,10 @@ Things to know: a ping from Android goes
 to the real network and back (on macOS and Windows, and on Linux when `net.ipv4.ping_group_range`
 lets the user open an ICMP socket). Where Linux does not, the emulator answers every ping itself, so
 use a real connection to test the network there. The gateway (10.0.2.2) is always answered by the
-emulator. Hop limits count as on a real network, the gateway being the first hop, so `ping -t`,
-`traceroute` and `tracepath` show the routers on the way: for pings on macOS, Linux (with the same
-ICMP socket condition) and Windows; for UDP probes on macOS and Linux. Windows tells a program
-without administrator rights nothing about its datagrams, so there a UDP trace shows the gateway and
-then no answers. TCP traces are not supported: the emulator accepts the connection itself. Games that detect
+emulator. Hop limits count as on a real network, the gateway being the first hop, so `ping -t` and
+`tracepath` show the routers on the way. This is checked on macOS. The Linux code for it has only
+been compiled, and the Windows code (pings only: without administrator rights Windows tells a program
+nothing about its datagrams, so a UDP trace shows the gateway and then no answers) only
+cross-linted. A TCP trace shows the gateway and then the destination: the emulator accepts the
+connection itself. Games that detect
 emulators may refuse to run, and nothing here hides the emulator from them.
