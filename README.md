@@ -43,8 +43,8 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   is told the new shape and lays itself out to fill it, at the screen's full sharpness. Portrait
   stays portrait (at most square) and landscape stays landscape, so a game turning the screen keeps
   a sensible shape. A running game is told its screen changed size, and some games restart for
-  that. Limits: screenshots, recordings and `--frame-dump` still show the whole panel, bars
-  included; key maps and macros hold screen positions, so a key map made for one shape misses after
+  that. Screenshots hold only the picture. Limits: recordings and `--frame-dump` still show the
+  whole panel, bars included; key maps and macros hold screen positions, so a key map made for one shape misses after
   the window changes shape.
 - **Render scale (upscaler)** per game, in **Apps**: draw a game at 85%, 70% or 50% of the screen and
   let Android scale it up (Android's own game mode), which lightens a busy GPU. 100% turns it off.

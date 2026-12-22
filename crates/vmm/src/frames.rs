@@ -117,6 +117,8 @@ pub struct Screen {
     listener: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Which way up the picture is shown, in quarter turns (see `orientation`).
     turns: AtomicU8,
+    /// The logical display size Android has (natural orientation), if the window gave it one.
+    logical: Mutex<Option<(u32, u32)>>,
 }
 
 /// A frame's bytes: in a `Vec`, or in memory the GPU reads where it lies.
@@ -271,6 +273,12 @@ impl Screen {
         self.turns.store(turns, Ordering::SeqCst);
     }
 
+    /// The logical display size Android has (natural orientation), so that screenshots hold only
+    /// the part of the panel it draws into.
+    pub fn set_logical(&self, logical: Option<(u32, u32)>) {
+        *lock(&self.logical) = logical;
+    }
+
     /// Lets `look` see the newest frame, as the panel holds it (not turned upright), and the buffer
     /// it lies in when it was read into shared memory. `None` if the guest has not shown anything yet.
     pub fn with_latest_buffer<R>(
@@ -308,8 +316,9 @@ impl Screen {
     }
 
     /// Saves the newest frame as a PNG and returns its number, or zero, saving nothing, if the guest
-    /// has not shown anything yet.
-    fn save_latest(&self, path: &Path) -> std::io::Result<u64> {
+    /// has not shown anything yet. With a `logical` display size, only the part of the panel
+    /// Android draws it into is saved.
+    fn save_latest(&self, path: &Path, logical: Option<(u32, u32)>) -> std::io::Result<u64> {
         let (image, serial) = {
             let latest = self.snapshot();
             let panel = Frame {
@@ -319,7 +328,15 @@ impl Screen {
                 pixels: latest.pixels.bytes(),
             };
             // Saved upright, as the window shows it.
-            let (width, height, pixels) = crate::orientation::upright(&panel, self.turns());
+            let turns = self.turns();
+            let (mut width, mut height, mut pixels) = crate::orientation::upright(&panel, turns);
+            if let Some(natural) = logical {
+                let shown = crate::orientation::upright_size(natural, turns);
+                let rect = crate::fill::shown_rect((width, height), shown);
+                if let Some(part) = crop(&pixels, (width, height), rect) {
+                    (width, height, pixels) = (rect.2, rect.3, part.into());
+                }
+            }
             let image = png(&Frame {
                 width,
                 height,
@@ -338,9 +355,10 @@ impl Screen {
         Ok(serial)
     }
 
-    /// Saves the newest frame as a PNG. `Ok(false)` if the guest has not shown anything yet.
+    /// Saves what the newest frame shows as a PNG. `Ok(false)` if the guest has not shown anything yet.
     pub fn save(&self, path: &Path) -> std::io::Result<bool> {
-        Ok(self.save_latest(path)? != 0)
+        let logical = *lock(&self.logical);
+        Ok(self.save_latest(path, logical)? != 0)
     }
 
     /// The newest frame, the lock held only long enough to share it.
@@ -357,7 +375,30 @@ impl Screen {
     }
 }
 
-/// Keeps the file at `path` showing what `screen` shows, checking every `FRAME_DUMP_INTERVAL`, for as
+/// The pixels of `rect` (x, y, width, height) in a picture of `size`. `None` when that is the
+/// whole picture, or when the pixels do not hold it.
+fn crop(pixels: &[u8], size: (u32, u32), rect: (u32, u32, u32, u32)) -> Option<Vec<u8>> {
+    let (x, y, width, height) = rect;
+    let stride = size.0 as usize * BYTES_PER_PIXEL;
+    if (width, height) == size || pixels.len() != stride * size.1 as usize {
+        return None;
+    }
+    let (left, row) = (
+        x as usize * BYTES_PER_PIXEL,
+        width as usize * BYTES_PER_PIXEL,
+    );
+    let rows = pixels
+        .chunks_exact(stride)
+        .skip(y as usize)
+        .take(height as usize);
+    Some(
+        rows.flat_map(|line| &line[left..left + row])
+            .copied()
+            .collect(),
+    )
+}
+
+/// Keeps the file at `path` showing the panel of `screen`, checking every `FRAME_DUMP_INTERVAL`, for as
 /// long as the screen exists.
 pub fn spawn_dump(screen: &Arc<Screen>, path: PathBuf) -> std::io::Result<()> {
     let screen = Arc::downgrade(screen);
@@ -371,7 +412,8 @@ pub fn spawn_dump(screen: &Arc<Screen>, path: PathBuf) -> std::io::Result<()> {
             if screen.serial() == saved {
                 continue;
             }
-            match screen.save_latest(&path) {
+            // The whole panel, whatever shape the window is.
+            match screen.save_latest(&path, None) {
                 Ok(serial) => saved = serial,
                 Err(err) => log::warn!("{}", copy::file(&path, &err)),
             }
@@ -415,10 +457,38 @@ mod tests {
         screen.present(&frame(FORMAT_RGBA, 1, 1, &first));
         screen.present(&frame(FORMAT_RGBA, 1, 1, &last));
         assert_eq!(screen.serial(), 2);
-        assert_eq!(screen.save_latest(&path).unwrap(), 2);
+        assert_eq!(screen.save_latest(&path, None).unwrap(), 2);
         let saved = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(saved, png(&frame(FORMAT_RGBA, 1, 1, &last)).unwrap());
+    }
+
+    #[test]
+    fn a_screenshot_holds_only_what_android_draws_into() {
+        let screen = Screen::default();
+        let path =
+            std::env::temp_dir().join(format!("proteus-crop-test-{}.png", std::process::id()));
+        // A 2x4 panel whose pixels are numbered row by row.
+        let pixels: Vec<u8> = (0..8).flat_map(|n| [n, n, n, 0]).collect();
+        screen.present(&frame(FORMAT_RGBA, 2, 4, &pixels));
+        let saved = |logical| {
+            screen.set_logical(logical);
+            assert!(screen.save(&path).unwrap());
+            std::fs::read(&path).unwrap()
+        };
+        let whole = png(&frame(FORMAT_RGBA, 2, 4, &pixels)).unwrap();
+        assert_eq!(saved(None), whole);
+        assert_eq!(saved(Some((2, 4))), whole);
+        let middle = png(&frame(FORMAT_RGBA, 2, 2, &pixels[8..24])).unwrap();
+        assert_eq!(saved(Some((2, 2))), middle);
+        // Turned sideways: the same natural size, cut out of the upright picture.
+        screen.set_turns(1);
+        let turned: Vec<u8> = [3, 5, 2, 4].iter().flat_map(|&n| [n, n, n, 0]).collect();
+        assert_eq!(
+            saved(Some((2, 2))),
+            png(&frame(FORMAT_RGBA, 2, 2, &turned)).unwrap()
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -1778,6 +1778,9 @@ impl ApplicationHandler<Notice> for App {
                 self.asking = false;
                 if let Some(got) = got {
                     self.logical = got;
+                    if let Some(screen) = &self.controller.screen {
+                        screen.set_logical(got);
+                    }
                     self.synced = true;
                     self.frame_waiting = true;
                 }
