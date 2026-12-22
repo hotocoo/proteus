@@ -11,8 +11,9 @@ img=$work/img
 mnt=$work/mnt
 loop=
 fail() { echo "resize test FAILED: $*"; cleanup; exit 1; }
+# toybox umount also frees the loop device unless told not to (-D).
 cleanup() {
-    umount $mnt 2>/dev/null
+    umount -D $mnt 2>/dev/null
     [ -n "$loop" ] && losetup -d $loop
     rm -rf $work
 }
@@ -40,7 +41,7 @@ while [ $i -lt 24 ]; do
     i=$((i + 1))
 done
 (cd $mnt && sha256sum f*) > $work/sums
-umount $mnt || fail "umount"
+umount -D $mnt || fail "umount"
 detach
 
 # Big enough that the metadata grows over the first files, which then have to move.
@@ -54,7 +55,7 @@ before=$(df -k $mnt | tail -n 1 | awk '{print $2}')
 $tools/shrink-f2fs $mnt 4194304 || fail "shrink-f2fs"
 after=$(df -k $mnt | tail -n 1 | awk '{print $2}')
 [ $after -lt $before ] || fail "not smaller: $before to $after KiB"
-umount $mnt || fail "umount after shrinking"
+umount -D $mnt || fail "umount after shrinking"
 check "after shrinking ($before to $after KiB)"
 cleanup
 echo "resize test passed"

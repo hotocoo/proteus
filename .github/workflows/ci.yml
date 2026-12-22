@@ -191,6 +191,8 @@ jobs:
           grep -q "BTN_" "$RUNNER_TEMP/pad.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
           # The storage resizers, on x86_64 and the guest kernel (not on the real /data).
+          # grow-data.sh grows only an inline-crypto /data: this guest's must be one.
+          adb -s 127.0.0.1:5555 shell 'grep " /data f2fs " /proc/mounts' | tee /dev/stderr | grep -q inlinecrypt
           adb -s 127.0.0.1:5555 push "$RUNNER_TEMP/guest-tools/x86_64/resize.f2fs" \
             "$RUNNER_TEMP/guest-tools/x86_64/shrink-f2fs" guest/f2fs-resize/test.sh /data/local/tmp/
           adb -s 127.0.0.1:5555 shell 'su 0 sh /data/local/tmp/test.sh /data/local/tmp' | tee "$RUNNER_TEMP/resize.txt"
