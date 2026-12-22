@@ -569,11 +569,15 @@ fn a_datagram_nobody_listened_for_does_not_deafen_the_guests_socket() {
         !worker.wire.to_guest.is_empty()
     };
     send(&mut worker, closed);
-    assert!(!run_until_answered(&mut worker, SETTLE));
+    // Where the host tells of the closed port, the guest hears of it.
+    run_until_answered(&mut worker, SETTLE);
+    worker.wire.to_guest.clear();
     send(&mut worker, host.local_addr().unwrap().port());
     let (_, from) = host.recv_from(&mut [0u8; 16]).unwrap();
     host.send_to(b"answer", from).unwrap();
     assert!(run_until_answered(&mut worker, WAIT_LIMIT));
+    let answer = worker.wire.to_guest.pop_front().unwrap();
+    assert!(answer.windows(6).any(|part| part == b"answer"));
 }
 
 #[test]
