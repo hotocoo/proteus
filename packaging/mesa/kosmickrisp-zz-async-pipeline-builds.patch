@@ -1,5 +1,5 @@
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 546d2de..5773c1f 100644
+index ffd96e7..c768f3b 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -147,6 +147,13 @@ enum kk_dirty {
@@ -17,14 +17,14 @@ index 546d2de..5773c1f 100644
     struct kk_descriptor_state descriptors;
     struct kk_per_draw_data per_draw_data;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 9e6762f..e606a3d 100644
+index 4fe51df..c295504 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -2086,6 +2086,10 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -2175,6 +2175,10 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  {
     struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
  
-+   /* Still being built: this draw is left out rather than the frame waiting. */
++   /* Still being built after a short wait: this draw is left out. */
 +   if (!kk_cmd_vertex_pipeline_ready(cmd))
 +      return;
 +
@@ -52,7 +52,7 @@ index 9163df5..d5bdd3e 100644
     if (kk_device_physical(kk_cmd_buffer_device(cmd))
            ->settings.gpu_capture_enabled) {
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 11aeda3..2889ee1 100644
+index 66a822c..19d6cca 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -7,6 +7,8 @@
@@ -74,10 +74,10 @@ index 11aeda3..2889ee1 100644
     if (pdev->settings.gpu_capture_enabled) {
        const char *capture_directory =
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index b393a34..68975b6 100644
+index 0597f99..3e2cc80 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -113,6 +113,10 @@ struct kk_device {
+@@ -113,6 +113,14 @@ struct kk_device {
     struct util_queue compile_queue;
     bool compile_queue_ready;
     bool compile_abandon;
@@ -85,14 +85,27 @@ index b393a34..68975b6 100644
 +    * skipped (the object shows a few frames late) rather than the whole frame
 +    * waiting for the build, which took up to half a second for a new pipeline. */
 +   bool async_pipelines;
++   /* Time draws spent waiting for builds in the current window, under
++    * compile_lock (kk_shader_wait_briefly). */
++   int64_t draw_wait_window_start;
++   int64_t draw_wait_spent;
     mtx_t compile_lock;
     cnd_t compile_done;
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d7d5a09..1881c10 100644
+index d7d5a09..316dd9b 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1782,6 +1782,13 @@ kk_queue_pipeline_build(struct kk_device *dev, struct kk_shader *shader)
+@@ -5,6 +5,8 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/os_time.h"
++#include "util/timespec.h"
+ #include "kk_shader.h"
+ 
+ #include "kk_cmd_buffer.h"
+@@ -1782,6 +1784,45 @@ kk_queue_pipeline_build(struct kk_device *dev, struct kk_shader *shader)
                        0);
  }
  
@@ -103,10 +116,42 @@ index d7d5a09..1881c10 100644
 +   return state == KK_COMPILE_NOW || state == KK_COMPILE_DONE;
 +}
 +
++/* With KK_ASYNC_PIPELINES, the draws of a device together wait at most this
++ * long for builds in each window, then are left out. A draw made only once (a
++ * screenshot, a cached layer) is lost for good when left out, and its build
++ * mostly takes 0.2 to 11 ms; builds of up to 640 ms must not hold frames. */
++#define KK_DRAW_WAIT_BUDGET_NS (12 * 1000 * 1000)
++#define KK_DRAW_WAIT_WINDOW_NS (100 * 1000 * 1000)
++
++bool
++kk_shader_wait_briefly(struct kk_device *dev, struct kk_shader *shader)
++{
++   mtx_lock(&dev->compile_lock);
++   int64_t start = os_time_get_nano();
++   if (start - dev->draw_wait_window_start >= KK_DRAW_WAIT_WINDOW_NS) {
++      dev->draw_wait_window_start = start;
++      dev->draw_wait_spent = 0;
++   }
++   int64_t left = KK_DRAW_WAIT_BUDGET_NS - dev->draw_wait_spent;
++   if (left > 0 && !kk_shader_compiled(shader)) {
++      struct timespec until;
++      timespec_get(&until, TIME_UTC);
++      timespec_add_nsec(&until, &until, left);
++      while (!kk_shader_compiled(shader) &&
++             cnd_timedwait(&dev->compile_done, &dev->compile_lock, &until) ==
++                thrd_success)
++         ;
++      dev->draw_wait_spent += os_time_get_nano() - start;
++   }
++   bool done = kk_shader_compiled(shader);
++   mtx_unlock(&dev->compile_lock);
++   return done;
++}
++
  void
  kk_shader_wait_compiled(struct kk_device *dev, struct kk_shader *shader)
  {
-@@ -1900,8 +1907,10 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -1900,8 +1941,10 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
      * 2. Graphics with all stages (since we don't support GPL nor shader
      * objects for now). This will be addressed later.
      */
@@ -119,7 +164,7 @@ index d7d5a09..1881c10 100644
     if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
        struct kk_shader *s = shaders[0];
        uint32_t local_size_threads = s->info.cs.local_size.x *
-@@ -2034,7 +2043,13 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -2034,7 +2077,13 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
        }
     }
  
@@ -134,7 +179,7 @@ index d7d5a09..1881c10 100644
        uint32_t local_size_threads = shader->info.cs.local_size.x *
                                      shader->info.cs.local_size.y *
                                      shader->info.cs.local_size.z;
-@@ -2076,7 +2091,13 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -2076,7 +2125,13 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     if (stage != MESA_SHADER_VERTEX)
        return;
  
@@ -149,7 +194,7 @@ index d7d5a09..1881c10 100644
  
     bool requires_dynamic_depth_stencil = shader->pipeline.gfx.ds_handle == NULL;
     if (cmd->state.gfx.is_depth_stencil_dynamic) {
-@@ -2096,6 +2117,18 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -2096,6 +2151,19 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     cmd->state.gfx.pipeline_sample_count = shader->info.vs.sample_count;
  }
  
@@ -159,7 +204,8 @@ index d7d5a09..1881c10 100644
 +   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
 +   if (!cmd->state.gfx.vs_bind_pending || vs == NULL)
 +      return true;
-+   if (!kk_shader_compiled(vs))
++   if (!kk_shader_compiled(vs) &&
++       !kk_shader_wait_briefly(kk_cmd_buffer_device(cmd), vs))
 +      return false;
 +   kk_cmd_bind_graphics_shader(cmd, MESA_SHADER_VERTEX, vs);
 +   return true;
@@ -169,15 +215,17 @@ index d7d5a09..1881c10 100644
  kk_cmd_bind_shaders(struct vk_command_buffer *cmd_buffer, uint32_t stage_count,
                      const mesa_shader_stage *stages,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index dd7b466..8fd76a7 100644
+index dd7b466..7d85a33 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -211,6 +211,11 @@ VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
+@@ -211,6 +211,13 @@ VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
                                 const VkAllocationCallbacks *alloc,
                                 struct kk_shader **shader_out);
  
 +/* Whether its Metal pipeline is built. */
 +bool kk_shader_compiled(const struct kk_shader *shader);
++/* Waits for the build within the draws' budget; whether it is done. */
++bool kk_shader_wait_briefly(struct kk_device *dev, struct kk_shader *shader);
 +/* Whether the bound vertex pipeline can draw now; finishes a bind that waited
 + * for its build (KK_ASYNC_PIPELINES). */
 +bool kk_cmd_vertex_pipeline_ready(struct kk_cmd_buffer *cmd);

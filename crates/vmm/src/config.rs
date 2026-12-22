@@ -309,7 +309,9 @@ pub const SHADER_CACHE_DIR: &str = "shader-cache";
 /// Tells the GPU driver (KosmicKrisp) to leave out a draw whose pipeline is still being built
 /// instead of holding up the frame: in a place a game had not shown before, frames had waited up
 /// to 0.7 s for new pipelines (32 waits over 250 ms in 80 s); with it, none, and the new things
-/// show a few frames late. "1" on, "0" off.
+/// show a few frames late. A draw first waits for its build, all draws together at most 12 ms in
+/// every 100 ms (constants in the patch), so that things drawn only once (a screenshot) are not
+/// lost to a quick build. "1" on, "0" off.
 pub const ASYNC_PIPELINES_VARIABLE: &str = "KK_ASYNC_PIPELINES";
 /// The same one step earlier, in gfxstream: creating a pipeline returns at once and it is built
 /// on worker threads, instead of the guest's render thread waiting 5-20 ms per new pipeline (on a

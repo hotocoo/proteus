@@ -257,6 +257,15 @@ and `cargo clippy` after the fixes.
     It is folded into `astc-optimal-tiling.patch` and `zz-async-pipelines.patch` regenerated;
     every patch is verified to apply, in order, to a fresh checkout of the pinned revision.
 
+24. **Things drawn once stayed missing** (`KK_ASYNC_PIPELINES`,
+    `packaging/mesa/kosmickrisp-zz-async-pipeline-builds.patch`). The first `screencap` of a boot
+    was sometimes empty or partial. With a fresh shader cache and a log in the driver, every such
+    capture coincided with four full-screen draws of one pipeline left out, whose build ended
+    0.2 ms after the first of them. A draw now waits for its build before it is left out; the
+    draws of a device share 12 ms in every 100 ms, so the frames cannot be held for longer than
+    that however many pipelines are new. Builds here took 0.2 to 11 ms mostly, with outliers to
+    640 ms (cold Metal compiler): a one-time draw behind such a build is still lost.
+
 ## Fixed
 
 1. **A hidden window drew every frame anyway** (`crates/vmm/src/window.rs`).
