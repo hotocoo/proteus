@@ -1267,7 +1267,7 @@ pub mod gui {
     pub const SOUND_OFF: &str = "No sound card";
     pub const MICROPHONE: &str = "Let Android use this computer's microphone";
     pub const MICROPHONE_HINT: &str = "For voice chat. The microphone is on only while an app in \
-        Android is recording. Needs a sound card. Recordings can have short gaps.";
+        Android is recording. Needs a sound card. With the current Android image the sound has brief dropouts.";
     pub const GAMEPAD: &str = "Gamepads";
     pub const GAMEPAD_AUTO: &str = "If plugged in";
     pub const GAMEPADS_HINT: &str = "One for each player. \"If plugged in\" adds and removes them as you plug gamepads in \

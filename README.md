@@ -109,7 +109,7 @@ What works today, on Apple Silicon Macs (macOS 15 or later):
 - Key maps for playing with keyboard and mouse, including mouse-wheel pinch zoom.
 - Each host gamepad shows up in Android as a gamepad of its own, up to four.
 - Sound, played through this machine's default output.
-- Microphone, for voice chat: off unless you turn it on for an instance. It is opened only while an app in Android is recording. With the current Android image recordings have short gaps (Android's audio driver reads more slowly than it records).
+- Microphone, for voice chat: off unless you turn it on for an instance. It is opened only while an app in Android is recording. With the current Android image recordings have gaps: about a tenth of a second of silence roughly every 0.6 seconds.
 - Several instances at once, with one able to drive the others.
 - Plain Linux kernels boot too, to a shell on the serial console.
 

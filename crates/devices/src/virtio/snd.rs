@@ -68,6 +68,9 @@ const XFER_STATUS_LEN: usize = 8;
 /// How far `Silence` may fall behind the sound it was given and still catch up, rather than count
 /// it as a pause in the sound and start its clock again: a few periods' worth.
 const SILENCE_PAUSE: Duration = Duration::from_millis(100);
+/// The shortest wait between two capture buffers of a recording that is behind, as the divisor of
+/// a buffer's length: two makes up lost time at twice the pace.
+const CAPTURE_CATCH_UP: u32 = 2;
 /// The most sound taken from one playback buffer: more than a second of it.
 const PERIOD_MAX: usize = 256 << 10;
 
@@ -472,7 +475,7 @@ fn next_full(clock: Instant, now: Instant, lasts: Duration) -> (Instant, Instant
     if now > next + SILENCE_PAUSE {
         next = now + lasts;
     }
-    (next, next.max(now + lasts / 2))
+    (next, next.max(now + lasts / CAPTURE_CATCH_UP))
 }
 
 /// The capture thread: while the guest records, hands each of its buffers back full once the
