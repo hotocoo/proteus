@@ -4,23 +4,15 @@
 # usage: scripts/fetch-cuttlefish.sh <target> <folder> [<build id>]
 #   target: aosp_cf_arm64_only_phone-userdebug or aosp_cf_x86_64_only_phone-userdebug
 #
-# Without a build id the newest build that passed is taken from ci.android.com; the download link
-# comes from the artifact's page.
+# Without a build id the one Proteus is tested with is taken; newer ones may not start (17174557's
+# netbpfload refuses the guest kernel). The download link comes from the artifact's page.
 set -eu
 
 target=$1
 folder=$2
-branch=aosp-android-latest-release
 site=https://ci.android.com/builds
 
-build=${3:-}
-[ -n "$build" ] || build=$(curl -sSf --retry 3 "$site/branches/$branch/status.json" |
-    python3 -I -c 'import json, sys
-target = sys.argv[1]
-for entry in json.load(sys.stdin)["targets"]:
-    if entry["name"] == target:
-        print(entry["last_known_good_build"])' "$target")
-[ -n "$build" ] || { echo "no build of $target found" >&2; exit 1; }
+build=${3:-16644040}
 product=${target%-userdebug}
 artifact=${product}-img-$build.zip
 url=$(curl -sSf --retry 3 "$site/submitted/$build/$target/latest/$artifact" |

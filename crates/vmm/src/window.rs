@@ -1630,7 +1630,10 @@ impl App {
     }
 
     fn key(&mut self, key: KeyCode, down: bool) {
-        if let Some(editor) = self.editor.as_mut()
+        // A key the guest has down still gets its release, below.
+        let owed = !down && linux_key(key).is_some_and(|code| self.held.contains(&code));
+        if !owed
+            && let Some(editor) = self.editor.as_mut()
             && editor.wants_key()
         {
             if down {

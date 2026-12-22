@@ -481,19 +481,22 @@ pub const EDITOR_STICK_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 20..=400;
 pub const LAUNCHER_SIZE: (f64, f64) = (1180.0, 800.0);
 pub const LAUNCHER_REFRESH: Duration = Duration::from_secs(2);
 pub const DEFAULT_INSTANCE: &str = "phone";
-/// Where Google's prebuilt Android images are listed.
+/// The page of the Android image Proteus is tested with, on Google's build site: one build, not the
+/// newest, because later ones may refuse the guest kernel (17174557's `netbpfload` does, and the
+/// guest restarts for ever) and the Vulkan driver fixes only know this one's driver.
+#[cfg(target_arch = "x86_64")]
 pub const ANDROID_IMAGES_URL: &str =
-    "https://ci.android.com/builds/branches/aosp-android-latest-release/grid";
-/// The parts of that site the Download Android button reads: the branch and build names, and the
-/// start of a package's signed address.
-pub const ANDROID_BUILDS_URL: &str = "https://ci.android.com/builds";
-pub const ANDROID_IMAGE_BRANCH: &str = "aosp-android-latest-release";
-pub const ANDROID_IMAGE_PRODUCT: &str = if cfg!(target_arch = "x86_64") {
-    "aosp_cf_x86_64_only_phone"
+    "https://ci.android.com/builds/submitted/16644040/aosp_cf_x86_64_only_phone-userdebug/latest";
+#[cfg(not(target_arch = "x86_64"))]
+pub const ANDROID_IMAGES_URL: &str =
+    "https://ci.android.com/builds/submitted/16644040/aosp_cf_arm64_only_phone-userdebug/latest";
+/// Its package on that page.
+pub const ANDROID_PACKAGE: &str = if cfg!(target_arch = "x86_64") {
+    "aosp_cf_x86_64_only_phone-img-16644040.zip"
 } else {
-    "aosp_cf_arm64_only_phone"
+    "aosp_cf_arm64_only_phone-img-16644040.zip"
 };
-pub const ANDROID_IMAGE_VARIANT: &str = "-userdebug";
+/// The start of a package's signed download address.
 pub const ANDROID_PACKAGES_URL: &str = "https://storage.googleapis.com/android-build/";
 /// Where downloaded images are kept, beside `INSTANCES_DIR`; in it, the scratch folder of a running
 /// download, its package and the folder it is unpacked into.
@@ -506,6 +509,9 @@ pub const SYSTEM_IMAGE: &str = "super.img";
 /// Options the launcher and settings write, by name.
 pub const ANDROID_OPTION: &str = "--android";
 pub const KERNEL_OPTION: &str = "--kernel";
+pub const KEYMAP_DIR_OPTION: &str = "--keymap-dir";
+/// A launcher-made instance's folder of per-app key maps, inside its own folder.
+pub const INSTANCE_KEYMAPS_DIR: &str = "keymaps";
 pub const GPU_OPTION: &str = "--gpu";
 pub const DATA_DIR_OPTION: &str = "--data-dir";
 /// A data folder named only to check options; nothing is made there.

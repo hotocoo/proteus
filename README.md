@@ -12,12 +12,12 @@ No QEMU, PCI, UEFI or ACPI: the guest sees a virtio-mmio board and is booted dir
 1. Download `proteus-<version>-macos-arm64-app.zip` from the latest release, unzip it, and drag
    **Proteus.app** to Applications. The app is not notarised, so the first time macOS refuses it; run
    `xattr -dr com.apple.quarantine /Applications/Proteus.app` once, then open it.
-2. Open Proteus and press **Download Android**: it fetches Google's newest prebuilt image from
+2. Open Proteus and press **Download Android**: it fetches the prebuilt image Proteus is tested with from
    Google (about 1.1 GB; this project may not redistribute it), unpacks it and fills in a new
    instance. To do it by hand instead, open
-   <https://ci.android.com/builds/branches/aosp-android-latest-release/grid>, pick a green build of
-   `aosp_cf_arm64_only_phone-userdebug`, download `aosp_cf_arm64_only_phone-img-<build>.zip` from its
-   artifacts, unzip it into a folder, and choose that folder under **New instance**.
+   <https://ci.android.com/builds/submitted/16644040/aosp_cf_arm64_only_phone-userdebug/latest>,
+   download `aosp_cf_arm64_only_phone-img-16644040.zip`, unzip it into a folder, and choose that
+   folder under **New instance**. Newer builds may not start: 17174557 refuses this kernel.
 3. Press **Create and start**. Android boots in about 20 seconds; swipe up to unlock.
 
 Each instance is a phone of its own. The launcher starts, stops and deletes them, and **Settings**

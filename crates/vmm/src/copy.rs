@@ -791,15 +791,15 @@ pub mod gui {
     pub const BACK_TO_LIST: &str = "Instances";
     pub const GET_ANDROID: &str = "Getting an Android image";
     pub const GET_ANDROID_HINT: &str = if cfg!(target_arch = "x86_64") {
-        "Open this page, pick a green build of aosp_cf_x86_64_only_phone-userdebug, download \
-        aosp_cf_x86_64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder."
+        "Open this page, download aosp_cf_x86_64_only_phone-img-16644040.zip (about 1.1 GB) and \
+        unzip it into a folder. Newer builds may not start."
     } else {
-        "Open this page, pick a green build of aosp_cf_arm64_only_phone-userdebug, download \
-        aosp_cf_arm64_only_phone-img-<build>.zip (about 1.1 GB) and unzip it into a folder."
+        "Open this page, download aosp_cf_arm64_only_phone-img-16644040.zip (about 1.1 GB) and \
+        unzip it into a folder. Newer builds may not start."
     };
     pub const CHOOSE_ABOVE: &str = "Choose that folder above.";
     pub const DOWNLOAD_ANDROID: &str = "Download Android";
-    pub const DOWNLOAD_ANDROID_HINT: &str = "Fetches Google's newest prebuilt Android image from \
+    pub const DOWNLOAD_ANDROID_HINT: &str = "Fetches the prebuilt Android image Proteus is tested with from \
         Google (about 1.1 GB) and unpacks it for you.";
     pub const BY_HAND: &str = "Or by hand:";
 

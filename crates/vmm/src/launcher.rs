@@ -977,7 +977,7 @@ impl Launcher {
         if self.new.image.trim().is_empty() {
             return Err(text::NEEDS_IMAGE.to_owned());
         }
-        let args = new_args(&self.new.image, &self.new.kernel, self.new.gpu);
+        let mut args = new_args(&self.new.image, &self.new.kernel, self.new.gpu);
         let mut check: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
         check.extend([
             config::DATA_DIR_OPTION.into(),
@@ -988,6 +988,12 @@ impl Launcher {
         }
         let made = instance::root().and_then(|root| {
             let cwd = std::env::current_dir()?;
+            // The maps that come with Proteus are copied there, so a game with one works at once.
+            let keymaps = instance::dir(&root, &name)?.join(config::INSTANCE_KEYMAPS_DIR);
+            args.extend([
+                config::KEYMAP_DIR_OPTION.to_owned(),
+                keymaps.to_string_lossy().into_owned(),
+            ]);
             instance::create(&root, &name, &args, &cwd)
         });
         made.map_err(|err| err.to_string())?;

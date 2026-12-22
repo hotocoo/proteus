@@ -1,22 +1,11 @@
-//! The launcher's Download Android button: fetches the newest passing build of Google's prebuilt
-//! image and unpacks it into a folder of its own. Only when pressed, straight from Google, with the
+//! The launcher's Download Android button: fetches the build of Google's prebuilt image Proteus is
+//! tested with and unpacks it into a folder of its own. Only when pressed, straight from Google, with the
 //! same `curl` the Update button uses.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{config, copy, instance, update};
-
-#[derive(serde::Deserialize)]
-struct Branch {
-    targets: Vec<Target>,
-}
-
-#[derive(serde::Deserialize)]
-struct Target {
-    name: String,
-    last_known_good_build: String,
-}
 
 /// The folder downloaded images live in, beside the instances.
 fn images_dir() -> Result<PathBuf, String> {
@@ -37,24 +26,18 @@ fn package(images: &Path) -> PathBuf {
         .join(config::IMAGE_PACKAGE)
 }
 
-/// Downloads the newest image, unless it is here already; blocks, and gives its folder.
+/// Downloads the image, unless it is here already; blocks, and gives its folder.
 pub fn download() -> Result<PathBuf, String> {
     let images = images_dir()?;
     std::fs::create_dir_all(&images).map_err(|err| err.to_string())?;
     let _lock = update::lock(&images, copy::IMAGE_BUSY)?;
-    let product = config::ANDROID_IMAGE_PRODUCT;
-    let target = format!("{product}{}", config::ANDROID_IMAGE_VARIANT);
-    let site = config::ANDROID_BUILDS_URL;
-    let branch = config::ANDROID_IMAGE_BRANCH;
-    let status = update::fetch(&[&format!("{site}/branches/{branch}/status.json")])?;
-    let build = newest_build(&status, &target)?;
-    let folder = images.join(format!("{product}-{build}"));
+    let name = Path::new(config::ANDROID_PACKAGE).with_extension("");
+    let folder = images.join(name);
     if folder.join(config::SYSTEM_IMAGE).is_file() {
         return Ok(folder);
     }
-    let page = update::fetch(&[&format!(
-        "{site}/submitted/{build}/{target}/latest/{product}-img-{build}.zip"
-    )])?;
+    let (site, package) = (config::ANDROID_IMAGES_URL, config::ANDROID_PACKAGE);
+    let page = update::fetch(&[&format!("{site}/{package}")])?;
     let link = package_link(&String::from_utf8_lossy(&page))?;
 
     let work = images.join(config::IMAGE_WORK_DIR);
@@ -99,22 +82,6 @@ fn unpack(package: &Path, into: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The newest build of `target` that passed. It names a folder and a web address, so anything but
-/// digits is refused.
-fn newest_build(status: &[u8], target: &str) -> Result<String, String> {
-    let branch: Branch =
-        serde_json::from_slice(status).map_err(|_| copy::IMAGE_NOT_LISTED.to_owned())?;
-    branch
-        .targets
-        .into_iter()
-        .find(|listed| listed.name == target)
-        .map(|listed| listed.last_known_good_build)
-        // "0" is how the site says no build passed yet.
-        .filter(|build| build != "0" && !build.is_empty())
-        .filter(|build| build.bytes().all(|byte| byte.is_ascii_digit()))
-        .ok_or_else(|| copy::IMAGE_NOT_LISTED.to_owned())
-}
-
 /// The signed download address in an artifact's `page`, where it stands in a script's string.
 fn package_link(page: &str) -> Result<String, String> {
     page.find(config::ANDROID_PACKAGES_URL)
@@ -126,25 +93,6 @@ fn package_link(page: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_newest_passing_build_is_read_and_must_be_a_number() {
-        let status = |build: &str| {
-            format!(
-                r#"{{"targets":[{{"name":"other","last_known_good_build":"1"}},
-                {{"name":"phone","last_known_good_build":"{build}"}}]}}"#
-            )
-        };
-        assert_eq!(
-            newest_build(status("17174557").as_bytes(), "phone").unwrap(),
-            "17174557"
-        );
-        for bad in ["0", "", "../../x"] {
-            assert!(newest_build(status(bad).as_bytes(), "phone").is_err());
-        }
-        assert!(newest_build(status("5").as_bytes(), "tablet").is_err());
-        assert!(newest_build(b"<html>", "phone").is_err());
-    }
 
     #[test]
     fn the_download_address_is_taken_out_of_the_page() {
