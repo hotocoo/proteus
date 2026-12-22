@@ -4,7 +4,7 @@
 
 use crate::config::{
     DEFAULT_DISPLAY, DEFAULT_RAM_MIB, DEFAULT_REFRESH_HZ, DEFAULT_USERDATA_GIB, DEFAULT_VCPUS,
-    SCREEN_SHAPE_FREE,
+    FORCED_GAMEPADS, MAX_GAMEPADS, SCREEN_SHAPE_FREE,
 };
 use net::config::ADB_PORT as DEFAULT_ADB_PORT;
 
@@ -23,7 +23,8 @@ pub enum Sound {
 pub enum Gamepad {
     /// When one is plugged into this machine at start.
     Auto,
-    Always,
+    /// This many, even with fewer plugged in.
+    Always(usize),
     Never,
 }
 
@@ -77,6 +78,7 @@ const GPU: &str = "--gpu";
 const MUTE: &str = "--mute";
 const NO_SOUND: &str = "--no-sound";
 const GAMEPAD: &str = "--gamepad";
+const GAMEPADS: &str = "--gamepads";
 const NO_GAMEPAD: &str = "--no-gamepad";
 const NO_NET: &str = "--no-net";
 const ADB_PORT: &str = "--adb-port";
@@ -93,14 +95,14 @@ const LOG_LEVEL: &str = "--log-level";
 const SIZE_SEPARATOR: char = 'x';
 
 /// Options that take a value, of those the panel shows.
-const WITH_VALUE: [&str; 15] = [
+const WITH_VALUE: [&str; 16] = [
     ANDROID, KERNEL, USERDATA, RAM, VCPUS, DISPLAY, REFRESH, SHAPE, ADB_PORT, BLOCKLIST, ALLOWLIST,
-    KEYMAP, KEYMAP_DIR, SYNC, LOG_LEVEL,
+    KEYMAP, KEYMAP_DIR, SYNC, LOG_LEVEL, GAMEPADS,
 ];
 
 /// Options that take a value, of those the panel does not show. Their value is kept with them, so
 /// that it is not mistaken for an option.
-const OTHER_WITH_VALUE: [&str; 12] = [
+const OTHER_WITH_VALUE: [&str; 11] = [
     "--phone",
     "--initrd",
     "--cmdline",
@@ -112,7 +114,6 @@ const OTHER_WITH_VALUE: [&str; 12] = [
     "--data-dir",
     "--logcat",
     "--boot-marker",
-    "--gamepads",
 ];
 
 impl Settings {
@@ -185,7 +186,18 @@ impl Settings {
                 GPU => settings.gpu = true,
                 MUTE => settings.sound = Sound::Muted,
                 NO_SOUND => settings.sound = Sound::Off,
-                GAMEPAD => settings.gamepad = Gamepad::Always,
+                // As in the emulator, it keeps a count given before it.
+                GAMEPAD if matches!(settings.gamepad, Gamepad::Always(_)) => {}
+                GAMEPAD => settings.gamepad = Gamepad::Always(FORCED_GAMEPADS),
+                GAMEPADS => {
+                    if let Some(count) = value
+                        .parse()
+                        .ok()
+                        .filter(|count| (1..=MAX_GAMEPADS).contains(count))
+                    {
+                        settings.gamepad = Gamepad::Always(count);
+                    }
+                }
                 NO_GAMEPAD => settings.gamepad = Gamepad::Never,
                 NO_NET => settings.network = false,
                 ALLOW_QUIC => settings.allow_quic = true,
@@ -251,11 +263,16 @@ impl Settings {
         if !self.log_level.is_empty() {
             value(LOG_LEVEL, self.log_level.clone());
         }
+        if let Gamepad::Always(count) = self.gamepad
+            && count != FORCED_GAMEPADS
+        {
+            value(GAMEPADS, count.to_string());
+        }
         let flags = [
             (self.gpu, GPU),
             (self.sound == Sound::Muted, MUTE),
             (self.sound == Sound::Off, NO_SOUND),
-            (self.gamepad == Gamepad::Always, GAMEPAD),
+            (self.gamepad == Gamepad::Always(FORCED_GAMEPADS), GAMEPAD),
             (self.gamepad == Gamepad::Never, NO_GAMEPAD),
             (!self.network, NO_NET),
             (self.allow_quic, ALLOW_QUIC),
@@ -369,6 +386,22 @@ mod tests {
         let settings = Settings::from_args(&args);
         assert!(!settings.gpu);
         assert_eq!(settings.other, strings(&["--cmdline", "--gpu"]));
+    }
+
+    #[test]
+    fn the_number_of_gamepads_is_read_and_written_back() {
+        for (args, gamepad) in [
+            (&["--gamepad"][..], Gamepad::Always(1)),
+            (&["--gamepads", "3"][..], Gamepad::Always(3)),
+            (&["--no-gamepad"][..], Gamepad::Never),
+        ] {
+            let settings = Settings::from_args(&strings(args));
+            assert_eq!(settings.gamepad, gamepad);
+            assert_eq!(settings.to_args(), strings(args));
+        }
+        let gamepad = |args: &[&str]| Settings::from_args(&strings(args)).gamepad;
+        assert_eq!(gamepad(&["--gamepads=2", "--gamepad"]), Gamepad::Always(2));
+        assert_eq!(gamepad(&["--gamepads", "9"]), Gamepad::Auto);
     }
 
     #[test]

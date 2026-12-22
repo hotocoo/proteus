@@ -338,17 +338,21 @@ impl Form {
                 let (n, r) = place(&mut left, &mut right);
                 let ui = if r { &mut right } else { &mut left };
                 style::numbered(ui, n, text::CONTROLS, |ui| {
-                    style::row(ui, text::GAMEPAD, |ui| {
-                        for (value, label) in [
-                            (Gamepad::Auto, text::GAMEPAD_AUTO),
-                            (Gamepad::Always, text::GAMEPAD_ALWAYS),
-                            (Gamepad::Never, text::GAMEPAD_NEVER),
-                        ] {
+                    style::label(ui, text::GAMEPAD);
+                    ui.horizontal_wrapped(|ui| {
+                        let always = (1..=config::MAX_GAMEPADS)
+                            .map(|count| (Gamepad::Always(count), text::gamepads_always(count)));
+                        for (value, label) in
+                            std::iter::once((Gamepad::Auto, text::GAMEPAD_AUTO.to_owned()))
+                                .chain(always)
+                                .chain([(Gamepad::Never, text::GAMEPAD_NEVER.to_owned())])
+                        {
                             edited |= ui
                                 .radio_value(&mut settings.gamepad, value, label)
                                 .changed();
                         }
                     });
+                    style::hint(ui, text::GAMEPADS_HINT);
                     style::label(ui, text::KEYMAP_FILE);
                     edited |= style::path(
                         ui,
@@ -789,7 +793,7 @@ mod tests {
         instance::create(&root, "phone", &args, std::path::Path::new("/")).unwrap();
         let form = Form::open_in(root.clone(), "phone").unwrap();
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(config::PANEL_WIDTH, 1600.0))
+            .with_size(egui::vec2(config::PANEL_WIDTH, 3200.0))
             .build_ui_state(
                 |ui, form: &mut Form| {
                     form.show(ui);

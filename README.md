@@ -247,7 +247,7 @@ Each gamepad plugged into this machine when `proteus` starts becomes a gamepad o
 Android, up to four, so two-player games on one screen see two controllers. Devices are fixed when
 the guest boots: a pad plugged in later takes a guest pad whose own pad is away, or else drives the
 first one, as one too many does. Restart to give it its own, or start with `--gamepads <n>` to always
-have `n` (`--gamepad` for one, `--no-gamepad` for none). A pad plugged back in gets the guest pad it
+have `n` (`--gamepad` for one, `--no-gamepad` for none), or choose it under Controls in the launcher. A pad plugged back in gets the guest pad it
 had where that is still free. `proteus ctl <socket> pad 2 a down` moves the second pad. Android gives out its own controller
 numbers, which need not match the order here.
 

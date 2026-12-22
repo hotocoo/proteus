@@ -1238,9 +1238,13 @@ pub mod gui {
     pub const SOUND_ON: &str = "On";
     pub const SOUND_MUTED: &str = "Muted";
     pub const SOUND_OFF: &str = "No sound card";
-    pub const GAMEPAD: &str = "Gamepad";
+    pub const GAMEPAD: &str = "Gamepads";
     pub const GAMEPAD_AUTO: &str = "If plugged in";
-    pub const GAMEPAD_ALWAYS: &str = "Always";
+    pub const GAMEPADS_HINT: &str = "One for each player. Choose a number to plug gamepads in while Android runs; one too \
+         many moves the first player.";
+    pub fn gamepads_always(count: usize) -> String {
+        format!("Always {count}")
+    }
     pub const GAMEPAD_NEVER: &str = "Never";
     pub const NETWORK: &str = "Network";
     pub const NETWORK_ON: &str = "Internet";
