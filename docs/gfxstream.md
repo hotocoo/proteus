@@ -147,7 +147,6 @@ argument` and `CONTEXT_INIT failed with File exists`; the driver carries on.
   present path (gfxstream drawing to a swapchain on the window, no copy) is not built.
 - That the function signatures, not only the names, match `rutabaga_gfx`'s declarations.
 - Whether the Cuttlefish image's guest side (its gfxstream guest drivers) talks to this build.
-- Windows and Linux builds.
 
 ## Windows (2026-11-19, Ryzen 7 9700X, RTX 5070, NVIDIA 610.88)
 
@@ -158,7 +157,7 @@ argument` and `CONTEXT_INIT failed with File exists`; the driver carries on.
   function, which clang-cl rejects; it gets `.c_str()`.
 - `gfxstream_backend.dll` is 6.7 MB and exports all 29 `stream_renderer_*` functions
   `rutabaga_gfx` 0.1.85 declares. `rutabaga_gfx` links its import library from `GFXSTREAM_PATH`
-  (`<work>/build/host`) with no other change.
+  (`<work>/build/host`, or the out folder) with no other change.
 - It loads the system `vulkan-1.dll` and picks the discrete GPU. On Windows it turns on
   `VulkanAllocateHostMemory` itself ("Ensure host allocations are aligned to avoid VMM errors
   when mapping"), and the blobs it maps were accepted by `WHvMapGpaRange` with no error.
@@ -186,3 +185,20 @@ samples as a linear texture (`crates/vmm/src/shared.rs`), so the window's per-fr
 own linear buffer, then to the buffer given); it ignores the transfer's stride and writes rows
 tightly packed, which is why the buffer-backed texture, and not an IOSurface (rows padded to 64
 bytes), is used.
+
+## Linux (2026-12-22, CI's virtual machine, no graphics card)
+
+- Builds with clang at the same revision and patches; `libgfxstream_backend.so` is 7.0 MB stripped,
+  needs only the C and C++ runtimes, and is found beside `proteus` (run path `$ORIGIN`).
+- Mesa's lavapipe and SwiftShader boot Android with
+  `PROTEUS_GFXSTREAM_FEATURES=VulkanExternalMemoryMode:HostAllocation`. In the default mode lavapipe
+  (Mesa 25.2.8) crashed freeing a colour buffer and SwiftShader's memory is not page-aligned, so
+  `proteus` refuses a machine whose only Vulkan drivers are software ones, unless
+  `VK_DRIVER_FILES` names the driver.
+
+## Colours without the GPU
+
+The image's composer draws in RGBA, but the guest's kernel creates every software screen buffer as
+BGRX, so the format on the wire is wrong. The display device takes such a guest as red first
+(`DisplayMode::red_first`). `display_framebuffer_format=bgra` changes the guest's label, not what it
+writes.

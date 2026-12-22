@@ -2,3 +2,7 @@
 # signature, so `cargo run` and `cargo test` go through a runner that signs first.
 [target.aarch64-apple-darwin]
 runner = "scripts/sign-run.sh"
+
+# A PC without Visual C++'s redistributable has no VCRUNTIME140.dll: the runtime goes into the program.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

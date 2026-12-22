@@ -1,16 +1,24 @@
 #!/bin/bash
 # Opens proteus's windows on virtual screens, as a Linux desktop would: the launcher on X11 and on
 # Wayland, then Android on X11, where a real click, key press, resize and quit must all work.
-# Needs xvfb, openbox, xdotool, weston and Mesa's software drivers.
+# The picture must have the colours of Android's own screenshot.
+# Needs xvfb, openbox, xdotool, weston, imagemagick and Mesa's software drivers.
 #
-# usage: scripts/check-linux-window.sh <proteus> <kernel> <android image folder> <data folder> <output folder>
+# usage: scripts/check-linux-window.sh <proteus> <kernel> <android image folder> <data folder> <output folder> [<proteus option>...]
 set -euo pipefail
 proteus=$1; kernel=$2; image=$3; data=$4; out=$5
+shift 5
 SCREEN=1600x1200x24
 LAUNCHER_SECONDS=10
 BOOT_SECONDS=900
 QUIT_SECONDS=60
 LISTEN_SECONDS=15
+SETTLE_SECONDS=30
+# How far a colour may be off, and how many of the picture's points may be further off than that.
+COLOUR_FUZZ=10%
+MOST_WRONG_PERCENT=5
+# With red and blue swapped it must fail by far, or the screen shows too little colour to tell.
+LEAST_SWAPPED_PERCENT=20
 mkdir -p "$out"
 work=$(mktemp -d "${TMPDIR:-/tmp}/proteus-window.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
@@ -40,7 +48,7 @@ sleep 1
 launcher x11
 
 ctl() { "$proteus" ctl "$work/ctl" "$@"; }
-"$proteus" --kernel "$kernel" --android "$image" --data-dir "$data" --serial --ctl "$work/ctl" \
+"$proteus" --kernel "$kernel" --android "$image" --data-dir "$data" --serial --ctl "$work/ctl" "$@" \
     </dev/null >"$out/window-console.txt" 2>&1 & pid=$!
 SECONDS=0
 until [ "$(ctl shell 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r')" = 1 ]; do
@@ -61,6 +69,24 @@ ctl shell "su 0 timeout $LISTEN_SECONDS getevent -l" >"$out/window-events.txt" |
 grep -q "BTN_TOUCH.*DOWN" "$out/window-events.txt" || fail "the click did not reach Android"
 grep -q "KEY_A.*DOWN" "$out/window-events.txt" || fail "the key did not reach Android"
 ctl window-screenshot "$out/window.png"
+
+# The share of points, in percent, where the two pictures differ.
+wrong() {
+    local points; points=$(identify -format '%[fx:w*h]' "$1")
+    { compare -alpha off -metric AE -fuzz "$COLOUR_FUZZ" "$1" "$2" null: 2>&1 || true; } |
+        awk -v points="$points" '{ printf "%d", $1 * 100 / points }'
+}
+ctl shell 'input keyevent KEYCODE_HOME'
+sleep "$SETTLE_SECONDS"
+ctl screenshot "$out/screen.png"
+ctl shell 'screencap -p /data/local/tmp/s.png; base64 /data/local/tmp/s.png' | base64 -di >"$out/android.png"
+convert "$out/android.png" -alpha off -separate -swap 0,2 -combine "$work/swapped.png"
+off=$(wrong "$out/screen.png" "$out/android.png")
+swapped=$(wrong "$out/screen.png" "$work/swapped.png")
+echo "colours: $off% of the picture is off, $swapped% with red and blue swapped"
+[ "$swapped" -ge "$LEAST_SWAPPED_PERCENT" ] || fail "the screen has too little colour to check"
+[ "$off" -le "$MOST_WRONG_PERCENT" ] || fail "the colours are not Android's"
+
 ctl window-resize 900 700
 sleep 3
 xdotool getwindowgeometry "$window" | grep -q "Geometry: 900x700" || fail "the window did not resize"

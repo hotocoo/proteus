@@ -147,7 +147,7 @@ Useful options (`proteus --help` lists all of them):
 
 | Option | Effect |
 |---|---|
-| `--gpu` | Draw with this Mac's GPU; falls back to the CPU and says so if it cannot start |
+| `--gpu` | Draw with this machine's GPU; falls back to the CPU and says so if it cannot start |
 | `--ram-mib <n>`, `--vcpus <n>` | Guest memory (default 4096) and CPUs (default 4) |
 | `--display <WxH>` | Size of the guest's screen, held upright (default 720x1280; landscape apps turn the window) |
 | `--refresh-hz <n>` | Frames per second the screen runs at: 60 (default), 90, 120 or 144 |
@@ -285,10 +285,13 @@ on the path; the GPU's own Vulkan driver is used:
 
 ```sh
 scripts/build-gfxstream.sh <work folder> <gfxstream folder>
-GFXSTREAM_PATH=<work folder>/build/host cargo build --release -p vmm --features gpu
+GFXSTREAM_PATH=<gfxstream folder> cargo build --release -p vmm --features gpu
 cp <gfxstream folder>/gfxstream_backend.dll target/release/
 target/release/proteus.exe --kernel kernel-x86_64 --android <image directory> --gpu
 ```
+
+On Linux the two build commands are the same, with `libgfxstream_backend.so` to copy; they also need
+`clang` (`CC=clang CXX=clang++`), `ninja-build`, `libx11-dev`, `libx11-xcb-dev` and `libxcb1-dev`.
 
 A plain Linux kernel must be an uncompressed ARM64 `Image`. To use the serial console it needs the 8250
 driver; for disks it needs virtio-mmio and virtio-blk built in.
@@ -375,8 +378,9 @@ Honest list, most important first:
   with this repository's kernel boots to Android with adb in about a minute, headless, in CI
   (`scripts/fetch-cuttlefish.sh aosp_cf_x86_64_only_phone-userdebug <dir>` fetches the image). CI also
   opens the launcher on X11 and Wayland and Android in an X11 window, all on virtual screens
-  (`scripts/check-linux-window.sh`). A real Linux desktop, the GPU, sound (ALSA) and gamepads have
-  not been tried there; building needs `libasound2-dev` and `libudev-dev`. Plain Linux test kernels
+  (`scripts/check-linux-window.sh`). From release 0.8.0 on the package can draw with the GPU, through
+  the Vulkan driver of the system; CI boots Android that way on Mesa's software driver. A real
+  graphics card, a real Linux desktop, sound (ALSA) and gamepads have not been tried there; building needs `libasound2-dev` and `libudev-dev`. Plain Linux test kernels
   must find their hardware through the MP table and `virtio_mmio.device=` on the command line; the
   board has no ACPI.
 - **Windows hosts (preview).** On Windows x86_64, `proteus.exe` runs on the Windows Hypervisor
@@ -384,7 +388,8 @@ Honest list, most important first:
   Checked on a Ryzen 7 9700X with an RTX 5070: Android boots to the home screen in about a
   minute, adb answers on 127.0.0.1:5555, and with `--gpu` it draws through gfxstream on the GPU's
   Vulkan driver (SurfaceFlinger reports ANGLE on "Virtio-GPU GFXStream (NVIDIA GeForce RTX
-  5070)"). An idle home screen costs about a sixth of one host core. It needs the
+  5070)"). Releases carry the GPU renderer from 0.8.0 on; that check was made with a build of its own,
+  not with the package. An idle home screen costs about a sixth of one host core. It needs the
   HypervisorPlatform feature on (`Enable-WindowsOptionalFeature -Online -FeatureName
   HypervisorPlatform` and `bcdedit /set hypervisorlaunchtype auto`, then a restart). Sound,
   gamepads and a long session have not been tried there yet. Keeping the guest from the

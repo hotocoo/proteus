@@ -114,6 +114,11 @@ pub fn fatal(err: &dyn Display) -> String {
     format!("proteus: {err}")
 }
 
+#[cfg(windows)]
+pub fn launcher_failed(why: &dyn Display) -> String {
+    format!("Proteus could not open its window. Updating the graphics driver may help.\n\n{why}")
+}
+
 pub fn boot_time(elapsed: Duration) -> String {
     format!("proteus: boot marker seen after {} ms", elapsed.as_millis())
 }
@@ -432,6 +437,8 @@ pub fn bad_gamepads(most: usize) -> String {
 pub const GPU_NOT_BUILT: &str =
     "this build of Proteus has no GPU acceleration; the guest draws in software";
 pub const GPU_ACCELERATED: &str = "proteus: the guest draws with this machine's GPU";
+#[cfg(all(feature = "gpu", any(target_os = "linux", windows)))]
+pub const GPU_ONLY_SOFTWARE: &str = "no graphics driver with Vulkan, only a software one";
 pub const GPU_CHECK_HUNG: &str = "it did not start in time";
 /// The title while the guest draws through a lesser bundled Vulkan driver (MoltenVK), whose
 /// OpenGL ES stops below 3.1, so that a game refusing to start is not blamed on the game.

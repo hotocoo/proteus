@@ -20,6 +20,11 @@ const CAPSET_GFXSTREAM_COMPOSER: u32 = 9;
 /// How many capability sets that is.
 pub const CAPSETS: u32 = 2;
 
+/// Environment variable with gfxstream's own switches, `<name>:<value>` with commas between, for
+/// measuring and for tests: a software Vulkan driver needs
+/// `VulkanExternalMemoryMode:HostAllocation`.
+const FEATURES_VARIABLE: &str = "PROTEUS_GFXSTREAM_FEATURES";
+
 pub struct Gfxstream(Rutabaga);
 
 fn text(err: impl std::fmt::Display) -> String {
@@ -74,6 +79,7 @@ impl Gfxstream {
             .set_use_vulkan(true)
             .set_use_gles(false)
             .set_use_surfaceless(true)
+            .set_renderer_features(std::env::var(FEATURES_VARIABLE).ok())
             .build()
             .map_err(text)?;
         Ok(Self(rutabaga))

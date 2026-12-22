@@ -867,6 +867,7 @@ pub fn run_in(
             width,
             height,
             refresh_hz: config.refresh_hz,
+            red_first: config.android.is_some() && !config.gpu,
         };
         let gpu = match &controller.screen {
             Some(screen) => Gpu::with_sink(mode, Arc::clone(screen) as Arc<dyn FrameSink>),

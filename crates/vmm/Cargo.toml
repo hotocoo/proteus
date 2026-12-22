@@ -61,6 +61,8 @@ rfd.workspace = true
 # AF_UNIX control sockets (std wraps them only on Unix), and the process and memory figures.
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"
+# Direct3D 12 comes with Windows, so the window opens without a Vulkan driver too.
+wgpu = { workspace = true, features = ["dx12"] }
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 # On Linux the window reaches the screen through X11 or Wayland, whichever is running; both are

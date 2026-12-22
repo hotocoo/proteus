@@ -129,12 +129,28 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           sudo apt-get update -qq
           sudo apt-get install -y -qq android-tools-adb libasound2-dev libudev-dev xvfb openbox xdotool \
-            weston mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 \
+            imagemagick weston mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 \
             >/dev/null
       - name: Open /dev/kvm to this user
         run: sudo chmod 666 /dev/kvm
-      - name: Build proteus
-        run: cargo build --release --locked -p vmm
+      - name: Cached gfxstream
+        id: gfxstream
+        uses: actions/cache@v4
+        with:
+          path: gfxstream-out
+          key: gfxstream-linux-x86_64-${{ hashFiles('scripts/build-gfxstream.sh', 'packaging/gfxstream/**') }}
+      - name: Build gfxstream
+        if: steps.gfxstream.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y -qq ninja-build libx11-dev libx11-xcb-dev libxcb1-dev >/dev/null
+          CC=clang CXX=clang++ scripts/build-gfxstream.sh "$RUNNER_TEMP/gfxstream" gfxstream-out
+      - name: Lint and build with GPU acceleration, as a release is
+        env:
+          GFXSTREAM_PATH: ${{ github.workspace }}/gfxstream-out
+        run: |
+          cargo clippy -p vmm --features gpu --all-targets --locked -- -D warnings
+          cargo build --release --locked -p vmm --features gpu
+          cp gfxstream-out/libgfxstream_backend.so target/release/
       - name: Fetch the guest kernel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,6 +188,15 @@ jobs:
         run: |
           scripts/check-linux-window.sh target/release/proteus "$RUNNER_TEMP/kernel/kernel-x86_64" \
             "$RUNNER_TEMP/image" "$RUNNER_TEMP/data" "$RUNNER_TEMP/window"
+      - name: Android draws through gfxstream
+        # The runner has no graphics card: Mesa's software Vulkan driver stands in for one. gfxstream
+        # needs a memory mode of its own for it, and proteus takes such a driver only when told to.
+        env:
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+          PROTEUS_GFXSTREAM_FEATURES: VulkanExternalMemoryMode:HostAllocation
+        run: |
+          scripts/check-linux-window.sh target/release/proteus "$RUNNER_TEMP/kernel/kernel-x86_64" \
+            "$RUNNER_TEMP/image" "$RUNNER_TEMP/data-gpu" "$RUNNER_TEMP/window-gpu" --gpu
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -182,6 +207,7 @@ jobs:
             ${{ runner.temp }}/logcat.txt
             ${{ runner.temp }}/screen.png
             ${{ runner.temp }}/window
+            ${{ runner.temp }}/window-gpu
           if-no-files-found: ignore
 
   policy:
@@ -205,3 +231,50 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      - name: Cached gfxstream
+        id: gfxstream
+        uses: actions/cache@v4
+        with:
+          path: gfxstream-out
+          key: gfxstream-windows-x86_64-${{ hashFiles('scripts/build-gfxstream.sh', 'packaging/gfxstream/**') }}
+      - name: Build gfxstream
+        if: steps.gfxstream.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          command -v ninja || choco install ninja -y >/dev/null
+          scripts/build-gfxstream.sh "$(cygpath -u "$RUNNER_TEMP")/gfxstream" gfxstream-out
+      - name: Lint and build with GPU acceleration, as a release is
+        shell: bash
+        run: |
+          export GFXSTREAM_PATH="$(cygpath -m "$PWD")/gfxstream-out"
+          cargo clippy -p vmm --features gpu --all-targets --locked -- -D warnings
+          cargo build --release --locked -p vmm --features gpu
+          cp gfxstream-out/gfxstream_backend.dll target/release/
+      - name: The launcher opens, also without a Vulkan driver
+        shell: pwsh
+        run: |
+          $p = Start-Process target/release/proteus.exe -PassThru
+          Start-Sleep 20
+          $p.Refresh()
+          if ($p.HasExited) { throw "the launcher ended with code $($p.ExitCode)" }
+          Add-Type -Namespace Win -Name Api -MemberDefinition @'
+          [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
+          [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+          '@
+          $r = New-Object Win.Api+Rect
+          [Win.Api]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+          "window '$($p.MainWindowTitle)': $($r.R - $r.L) x $($r.B - $r.T)"
+          # "Could not open its window" is a window too, but a small one.
+          if (($r.B - $r.T) -lt 400) { throw "the launcher shows no window" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $m = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size)
+          $m.Save("$PWD/launcher.png")
+          $p.Kill()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-launcher
+          path: launcher.png
+          if-no-files-found: ignore

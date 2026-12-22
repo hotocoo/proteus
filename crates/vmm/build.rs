@@ -10,6 +10,10 @@ fn main() {
     ) {
         println!("cargo::rustc-cfg=host_board");
     }
+    // gfxstream's renderer ships beside the program.
+    if os == "linux" && std::env::var_os("CARGO_FEATURE_GPU").is_some() {
+        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
+    }
     // The coin logo as the program's icon in Explorer, the Start menu and shortcuts.
     if os == "windows" {
         println!("cargo::rerun-if-changed=../../assets/proteus.ico");

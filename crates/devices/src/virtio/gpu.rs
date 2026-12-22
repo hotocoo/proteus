@@ -38,6 +38,7 @@ use virtio_bindings::virtio_gpu::{
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_DISPLAY_INFO as RESP_OK_DISPLAY_INFO,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_EDID as RESP_OK_EDID,
     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_NODATA as RESP_OK_NODATA,
+    virtio_gpu_formats_VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM as FORMAT_RGBA,
 };
 use virtio_bindings::virtio_ids::VIRTIO_ID_GPU;
 use virtio_queue::{Queue, QueueT};
@@ -264,6 +265,11 @@ impl Display {
                     return Err(RESP_ERR_OUT_OF_MEMORY);
                 }
                 let pixels = vec![0u8; bytes];
+                let format = if self.mode.red_first {
+                    FORMAT_RGBA
+                } else {
+                    format
+                };
                 self.resources.insert(
                     id,
                     Resource {
@@ -435,6 +441,9 @@ pub struct DisplayMode {
     pub height: u32,
     /// Frames per second the display claims, through its EDID.
     pub refresh_hz: u32,
+    /// The guest writes red first whatever format it names. Android's software composer does: it
+    /// draws in RGBA, into buffers its kernel always creates as BGRX.
+    pub red_first: bool,
 }
 
 impl DisplayMode {
@@ -1007,6 +1016,7 @@ mod tests {
         width: 1280,
         height: 720,
         refresh_hz: 120,
+        red_first: false,
     };
     const MEM_SIZE: usize = 2 << 20;
     const REQUEST_AT: u64 = 0x10_0000;
@@ -1103,6 +1113,17 @@ mod tests {
         body.extend(offset.to_le_bytes());
         body.extend(words(&[IMAGE, 0]));
         run(display, mem, CMD_TRANSFER_2D, &body)
+    }
+
+    #[test]
+    fn a_guest_that_writes_red_first_is_shown_so_whatever_format_it_names() {
+        for (red_first, shown) in [(false, FORMAT_BGRX), (true, FORMAT_RGBA)] {
+            let mut display = display(Some(Arc::default()));
+            display.mode.red_first = red_first;
+            let body = words(&[IMAGE, FORMAT_BGRX, WIDTH, HEIGHT]);
+            run(&mut display, &memory(), CMD_CREATE_2D, &body);
+            assert_eq!(display.resources[&IMAGE].format, shown);
+        }
     }
 
     #[test]

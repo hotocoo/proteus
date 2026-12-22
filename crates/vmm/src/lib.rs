@@ -342,6 +342,11 @@ fn gpu_check() -> ExitCode {
         // the stuck renderer.
         unsafe { libc::_exit(1) }
     });
+    #[cfg(all(feature = "gpu", any(target_os = "linux", windows)))]
+    if only_software_vulkan() {
+        eprintln!("{}", copy::GPU_ONLY_SOFTWARE);
+        return ExitCode::FAILURE;
+    }
     #[cfg(feature = "gpu")]
     return match gfx::check() {
         Ok(()) => ExitCode::SUCCESS,
@@ -352,6 +357,30 @@ fn gpu_check() -> ExitCode {
     };
     #[cfg(not(feature = "gpu"))]
     ExitCode::FAILURE
+}
+
+/// Whether every Vulkan driver here draws on the CPU (Mesa's llvmpipe, SwiftShader). gfxstream runs
+/// them only in a mode of their own, and the guest's own software drawing does as well. A driver
+/// the user picked is taken as it is.
+#[cfg(all(feature = "gpu", any(target_os = "linux", windows)))]
+fn only_software_vulkan() -> bool {
+    if vulkan_driver_chosen() {
+        return false;
+    }
+    let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle();
+    wanted.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(wanted);
+    let found = painter::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    !found.is_empty()
+        && found
+            .iter()
+            .all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
+}
+
+fn vulkan_driver_chosen() -> bool {
+    config::VULKAN_DRIVER_VARIABLES
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
 }
 
 /// Starts the GPU renderer's check with the Vulkan driver the user chose, or else with each one a
@@ -370,9 +399,7 @@ fn start_gpu() -> Result<(), String> {
             }
         }
     }
-    let chosen = config::VULKAN_DRIVER_VARIABLES
-        .iter()
-        .any(|name| std::env::var_os(name).is_some());
+    let chosen = vulkan_driver_chosen();
     let bundled: Vec<(&str, std::path::PathBuf)> = config::BUNDLED_VULKAN_DRIVERS
         .iter()
         .filter_map(|(driver, icd)| config::bundled(icd).map(|(dir, _)| (*driver, dir)))
@@ -603,6 +630,13 @@ pub fn cli_main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
                     eprintln!("{}", copy::fatal(&why));
+                    // The console closed above, so nobody would see that.
+                    #[cfg(windows)]
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_title(copy::WINDOW_TITLE)
+                        .set_description(copy::launcher_failed(&why))
+                        .show();
                     ExitCode::FAILURE
                 }
             };
