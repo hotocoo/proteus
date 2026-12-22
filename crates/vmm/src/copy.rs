@@ -614,6 +614,8 @@ pub const GROW_NEEDS_OVERLAY: &str = "this instance's storage was made bigger, b
     grow into it with the writable system set up (scripts/install-google.sh does it)";
 pub const GROW_TOOL_MISSING: &str = "this instance's storage was made bigger, but this release \
     has no resize.f2fs to grow Android's data with";
+pub const GROW_WAITS: &str = "Android's storage is made bigger after one more restart, so that \
+    an interruption cannot lose your data";
 pub const GROW_RESTART: &str = "restarting Android once to grow its storage";
 pub fn grow_result(log: &str) -> String {
     format!("growing Android's storage: {log}")

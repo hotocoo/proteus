@@ -669,6 +669,12 @@ pub const GROW_SCRIPT_GUEST: &str = "/product/etc/proteus/grow-data.sh";
 pub const GROW_HOOK_GUEST: &str = "/product/etc/init/proteus-grow-data.rc";
 pub const GROW_LOG_GUEST: &str = "/metadata/proteus-grow.log";
 pub const GROW_TRIED_FILE: &str = "grow-tried";
+/// In the data folder: the userdata writes of a grow not committed yet, and the note that this
+/// release's hook, which grows only through them, is in the writable system.
+pub const GROW_SIDE_FILE: &str = "userdata.img.grow";
+pub const GROW_GUARDED_FILE: &str = "grow-guarded";
+/// The partition the grow hook writes its requests to (`grow-data.sh` names it too).
+pub const GROW_CONTROL_PARTITION: &str = "proteus_grow";
 /// Error lines of the guest's grow log shown when a grow did not happen.
 pub const GROW_LOG_LINES: usize = 3;
 /// Shrinking Android's data filesystem in place (`guest/f2fs-shrink`): the tool a release carries
