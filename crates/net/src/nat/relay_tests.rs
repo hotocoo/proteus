@@ -28,8 +28,8 @@ const HELLO_FIRST_PIECE_LEN: usize = 20;
 struct NoResolver;
 
 impl Resolver for NoResolver {
-    fn resolve(&self, _name: &str) -> io::Result<Vec<Ipv4Addr>> {
-        Ok(Vec::new())
+    fn resolve(&self, _name: &str) -> io::Result<Resolution> {
+        Ok(Resolution::default())
     }
 }
 
@@ -44,6 +44,31 @@ fn drain(stream: &mut std::net::TcpStream, into: &mut Vec<u8>) -> bool {
             Err(err) => panic!("host read failed: {err}"),
         }
     }
+}
+
+/// A worker on a detached link that blocks `BLOCKED`.
+fn worker(cfg: NetConfig, resolver: Arc<dyn Resolver>) -> Worker {
+    let mut blocked = DomainSet::default();
+    assert!(blocked.insert(BLOCKED));
+    let mut required = DomainSet::default();
+    assert!(required.insert(REQUIRED));
+    let policy = Arc::new(Sinkhole {
+        blocked,
+        required,
+        ..Sinkhole::default()
+    });
+    let poll = Poll::new().unwrap();
+    let waker = Arc::new(Waker::new(poll.registry(), WAKE).unwrap());
+    Worker::new(
+        NetLink::detached(),
+        cfg,
+        policy,
+        resolver,
+        poll,
+        waker,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap()
 }
 
 struct Rig {
@@ -65,25 +90,7 @@ impl Rig {
             sniff_partial_timeout: SNIFF_PARTIAL_TIMEOUT,
             ..NetConfig::default()
         };
-        let mut blocked = DomainSet::default();
-        assert!(blocked.insert(BLOCKED));
-        let policy = Arc::new(Sinkhole {
-            blocked,
-            ..Sinkhole::default()
-        });
-        let resolver: Arc<dyn Resolver> = Arc::new(NoResolver);
-        let poll = Poll::new().unwrap();
-        let waker = Arc::new(Waker::new(poll.registry(), WAKE).unwrap());
-        let worker = Worker::new(
-            NetLink::detached(),
-            cfg.clone(),
-            policy,
-            &resolver,
-            poll,
-            &waker,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap();
+        let worker = worker(cfg.clone(), Arc::new(NoResolver));
 
         let mut guest_wire = Wire {
             to_stack: VecDeque::new(),
@@ -308,4 +315,172 @@ fn a_hello_naming_an_allowed_domain_connects_and_arrives_whole() {
     rig.send(guest, &hello);
     let mut host = rig.accept();
     assert_eq!(rig.host_reads(&mut host, hello.len()), hello);
+}
+
+const DNS_GUEST_PORT: u16 = 5300;
+const LIVE: &str = "live.example";
+const LIVE_ADDRESS: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
+/// Names under this one never get an answer from `Scripted`.
+const DEAD: &str = "dead.example";
+/// More dead names at once than a pool of a few dozen threads could hold.
+const DEAD_NAMES: u16 = 100;
+/// Names whose lookup fails, in three ways.
+const UNREACHABLE: &str = "unreachable.example";
+const UNKNOWN: &str = "unknown.example";
+const BROKEN: &str = "broken.example";
+/// Names that are aliases of one under `BLOCKED`; the second is on the allow list.
+const CLOAKED: &str = "metrics.shop.example";
+const REQUIRED: &str = "login.shop.example";
+const RCODE_SERVER_FAILURE: u8 = 2;
+const RCODE_NAME_ERROR: u8 = 3;
+
+/// Hangs on names under `DEAD`, answers the others as their constants say, and counts what it was asked.
+#[derive(Default)]
+struct Scripted {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Resolver for Scripted {
+    fn resolve(&self, name: &str) -> io::Result<Resolution> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if name.ends_with(DEAD) {
+            loop {
+                thread::park();
+            }
+        }
+        match name {
+            UNREACHABLE => Err(ErrorKind::TimedOut.into()),
+            UNKNOWN => Err(ErrorKind::NotFound.into()),
+            BROKEN => panic!("a resolver bug"),
+            _ => Ok(Resolution {
+                addresses: vec![LIVE_ADDRESS],
+                aliases: match name {
+                    CLOAKED | REQUIRED => vec![format!("{name}."), format!("x.{BLOCKED}.")],
+                    _ => Vec::new(),
+                },
+            }),
+        }
+    }
+}
+
+fn ask(worker: &mut Worker, id: u16, name: &str) {
+    let server = SocketAddrV4::new(worker.cfg.gateway_ip, DNS_PORT);
+    let query = dns::tests::query(id, name, dns::TYPE_A);
+    worker.dns_query(DNS_GUEST_PORT, server, &query);
+}
+
+/// The DNS messages queued for the guest, taken off the queue.
+fn dns_replies(worker: &mut Worker) -> Vec<Vec<u8>> {
+    let frames = worker.wire.to_guest.drain(..);
+    frames
+        .filter_map(|frame| match frames::classify(&frame) {
+            Ingress::Udp(datagram) => Some(datagram.payload.to_vec()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Turns the worker until a DNS reply is out, or gives up with none.
+fn next_dns_replies(worker: &mut Worker) -> Vec<Vec<u8>> {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while Instant::now() < deadline {
+        worker.turn();
+        let replies = dns_replies(worker);
+        if !replies.is_empty() {
+            return replies;
+        }
+        thread::sleep(STEP);
+    }
+    Vec::new()
+}
+
+#[test]
+fn names_whose_lookup_hangs_do_not_hold_up_the_others() {
+    let mut worker = worker(NetConfig::default(), Arc::new(Scripted::default()));
+    for n in 0..DEAD_NAMES {
+        ask(&mut worker, n, &format!("n{n}.{DEAD}"));
+    }
+    ask(&mut worker, DEAD_NAMES, LIVE);
+    let replies = next_dns_replies(&mut worker);
+    assert_eq!(replies.len(), 1, "the live name was not answered");
+    assert_eq!(replies[0][..2], DEAD_NAMES.to_be_bytes());
+    assert!(replies[0].ends_with(&LIVE_ADDRESS.octets()));
+}
+
+#[test]
+fn a_hung_name_fails_its_askers_in_time_and_a_retry_starts_no_second_lookup() {
+    let resolver = Arc::new(Scripted::default());
+    let mut worker = worker(NetConfig::default(), Arc::clone(&resolver) as _);
+    for id in [1, 2] {
+        ask(&mut worker, id, DEAD);
+        worker.waiting.get_mut(DEAD).unwrap().0 = Instant::now();
+        worker.turn();
+        let replies = dns_replies(&mut worker);
+        assert_eq!(replies.len(), 1, "asker {id} was left without an answer");
+        assert_eq!(replies[0][1], id as u8);
+        assert_eq!(replies[0][3] & 0xf, RCODE_SERVER_FAILURE);
+        // With nobody waiting, the name's past deadline must not keep the loop awake.
+        assert_ne!(worker.sleep_for(), Some(Duration::ZERO));
+    }
+    thread::sleep(PIECE_PAUSE);
+    assert_eq!(resolver.asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_port_toward_the_guest_still_in_use_is_not_given_out_again() {
+    let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
+    let mut socket = worker.new_socket();
+    let taken = *EPHEMERAL_PORTS.start();
+    let guest = (worker.cfg.guest_ip, 5555);
+    socket
+        .connect(
+            worker.stack.context(),
+            guest,
+            (worker.cfg.gateway_ip, taken),
+        )
+        .unwrap();
+    let _long_lived = worker.sockets.add(socket);
+    // As after every port of the range was used once.
+    worker.next_ephemeral = taken;
+    assert_eq!(worker.ephemeral_port(), taken + 1);
+}
+
+#[test]
+fn frames_the_stack_had_no_room_to_answer_are_not_left_until_the_next_event() {
+    let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));
+    let mut arp = vec![0u8; 60];
+    arp[12..14].copy_from_slice(&[0x08, 0x06]);
+    // The queue to the guest was full, so the stack took nothing; then the guest drained it.
+    worker.wire.to_stack.push_back(arp);
+    assert_eq!(worker.sleep_for(), Some(Duration::ZERO));
+}
+
+#[test]
+fn a_tracker_behind_an_alias_is_blocked_unless_the_name_asked_for_is_required() {
+    let mut worker = worker(NetConfig::default(), Arc::new(Scripted::default()));
+    ask(&mut worker, 1, CLOAKED);
+    let replies = next_dns_replies(&mut worker);
+    assert_eq!(replies[0][3] & 0xf, RCODE_NAME_ERROR);
+    assert!(!replies[0].ends_with(&LIVE_ADDRESS.octets()));
+    ask(&mut worker, 2, REQUIRED);
+    let replies = next_dns_replies(&mut worker);
+    assert!(replies[0].ends_with(&LIVE_ADDRESS.octets()));
+}
+
+#[test]
+fn only_a_name_known_not_to_exist_is_answered_so() {
+    let mut worker = worker(NetConfig::default(), Arc::new(Scripted::default()));
+    for (name, rcode) in [
+        (UNKNOWN, RCODE_NAME_ERROR),
+        (UNREACHABLE, RCODE_SERVER_FAILURE),
+        (BROKEN, RCODE_SERVER_FAILURE),
+    ] {
+        ask(&mut worker, 1, name);
+        let replies = next_dns_replies(&mut worker);
+        assert_eq!(replies[0][3] & 0xf, rcode, "{name}");
+        assert!(
+            worker.waiting.is_empty(),
+            "{name} still counts as looked up"
+        );
+    }
 }

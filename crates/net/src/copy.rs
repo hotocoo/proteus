@@ -23,11 +23,17 @@ pub fn sinkholed(what: &str, target: &dyn Display) -> String {
 }
 
 pub const BLOCKED_DNS: &str = "lookup of";
+pub const BLOCKED_ALIAS: &str = "lookup of a name that is an alias of";
 pub const BLOCKED_TLS: &str = "TLS connection to";
 pub const BLOCKED_CONNECT: &str = "connection to";
 
 pub fn host_connect_failed(target: &dyn Display, err: &dyn Display) -> String {
     format!("could not reach {target}: {err}")
+}
+
+#[cfg(target_os = "macos")]
+pub fn lookup_failed(code: i32) -> String {
+    format!("name lookup failed (code {code})")
 }
 
 pub fn poll_failed(err: &dyn Display) -> String {

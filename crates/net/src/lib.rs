@@ -8,6 +8,8 @@ pub mod dns;
 mod frames;
 mod nat;
 pub mod policy;
+mod resolver;
 pub mod sni;
 
-pub use nat::{HostResolver, Network, Resolver};
+pub use nat::Network;
+pub use resolver::{HostResolver, Resolution, Resolver};

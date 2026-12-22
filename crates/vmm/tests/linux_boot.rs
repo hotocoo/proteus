@@ -419,9 +419,12 @@ struct FixedResolver {
 const RESOLVED: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
 
 impl Resolver for FixedResolver {
-    fn resolve(&self, name: &str) -> io::Result<Vec<Ipv4Addr>> {
+    fn resolve(&self, name: &str) -> io::Result<net::Resolution> {
         self.asked.lock().unwrap().push(name.to_owned());
-        Ok(vec![RESOLVED])
+        Ok(net::Resolution {
+            addresses: vec![RESOLVED],
+            aliases: Vec::new(),
+        })
     }
 }
 

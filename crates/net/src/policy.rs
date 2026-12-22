@@ -31,6 +31,11 @@ pub enum Verdict {
 
 pub trait FlowPolicy: Send + Sync {
     fn dns(&self, qname: &str) -> Verdict;
+    /// Judged for every name the lookup of `qname`, itself allowed, was led through: a tracker can
+    /// sit behind an alias in the site's own domain.
+    fn dns_alias(&self, _qname: &str, alias: &str) -> Verdict {
+        self.dns(alias)
+    }
     /// Judged when the guest first tries to reach `dst`, before any payload is seen.
     fn connect(&self, dst: SocketAddrV4, proto: Proto) -> Verdict;
     /// Judged once a TCP flow's first bytes are in. `sni` is `None` for anything but a TLS ClientHello
@@ -166,6 +171,14 @@ impl Sinkhole {
 impl FlowPolicy for Sinkhole {
     fn dns(&self, qname: &str) -> Verdict {
         self.name(qname)
+    }
+
+    fn dns_alias(&self, qname: &str, alias: &str) -> Verdict {
+        if self.required.contains(qname) {
+            Verdict::Allow
+        } else {
+            self.name(alias)
+        }
     }
 
     fn connect(&self, dst: SocketAddrV4, proto: Proto) -> Verdict {

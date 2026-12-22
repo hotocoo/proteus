@@ -26,6 +26,13 @@ pub const MAX_ADB_FLOWS: usize = 128;
 /// Wi-Fi joined later stays open to the guest for at most this long.
 pub const HOST_ADDRS_REFRESH: Duration = Duration::from_secs(30);
 
+/// How long a guest's DNS query waits for the host's resolver before it is answered `SERVFAIL`,
+/// about when the guest's own client gives up; and how long the host's resolver is given.
+pub const LOOKUP_WAIT: Duration = Duration::from_secs(10);
+/// Open files left to the rest of the emulator (disks, sockets, the GPU) on top of one for each
+/// connection the network may hold.
+pub const SPARE_FILES: usize = 1024;
+
 /// How long a new TCP flow may stay silent before it is judged without a server name.
 /// TLS clients speak at once and never wait this long; protocols where the server speaks first do.
 const SNIFF_TIMEOUT: Duration = Duration::from_millis(250);
@@ -53,15 +60,12 @@ const TCP_BUFFER_LEN: usize = 64 * 1024;
 const MAX_TCP_FLOWS: usize = 1024;
 const MAX_UDP_PEERS: usize = 1024;
 const MAX_QUEUED_FRAMES: usize = 1024;
-/// Host name lookups waiting for a free resolver thread; more are answered with a server failure.
+/// Host name lookups running at once, each on a thread of its own; more are answered with a
+/// server failure. Far more than a guest makes, so that names hanging on a dead VPN or DNS server
+/// do not hold up the others.
 const MAX_PENDING_LOOKUPS: usize = 256;
-/// Guest queries for a name already being looked up, held for that answer instead of each taking
-/// a resolver thread: a guest retrying a slow name would otherwise tie up every thread with it.
+/// Guest queries for one name held for the answer of the one lookup made for it.
 const MAX_WAITING_PER_NAME: usize = 16;
-/// Concurrent host name lookups. Each blocks in the host's resolver, which takes its own time
-/// (tens of seconds) to give up on a name behind a dead VPN or DNS server: that many such names
-/// at once hold up every other lookup, so there are far more threads than a healthy host needs.
-const RESOLVER_THREADS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdbForward {
@@ -101,7 +105,6 @@ pub struct NetConfig {
     pub max_tcp_flows: usize,
     pub max_udp_peers: usize,
     pub max_queued_frames: usize,
-    pub resolver_threads: usize,
     pub max_pending_lookups: usize,
     pub max_waiting_per_name: usize,
 }
@@ -134,7 +137,6 @@ impl Default for NetConfig {
             max_tcp_flows: MAX_TCP_FLOWS,
             max_udp_peers: MAX_UDP_PEERS,
             max_queued_frames: MAX_QUEUED_FRAMES,
-            resolver_threads: RESOLVER_THREADS,
             max_pending_lookups: MAX_PENDING_LOOKUPS,
             max_waiting_per_name: MAX_WAITING_PER_NAME,
         }
