@@ -50,9 +50,10 @@ owner may want to revisit.
   both.
 - **bzImage loading** is there besides the blueprint's ELF `vmlinux`, but has only been checked
   against a synthetic header, not a real bzImage.
-- **The guest cannot switch the machine off.** Without ACPI, `poweroff` halts the CPUs and `proteus`
-  keeps running; `reboot` reaches the keyboard controller's reset and `proteus` boots again. Mapping
-  Android's power-off onto something `proteus` sees is the blueprint's open milestone-2 item.
+- **Without ACPI, the guest's power-off is a halt** (x86_64). `poweroff` stops every CPU for good,
+  and `proteus` looks for that twice a second: each vCPU never started, or in HLT with interrupts
+  and its local APIC off. It then ends the machine, so `halt` does too. `reboot` reaches the keyboard
+  controller's reset and `proteus` boots again.
 - **The kernel is entered through the 64-bit boot protocol with `boot_params`**, as planned; the MP
   table also fills in the BIOS data area words (0x40e, 0x413), which is where Linux looks first.
 

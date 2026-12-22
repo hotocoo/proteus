@@ -41,6 +41,8 @@ use net::policy::{DomainSet, Sinkhole};
 use net::{Network, Resolver};
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
+#[cfg(target_arch = "x86_64")]
+use crate::config::HALT_CHECK_INTERVAL;
 #[cfg(target_arch = "aarch64")]
 use crate::config::RNG_SEED_LEN;
 use crate::config::{
@@ -197,6 +199,9 @@ struct Machine {
     /// Devices on I/O ports: first port, number of ports, device.
     #[cfg(target_arch = "x86_64")]
     ports: Vec<(u16, u16, Arc<dyn MmioDevice>)>,
+    /// Per CPU: found halted for good since the last check.
+    #[cfg(target_arch = "x86_64")]
+    halted: Vec<AtomicBool>,
 }
 
 impl Machine {
@@ -223,6 +228,8 @@ impl Machine {
             online: (0..vcpus).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(target_arch = "x86_64")]
             ports,
+            #[cfg(target_arch = "x86_64")]
+            halted: (0..vcpus).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -339,7 +346,13 @@ impl Machine {
             }
             match vcpu.run(&io)? {
                 Exit::Kicked if self.stopping() => return Ok(()),
-                Exit::Kicked => {}
+                Exit::Kicked =>
+                {
+                    #[cfg(target_arch = "x86_64")]
+                    if let Some(halted) = self.halted.get(index as usize) {
+                        halted.store(vcpu.halted_for_good()?, Ordering::SeqCst);
+                    }
+                }
                 #[cfg(target_arch = "aarch64")]
                 Exit::Hypercall => {
                     let mut regs = vcpu.regs()?;
@@ -375,6 +388,31 @@ impl Machine {
                     return Ok(());
                 }
                 _ => return Err(VmmError::Config(copy::UNKNOWN_EXIT)),
+            }
+        }
+    }
+
+    /// Returns once a stop is requested, and requests one itself when the guest has halted every
+    /// CPU for good. The hypervisor waits out a HLT by itself, so each CPU is interrupted to look.
+    #[cfg(target_arch = "x86_64")]
+    fn watch_for_halt(&self) {
+        loop {
+            let (progress, _) = self
+                .progressed
+                .wait_timeout_while(lock(&self.progress), HALT_CHECK_INTERVAL, |progress| {
+                    progress.stop.is_none()
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            if progress.stop.is_some() {
+                return;
+            }
+            drop(progress);
+            if take_all(&self.halted) {
+                self.request_stop(Ok(Stop::PowerOff));
+                return;
+            }
+            for kick in lock(&self.kickers).iter() {
+                kick.kick();
             }
         }
     }
@@ -444,6 +482,8 @@ impl Machine {
                 }
                 spawned += 1;
             }
+            #[cfg(target_arch = "x86_64")]
+            self.watch_for_halt();
             let progress = lock(&self.progress);
             let running = |progress: &mut Progress| progress.stop.is_none();
             let mut progress = self
@@ -473,6 +513,16 @@ impl Machine {
             .take()
             .unwrap_or(Err(VmmError::Config(copy::VCPU_PANICKED)))
     }
+}
+
+/// Whether every flag is set, clearing all of them for the next round.
+#[cfg(any(target_arch = "x86_64", test))]
+fn take_all(flags: &[AtomicBool]) -> bool {
+    // `filter`, not `all`: every flag has to be cleared, also after one that was not set.
+    let set = flags
+        .iter()
+        .filter(|flag| flag.swap(false, Ordering::SeqCst));
+    set.count() == flags.len()
 }
 
 /// Copies host console input into the guest UART until the input ends or `stop` is set.
@@ -1108,6 +1158,18 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn halt_is_final_only_when_every_cpu_reported_it_this_round() {
+        let flags = [false, true].map(AtomicBool::new);
+        assert!(!take_all(&flags));
+        flags[0].store(true, Ordering::SeqCst);
+        assert!(!take_all(&flags), "a report from the round before counted");
+        flags
+            .iter()
+            .for_each(|flag| flag.store(true, Ordering::SeqCst));
+        assert!(take_all(&flags));
+    }
 
     #[test]
     fn cmdline_joins_only_the_parts_that_apply() {

@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::core::{HRESULT, PCWSTR, w};
 
-use crate::x86_64::{GPR_COUNT, Regs, Segment, SystemRegs, Table, apic_id};
+use crate::x86_64::{GPR_COUNT, Regs, Segment, SystemRegs, Table, apic_id, dead_in_hlt};
 use crate::{
     Caps, Exit, Gpa, HvError, HypervisorBackend, IoHandler, Irqchip, IrqchipConfig, Prot, Vcpu, Vm,
     VmConfig, copy,
@@ -860,6 +860,24 @@ impl Vcpu for WhpVcpu {
                 )));
             }
         }
+    }
+
+    fn halted_for_good(&self) -> Result<bool, HvError> {
+        const STARTUP_SUSPEND: u64 = 1 << 0;
+        const HALT_SUSPEND: u64 = 1 << 1;
+        // A host that cannot say leaves the machine running.
+        let Ok([activity, rflags, spurious]) = self.get(&[
+            WHvRegisterInternalActivityState,
+            WHvX64RegisterRflags,
+            WHvX64RegisterApicSpurious,
+        ]) else {
+            return Ok(false);
+        };
+        // SAFETY: every value was read as a 64-bit register.
+        let (activity, rflags, spurious) =
+            unsafe { (activity.Reg64, rflags.Reg64, spurious.Reg64) };
+        Ok(activity & STARTUP_SUSPEND != 0
+            || activity & HALT_SUSPEND != 0 && dead_in_hlt(rflags, spurious))
     }
 
     fn regs(&self) -> Result<Regs, HvError> {

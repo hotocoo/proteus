@@ -84,3 +84,23 @@ pub const EFER_LMA: u64 = 1 << 10;
 pub fn apic_id(index: u32) -> u32 {
     index
 }
+
+/// Whether a CPU sitting in HLT will never run again. Interrupts off is not enough: a paravirtual
+/// spinlock waiter halts that way too, but keeps its local APIC enabled, which Linux's
+/// `stop_this_cpu` does not.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) fn dead_in_hlt(rflags: u64, apic_spurious: u64) -> bool {
+    const INTERRUPTS_ON: u64 = 1 << 9;
+    const APIC_ENABLED: u64 = 1 << 8;
+    rflags & INTERRUPTS_ON == 0 && apic_spurious & APIC_ENABLED == 0
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+mod halt_tests {
+    #[test]
+    fn only_a_halt_with_interrupts_and_apic_off_is_final() {
+        assert!(super::dead_in_hlt(0x2, 0xff));
+        assert!(!super::dead_in_hlt(0x202, 0xff));
+        assert!(!super::dead_in_hlt(0x2, 0x1ff));
+    }
+}

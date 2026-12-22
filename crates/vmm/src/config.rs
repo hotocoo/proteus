@@ -183,6 +183,10 @@ pub const SPARE_NIC_MACS: [[u8; 6]; 2] = [
 /// While the machine is stopping, how often vCPUs that are still running are told again.
 pub const STOP_KICK_INTERVAL: Duration = Duration::from_millis(5);
 /// How long a new machine waits for the one before it to be gone: after a guest reboot, a thread
+/// How often an x86_64 guest's vCPUs are interrupted to see whether it has halted the machine,
+/// which is all it can do to switch itself off.
+#[cfg(target_arch = "x86_64")]
+pub const HALT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// that briefly held the old machine can still be letting go of it. Looked at every poll.
 pub const VM_FREE_WAIT: Duration = Duration::from_secs(2);
 pub const VM_FREE_POLL: Duration = Duration::from_millis(10);
