@@ -320,10 +320,21 @@ fn download_and_install(archive: &Path, work: &Path, dir: &Path) -> Result<(), S
 #[cfg(any(test, not(target_os = "macos")))]
 /// Copies every file of `from`, those in its folders too, into `to`; files only `to` has stay. A running program and the libraries it has loaded
 /// (gfxstream's renderer) cannot be overwritten on Windows, so each file being replaced is moved
-/// aside first and put back if its replacement cannot be copied.
+/// aside first. If any copy fails, all are put back: a new program beside old or missing
+/// libraries may not start, and then cannot update again.
 fn install(from: &Path, to: &Path) -> Result<(), String> {
     let mut moved_names = String::new();
-    let done = install_noting(from, to, Path::new(""), &mut moved_names);
+    let mut copied = Vec::new();
+    let done = install_noting(from, to, Path::new(""), &mut moved_names, &mut copied);
+    if done.is_err() {
+        for (target, replaced) in copied.iter().rev() {
+            let _ = if *replaced {
+                std::fs::rename(moved_aside(target), target)
+            } else {
+                std::fs::remove_file(target)
+            };
+        }
+    }
     // Written even after a failure: what was moved aside before it still has to go.
     if !moved_names.is_empty() {
         let _ = std::fs::write(to.join(MOVED_LIST), &moved_names);
@@ -338,6 +349,8 @@ fn install_noting(
     to: &Path,
     within: &Path,
     moved_names: &mut String,
+    // Each file written, and whether it took an older one's place.
+    copied: &mut Vec<(PathBuf, bool)>,
 ) -> Result<(), String> {
     let mut entries = std::fs::read_dir(from.join(within))
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
@@ -350,7 +363,7 @@ fn install_noting(
         let target = to.join(&name);
         if source.is_dir() {
             std::fs::create_dir_all(&target).map_err(|err| err.to_string())?;
-            install_noting(from, to, &name, moved_names)?;
+            install_noting(from, to, &name, moved_names, copied)?;
             continue;
         }
         if !source.is_file() {
@@ -364,12 +377,9 @@ fn install_noting(
             moved_names.push_str(&moved_aside(&name).to_string_lossy());
             moved_names.push('\n');
         }
-        if let Err(err) = std::fs::copy(&source, &target) {
-            if moved {
-                let _ = std::fs::rename(&old, &target);
-            }
-            return Err(err.to_string());
-        }
+        // Noted before the copy: one that fails can leave part of a file.
+        copied.push((target.clone(), moved));
+        std::fs::copy(&source, &target).map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -588,6 +598,25 @@ mod tests {
         }
         assert!(install(&from, &to).is_err());
         assert_eq!(installed(&to).as_deref(), Some("v1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_that_failed_part_way_leaves_the_old_files() {
+        let from = scratch("back-from");
+        let to = scratch("back-to");
+        std::fs::create_dir(from.join("licenses")).unwrap();
+        for name in ["proteus", "licenses/new", RELEASE_FILE] {
+            std::fs::write(from.join(name), "new").unwrap();
+        }
+        std::fs::write(to.join("proteus"), "old").unwrap();
+        // The tag is copied last, so every other file is in by the time it fails.
+        let unreadable =
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o0);
+        std::fs::set_permissions(from.join(RELEASE_FILE), unreadable).unwrap();
+        assert!(install(&from, &to).is_err());
+        assert_eq!(std::fs::read_to_string(to.join("proteus")).unwrap(), "old");
+        assert!(!to.join("licenses/new").exists());
     }
 
     #[test]
