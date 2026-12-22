@@ -14,6 +14,15 @@ fn main() {
     if os == "linux" && std::env::var_os("CARGO_FEATURE_GPU").is_some() {
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
     }
+    // Windows has the hypervisor's libraries only with its HypervisorPlatform feature on. Loaded at the
+    // first call instead of at the start, the program opens without them and can say what to turn on
+    // (`crates/hv/src/whp.rs` looks for them before it calls them).
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        for library in ["winhvplatform.dll", "winhvemulation.dll"] {
+            println!("cargo::rustc-link-arg-bins=/DELAYLOAD:{library}");
+        }
+        println!("cargo::rustc-link-arg-bins=delayimp.lib");
+    }
     // The coin logo as the program's icon in Explorer, the Start menu and shortcuts.
     if os == "windows" {
         println!("cargo::rerun-if-changed=../../assets/proteus.ico");

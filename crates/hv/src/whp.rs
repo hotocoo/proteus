@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use windows_sys::Win32::System::Hypervisor::*;
-use windows_sys::core::HRESULT;
+use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::core::{HRESULT, PCWSTR, w};
 
 use crate::x86_64::{GPR_COUNT, Regs, Segment, SystemRegs, Table, apic_id};
 use crate::{
@@ -22,6 +23,10 @@ use crate::{
 };
 
 const PAGE_SIZE: usize = 4096;
+/// Windows has these two only while its HypervisorPlatform feature is on, which it is not by default.
+/// The program is linked to load them at the first call into them (`crates/vmm/build.rs`), or it
+/// would not even start on such a PC.
+const LIBRARIES: [PCWSTR; 2] = [w!("winhvplatform.dll"), w!("winhvemulation.dll")];
 /// Where the board puts the IOAPIC (the architectural address) and how big its window is.
 const IOAPIC_BASE: Gpa = 0xfec0_0000;
 const IOAPIC_SIZE: Gpa = 0x1000;
@@ -57,6 +62,15 @@ impl HypervisorBackend for Whp {
     type Vm = WhpVm;
 
     fn probe() -> Result<Caps, HvError> {
+        // Before any call into them: one into a missing library ends the process.
+        let missing = LIBRARIES.iter().any(|&name| {
+            // SAFETY: `name` is a NUL-terminated constant. The library stays loaded for good.
+            unsafe { LoadLibraryExW(name, std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .is_null()
+        });
+        if missing {
+            return Err(HvError::Unsupported(copy::NO_WHP));
+        }
         let mut present: i32 = 0;
         let mut written = 0u32;
         // SAFETY: the buffer is a BOOL the call fills in, and lives for the call.
@@ -68,7 +82,6 @@ impl HypervisorBackend for Whp {
                 &mut written,
             )
         };
-        // A missing winhvplatform.dll or a disabled feature both mean no hypervisor to use.
         if result < 0 || present == 0 {
             return Err(HvError::Unsupported(copy::NO_WHP));
         }

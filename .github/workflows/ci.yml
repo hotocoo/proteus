@@ -220,7 +220,7 @@ jobs:
           command: check bans sources
 
   windows:
-    # Hosted runners have no Windows Hypervisor Platform, so guests are not run here.
+    # Hosted runners cannot start a hypervisor of their own, so guests are not run here.
     name: Lint and test (Windows x86_64)
     runs-on: windows-2025
     steps:
@@ -250,6 +250,17 @@ jobs:
           cargo clippy -p vmm --features gpu --all-targets --locked -- -D warnings
           cargo build --release --locked -p vmm --features gpu
           cp gfxstream-out/gfxstream_backend.dll target/release/
+      # The runner has the HypervisorPlatform feature on; most PCs do not, and lack its libraries.
+      - name: Take the hypervisor's libraries away, as on most PCs
+        shell: pwsh
+        run: |
+          foreach ($name in "winhvplatform.dll", "winhvemulation.dll") {
+            $file = "$env:SystemRoot\System32\$name"
+            takeown /f $file | Out-Null
+            icacls $file /grant "*S-1-5-32-544:F" | Out-Null
+            Rename-Item $file "$name.away"
+            if (Test-Path $file) { throw "$name is still there" }
+          }
       - name: The launcher opens, also without a Vulkan driver
         shell: pwsh
         run: |
