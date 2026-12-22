@@ -226,10 +226,16 @@ fn reachable(cfg: &NetConfig, dst: SocketAddrV4) -> bool {
         && (cfg.host_loopback || (*ip != cfg.gateway_ip && !cfg.host_addrs.contains(ip)))
 }
 
+/// The first guess at the size of Windows' adapter list (the 15 KB its documentation advises),
+/// and how often it is asked for again.
+#[cfg(windows)]
+const ADAPTERS_BUFFER_LEN: u32 = 15_000;
+#[cfg(windows)]
+const ADAPTERS_ATTEMPTS: u32 = 3;
+
 /// The IPv4 addresses of the host's interfaces now, or `None` if they could not be read. Read
 /// again every `HOST_ADDRS_REFRESH`, so an address the host gets later (a new Wi-Fi, a VPN) is
 /// closed to the guest too.
-/// shortcut: Windows reads none; upgrade with GetAdaptersAddresses if the Windows build matters.
 fn host_ipv4s() -> Option<Vec<Ipv4Addr>> {
     #[cfg(unix)]
     {
@@ -256,7 +262,52 @@ fn host_ipv4s() -> Option<Vec<Ipv4Addr>> {
         unsafe { libc::freeifaddrs(list) };
         Some(found)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+            GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+        };
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size = ADAPTERS_BUFFER_LEN;
+        // Again with the size it asks for; the list can grow between the two calls.
+        for _ in 0..ADAPTERS_ATTEMPTS {
+            // Of `u64`, for the alignment the list needs.
+            let mut buffer = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
+            let list = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            // SAFETY: `list` has room for `size` bytes, which is what the call is told.
+            let status = unsafe {
+                GetAdaptersAddresses(u32::from(AF_INET), flags, std::ptr::null(), list, &mut size)
+            };
+            if status == ERROR_BUFFER_OVERFLOW {
+                continue;
+            }
+            if status != ERROR_SUCCESS {
+                return None;
+            }
+            let mut found = Vec::new();
+            let mut adapter = list.cast_const();
+            while !adapter.is_null() {
+                // SAFETY: the call filled `buffer`, which is still alive, with a linked list of
+                // adapters, each with a linked list of addresses; only `AF_INET` ones were asked
+                // for, which are `SOCKADDR_IN`.
+                unsafe {
+                    let mut unicast = (*adapter).FirstUnicastAddress;
+                    while !unicast.is_null() {
+                        let v4 = &*(*unicast).Address.lpSockaddr.cast::<SOCKADDR_IN>();
+                        found.push(Ipv4Addr::from(u32::from_be(v4.sin_addr.S_un.S_addr)));
+                        unicast = (*unicast).Next;
+                    }
+                    adapter = (*adapter).Next;
+                }
+            }
+            return Some(found);
+        }
+        None
+    }
+    #[cfg(not(any(unix, windows)))]
     Some(Vec::new())
 }
 

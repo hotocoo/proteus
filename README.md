@@ -383,7 +383,10 @@ Honest list, most important first:
   5070)"). An idle home screen costs about a sixth of one host core. It needs the
   HypervisorPlatform feature on (`Enable-WindowsOptionalFeature -Online -FeatureName
   HypervisorPlatform` and `bcdedit /set hypervisorlaunchtype auto`, then a restart). Sound,
-  gamepads and a long session have not been tried there yet.
+  gamepads and a long session have not been tried there yet. Nor have keeping the guest from the
+  host's own addresses, the free-space cap on the userdata slider and giving discarded space back to
+  the disk (which zeroes ranges of the image, so try it on a scratch one first): these are only
+  compiled and linted.
 
 Things to know: a ping from Android goes
 to the real network and back (on macOS, and on Linux when `net.ipv4.ping_group_range` lets the user
