@@ -15,7 +15,7 @@ QUIT_SECONDS=60
 LISTEN_SECONDS=15
 SETTLE_SECONDS=30
 # How far a colour may be off, and how many of the picture's points may be further off than that.
-COLOUR_FUZZ=10%
+COLOUR_FUZZ=3%
 MOST_WRONG_PERCENT=5
 # With red and blue swapped it must fail by far, or the screen shows too little colour to tell.
 LEAST_SWAPPED_PERCENT=20
