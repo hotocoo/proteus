@@ -426,6 +426,40 @@ fn a_hung_name_fails_its_askers_in_time_and_a_retry_starts_no_second_lookup() {
     assert_eq!(resolver.asked.load(Ordering::SeqCst), 1);
 }
 
+/// Answers each lookup only once the test lets it.
+struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl Resolver for Held {
+    fn resolve(&self, _name: &str) -> io::Result<Resolution> {
+        self.0.lock().unwrap().recv().map_err(io::Error::other)?;
+        Ok(Resolution {
+            addresses: vec![LIVE_ADDRESS],
+            aliases: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn an_answer_after_the_deadline_goes_to_nobody_and_the_name_can_be_asked_again() {
+    let (release, held) = std::sync::mpsc::channel();
+    let mut worker = worker(NetConfig::default(), Arc::new(Held(held.into())));
+    ask(&mut worker, 1, LIVE);
+    worker.waiting.get_mut(LIVE).unwrap().0 = Instant::now();
+    worker.turn();
+    assert_eq!(dns_replies(&mut worker)[0][3] & 0xf, RCODE_SERVER_FAILURE);
+    release.send(()).unwrap();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !worker.waiting.is_empty() && Instant::now() < deadline {
+        worker.turn();
+        thread::sleep(STEP);
+    }
+    assert!(worker.waiting.is_empty(), "the late answer freed no place");
+    assert!(dns_replies(&mut worker).is_empty());
+    ask(&mut worker, 2, LIVE);
+    release.send(()).unwrap();
+    assert!(next_dns_replies(&mut worker)[0].ends_with(&LIVE_ADDRESS.octets()));
+}
+
 #[test]
 fn a_port_toward_the_guest_still_in_use_is_not_given_out_again() {
     let mut worker = worker(NetConfig::default(), Arc::new(NoResolver));

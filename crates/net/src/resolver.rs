@@ -20,26 +20,13 @@ pub trait Resolver: Send + Sync {
 /// Uses the operating system's resolver, so the host's VPN, split DNS and hosts file all apply.
 pub struct HostResolver;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 impl Resolver for HostResolver {
-    // shortcut: `getaddrinfo` names no aliases and cannot be given up on; ask the DNS server
-    // directly once a Linux or Windows release has users.
+    // shortcut: `getaddrinfo` tells only the last name of an alias chain, so a blocked name in the
+    // middle of one passes, and a lookup cannot be given up on (the C library's own DNS timeouts end
+    // it). Ask a resolver service of the system for both once one can be counted on.
     fn resolve(&self, name: &str) -> io::Result<Resolution> {
-        use std::net::{IpAddr, ToSocketAddrs};
-        let found = (name, 0)
-            .to_socket_addrs()
-            // It does not say why it failed; an unknown name is by far the usual reason.
-            .map_err(|err| io::Error::new(io::ErrorKind::NotFound, err))?;
-        let addresses = found
-            .filter_map(|addr| match addr.ip() {
-                IpAddr::V4(v4) => Some(v4),
-                IpAddr::V6(_) => None,
-            })
-            .collect();
-        Ok(Resolution {
-            addresses,
-            aliases: Vec::new(),
-        })
+        unix::resolve(name)
     }
 }
 
@@ -47,6 +34,285 @@ impl Resolver for HostResolver {
 impl Resolver for HostResolver {
     fn resolve(&self, name: &str) -> io::Result<Resolution> {
         mac::resolve(name, crate::config::LOOKUP_WAIT)
+    }
+}
+
+#[cfg(windows)]
+impl Resolver for HostResolver {
+    fn resolve(&self, name: &str) -> io::Result<Resolution> {
+        win::resolve(name, crate::config::LOOKUP_WAIT)
+    }
+}
+
+/// `getaddrinfo`, which follows the host's hosts file and every name service set up on it.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod unix {
+    use std::ffi::{CStr, CString};
+    use std::io::{self, ErrorKind};
+    use std::net::Ipv4Addr;
+
+    use super::Resolution;
+
+    pub fn resolve(name: &str) -> io::Result<Resolution> {
+        let name = CString::new(name)?;
+        // SAFETY: all zeroes is a valid `addrinfo`: no flags, any family, null pointers.
+        let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+        hints.ai_flags = libc::AI_CANONNAME;
+        // One entry for each address, not one for each kind of socket.
+        hints.ai_socktype = libc::SOCK_STREAM;
+        let mut list = std::ptr::null_mut();
+        // SAFETY: the name is a C string; `hints` and `list` are valid for the call.
+        let code = unsafe { libc::getaddrinfo(name.as_ptr(), std::ptr::null(), &hints, &mut list) };
+        if code != 0 {
+            // SAFETY: `gai_strerror` returns a static C string.
+            let why = unsafe { CStr::from_ptr(libc::gai_strerror(code)) };
+            // An unknown name is by far the usual reason.
+            return Err(io::Error::new(ErrorKind::NotFound, why.to_string_lossy()));
+        }
+        let mut found = Resolution::default();
+        let mut next = list;
+        // SAFETY: `list` is the chain `getaddrinfo` made, alive until `freeaddrinfo`.
+        while let Some(entry) = unsafe { next.as_ref() } {
+            // Told on the first entry only.
+            if !entry.ai_canonname.is_null() {
+                // SAFETY: a non-null canonical name is a C string.
+                let last = unsafe { CStr::from_ptr(entry.ai_canonname) };
+                found.aliases.push(last.to_string_lossy().into());
+            }
+            if entry.ai_family == libc::AF_INET {
+                // SAFETY: an `AF_INET` entry's address is a `sockaddr_in`.
+                let addr = unsafe { &*entry.ai_addr.cast::<libc::sockaddr_in>() };
+                let octets = addr.sin_addr.s_addr.to_ne_bytes();
+                found.addresses.push(Ipv4Addr::from(octets));
+            }
+            next = entry.ai_next;
+        }
+        // SAFETY: `list` came from a successful `getaddrinfo` and is not used again.
+        unsafe { libc::freeaddrinfo(list) };
+        Ok(found)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_hosts_file_answers_for_this_machine_without_a_network() {
+            let found = resolve("localhost").unwrap();
+            assert!(found.addresses.contains(&Ipv4Addr::LOCALHOST));
+            assert!(!found.aliases.is_empty());
+        }
+    }
+}
+
+/// The Windows DNS client asked through `DnsQueryEx`. It asks the servers Windows is set to use, as
+/// `getaddrinfo` does, but also tells the aliases, and a question can be dropped.
+#[cfg(windows)]
+mod win {
+    use std::cell::UnsafeCell;
+    use std::ffi::c_void;
+    use std::io::{self, ErrorKind};
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::sync::mpsc::{self, Sender};
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::{
+        DNS_ERROR_RCODE_NAME_ERROR, DNS_INFO_NO_RECORDS, DNS_REQUEST_PENDING, ERROR_INVALID_NAME,
+    };
+    use windows_sys::Win32::NetworkManagement::Dns::{
+        DNS_QUERY_CANCEL, DNS_QUERY_REQUEST, DNS_QUERY_REQUEST_VERSION1, DNS_QUERY_RESULT,
+        DNS_QUERY_RESULTS_VERSION1, DNS_QUERY_STANDARD, DNS_RECORDW, DNS_TYPE_A, DNS_TYPE_CNAME,
+        DnsCancelQuery, DnsFree, DnsFreeRecordList, DnsQueryEx,
+    };
+
+    use super::Resolution;
+    use crate::copy;
+
+    /// The bits of a record's flags that say which part of the answer it came in, and the first
+    /// part (authority, then additional) that does not answer the question.
+    const SECTION_BITS: u32 = 0x3;
+    const SECTION_AUTHORITY: u32 = 2;
+
+    /// Everything Windows may touch until it calls `on_done`, which holds a count of its own, so
+    /// that a lookup given up on frees nothing still in use.
+    struct Question {
+        name: Vec<u16>,
+        result: UnsafeCell<DNS_QUERY_RESULT>,
+        cancel: UnsafeCell<DNS_QUERY_CANCEL>,
+        reply: Sender<io::Result<Resolution>>,
+    }
+
+    /// The name a record or an alias carries, if it has one.
+    ///
+    /// # Safety
+    /// `name` is null or a NUL-terminated UTF-16 string.
+    unsafe fn text(name: *const u16) -> Option<String> {
+        if name.is_null() {
+            return None;
+        }
+        // SAFETY: every unit up to the NUL is readable.
+        let len = (0..)
+            .take_while(|&at| unsafe { *name.add(at) } != 0)
+            .count();
+        // SAFETY: just measured.
+        let units = unsafe { std::slice::from_raw_parts(name, len) };
+        Some(String::from_utf16_lossy(units))
+    }
+
+    /// # Safety
+    /// `record` is null or a record list as `DnsQueryEx` makes them.
+    unsafe fn read(mut record: *const DNS_RECORDW) -> Resolution {
+        let mut found = Resolution::default();
+        // SAFETY: each record of the list is valid until the list is freed.
+        while let Some(entry) = unsafe { record.as_ref() } {
+            record = entry.pNext;
+            // SAFETY: both views of the flags are a `u32`.
+            if unsafe { entry.Flags.DW } & SECTION_BITS >= SECTION_AUTHORITY {
+                continue;
+            }
+            // SAFETY: a record's name is null or a UTF-16 string.
+            found.aliases.extend(unsafe { text(entry.pName) });
+            if entry.wType == DNS_TYPE_CNAME {
+                // SAFETY: a CNAME record's data is the name it leads to.
+                found
+                    .aliases
+                    .extend(unsafe { text(entry.Data.CNAME.pNameHost) });
+            } else if entry.wType == DNS_TYPE_A {
+                // SAFETY: an A record's data is an address, in network order in memory.
+                let octets = unsafe { entry.Data.A.IpAddress }.to_ne_bytes();
+                found.addresses.push(Ipv4Addr::from(octets));
+            }
+        }
+        found
+    }
+
+    /// Reads a finished query and frees its records.
+    ///
+    /// # Safety
+    /// `result` is one `DnsQueryEx` has finished with, and is read this once.
+    unsafe fn finish(status: i32, result: *mut DNS_QUERY_RESULT) -> io::Result<Resolution> {
+        // SAFETY: `DnsQueryEx` is Unicode only, whatever type the list is declared as.
+        let records = unsafe { (*result).pQueryRecords }.cast::<DNS_RECORDW>();
+        // SAFETY: the list of a finished query.
+        let found = unsafe { read(records) };
+        if !records.is_null() {
+            // SAFETY: freed once, and `found` holds copies.
+            unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
+        }
+        if status == 0 || status == DNS_INFO_NO_RECORDS {
+            return Ok(found);
+        }
+        let unknown = [DNS_ERROR_RCODE_NAME_ERROR, ERROR_INVALID_NAME];
+        let kind = if unknown.contains(&status.cast_unsigned()) {
+            ErrorKind::NotFound
+        } else {
+            ErrorKind::Other
+        };
+        Err(io::Error::new(kind, copy::lookup_failed(status)))
+    }
+
+    unsafe extern "system" fn on_done(context: *const c_void, result: *mut DNS_QUERY_RESULT) {
+        // SAFETY: `context` is the count `resolve` left for this one call.
+        let question = unsafe { Arc::from_raw(context.cast::<Question>()) };
+        // SAFETY: the query is finished and this is its only reader.
+        let answer = unsafe { finish((*result).QueryStatus, result) };
+        // Fails when the lookup was given up on.
+        let _ = question.reply.send(answer);
+    }
+
+    pub fn resolve(name: &str, limit: Duration) -> io::Result<Resolution> {
+        if name.contains('\0') {
+            return Err(ErrorKind::NotFound.into());
+        }
+        let (reply, answer) = mpsc::channel();
+        // SAFETY: all zeroes is a valid value of both.
+        let (mut result, cancel): (DNS_QUERY_RESULT, DNS_QUERY_CANCEL) = Default::default();
+        result.Version = DNS_QUERY_RESULTS_VERSION1;
+        #[expect(
+            clippy::arc_with_non_send_sync,
+            reason = "only Windows writes the cells, and they are read once it is done"
+        )]
+        let question = Arc::new(Question {
+            name: name.encode_utf16().chain([0]).collect(),
+            result: UnsafeCell::new(result),
+            cancel: UnsafeCell::new(cancel),
+            reply,
+        });
+        let context = Arc::into_raw(Arc::clone(&question));
+        // A null server list: the servers Windows is set to use.
+        let request = DNS_QUERY_REQUEST {
+            Version: DNS_QUERY_REQUEST_VERSION1,
+            QueryName: question.name.as_ptr(),
+            QueryType: DNS_TYPE_A,
+            QueryOptions: u64::from(DNS_QUERY_STANDARD),
+            pQueryCompletionCallback: Some(on_done),
+            pQueryContext: context.cast_mut().cast(),
+            ..Default::default()
+        };
+        // SAFETY: the name, result and cancel handle live in `question`, of which `on_done` holds
+        // a count; the request is read during the call.
+        let status = unsafe { DnsQueryEx(&request, question.result.get(), question.cancel.get()) };
+        if status != DNS_REQUEST_PENDING {
+            // Done already, and `on_done` will not be called.
+            // SAFETY: takes back the count left for it.
+            drop(unsafe { Arc::from_raw(context) });
+            // SAFETY: the query is finished and this is its only reader.
+            return unsafe { finish(status, question.result.get()) };
+        }
+        answer.recv_timeout(limit).unwrap_or_else(|_| {
+            // SAFETY: the handle is the one this query filled in, still alive.
+            unsafe { DnsCancelQuery(question.cancel.get()) };
+            Err(ErrorKind::TimedOut.into())
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::NetworkManagement::Dns::{DNS_A_DATA, DNS_PTR_DATAW};
+
+        #[test]
+        fn windows_answers_for_this_machine_without_a_network() {
+            let found = resolve("localhost", Duration::from_secs(5)).unwrap();
+            assert!(found.addresses.contains(&Ipv4Addr::LOCALHOST));
+            assert!(
+                found
+                    .aliases
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case("localhost"))
+            );
+        }
+
+        #[test]
+        fn the_names_an_alias_leads_through_are_told() {
+            let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (mut shop, mut tracker) = (wide("shop.example"), wide("x.tracker.example"));
+            let mut address = DNS_RECORDW {
+                pName: tracker.as_mut_ptr(),
+                wType: DNS_TYPE_A,
+                ..Default::default()
+            };
+            address.Data.A = DNS_A_DATA {
+                IpAddress: u32::from_ne_bytes([192, 0, 2, 1]),
+            };
+            let mut alias = DNS_RECORDW {
+                pNext: &mut address,
+                pName: shop.as_mut_ptr(),
+                wType: DNS_TYPE_CNAME,
+                ..Default::default()
+            };
+            alias.Data.CNAME = DNS_PTR_DATAW {
+                pNameHost: tracker.as_mut_ptr(),
+            };
+            // SAFETY: a list of two records that outlive the call.
+            let found = unsafe { read(&alias) };
+            assert_eq!(found.addresses, [Ipv4Addr::new(192, 0, 2, 1)]);
+            assert_eq!(
+                found.aliases,
+                ["shop.example", "x.tracker.example", "x.tracker.example"]
+            );
+        }
     }
 }
 
