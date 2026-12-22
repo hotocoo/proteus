@@ -10,6 +10,8 @@ pub const NO_WHP: &str = "Windows Hypervisor Platform (turn on the HypervisorPla
 #[cfg(target_os = "windows")]
 pub const NOT_MAPPED: &str = "no mapping at that address with that length";
 #[cfg(target_os = "windows")]
+pub const ALREADY_MAPPED: &str = "that guest address range overlaps an existing mapping";
+#[cfg(target_os = "windows")]
 pub const IRQ_OUT_OF_RANGE: &str = "interrupt line is outside the IOAPIC's pins";
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const DENIED: &str = "the hypervisor refused this process";

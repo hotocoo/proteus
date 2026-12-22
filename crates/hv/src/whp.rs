@@ -237,6 +237,16 @@ impl Vm for WhpVm {
                 flags |= flag;
             }
         }
+        // Held across the call, so that two threads cannot both take the same range.
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        // WHvMapGpaRange replaces what was mapped there, which would leave the earlier mapping's
+        // owner unmapping pages that are no longer its own.
+        if slots
+            .iter()
+            .any(|&(start, length, _)| crate::overlaps((start, length), (gpa, len)))
+        {
+            return Err(HvError::BadArgument(copy::ALREADY_MAPPED));
+        }
         // SAFETY: the caller keeps `host..host+len` valid and unmoved until `unmap`.
         check("WHvMapGpaRange", unsafe {
             WHvMapGpaRange(
@@ -247,10 +257,7 @@ impl Vm for WhpVm {
                 flags,
             )
         })?;
-        self.slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((gpa, len, host.as_ptr() as usize));
+        slots.push((gpa, len, host.as_ptr() as usize));
         Ok(())
     }
 
@@ -985,6 +992,22 @@ mod tests {
         assert!(!ram_access(&slots, 0x100f, &mut back, false));
         assert!(!ram_access(&slots, 0xfff, &mut back, false));
         assert_eq!(ram[4..6], [1, 2]);
+    }
+
+    #[test]
+    fn mapping_over_a_mapped_range_is_refused() {
+        let partition = Arc::new(Partition(0));
+        let vm = WhpVm {
+            ioapic: Arc::new(Ioapic::new(Arc::clone(&partition))),
+            partition,
+            slots: Arc::default(),
+        };
+        vm.slots.lock().unwrap().push((0x1000, 2 * PAGE_SIZE, 0));
+        let mut page = [0u8; PAGE_SIZE];
+        let host = NonNull::new(page.as_mut_ptr()).unwrap();
+        // SAFETY: refused before anything is mapped.
+        let mapped = unsafe { vm.map(0x2000, host, PAGE_SIZE, Prot::RW) };
+        assert!(matches!(mapped, Err(HvError::BadArgument(_))));
     }
 
     #[test]

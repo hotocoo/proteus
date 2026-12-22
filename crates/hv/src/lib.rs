@@ -70,6 +70,13 @@ impl fmt::Display for HvError {
 
 impl std::error::Error for HvError {}
 
+/// Whether two mappings, each a start and a length, share a guest address. For a backend whose
+/// hypervisor accepts an overlap instead of refusing it, as KVM and HVF do.
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+fn overlaps(a: (Gpa, usize), b: (Gpa, usize)) -> bool {
+    a.0 < b.0.saturating_add(b.1 as u64) && b.0 < a.0.saturating_add(a.1 as u64)
+}
+
 /// Access rights of a guest memory mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prot(u8);
@@ -189,4 +196,25 @@ pub trait Irqchip: Send + Sync + 'static {
     /// Drive one wired, level-triggered line.
     /// `line` is a GICv3 SPI number on ARM64 and an IOAPIC GSI on x86_64.
     fn set_irq(&self, line: u32, level: bool) -> Result<(), HvError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mappings_overlap_only_when_they_share_an_address() {
+        let mapped = (0x2000, 0x2000);
+        for inside in [
+            (0x2000, 0x2000),
+            (0x3000, 0x1000),
+            (0x1000, 0x2000),
+            (0, 0x8000),
+        ] {
+            assert!(overlaps(mapped, inside) && overlaps(inside, mapped));
+        }
+        for beside in [(0x1000, 0x1000), (0x4000, 0x1000)] {
+            assert!(!overlaps(mapped, beside) && !overlaps(beside, mapped));
+        }
+    }
 }
