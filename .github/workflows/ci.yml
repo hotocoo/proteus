@@ -124,11 +124,13 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
-      - name: Install toolchain and adb
+      - name: Install toolchain, adb and a virtual desktop
         run: |
           rustup show active-toolchain || rustup toolchain install
           sudo apt-get update -qq
-          sudo apt-get install -y -qq android-tools-adb libasound2-dev libudev-dev >/dev/null
+          sudo apt-get install -y -qq android-tools-adb libasound2-dev libudev-dev xvfb openbox xdotool \
+            weston mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 \
+            >/dev/null
       - name: Open /dev/kvm to this user
         run: sudo chmod 666 /dev/kvm
       - name: Build proteus
@@ -164,7 +166,12 @@ jobs:
           adb -s 127.0.0.1:5555 shell 'su 0 sh -c "dev=\$(getevent -pl | grep -B1 \"proteus gamepad 4\" | sed -n \"s/.*: //p\" | head -1); timeout 20 getevent -lc 1 \$dev"' | tee "$RUNNER_TEMP/pad.txt"
           grep -q "BTN_" "$RUNNER_TEMP/pad.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
-          target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" stop
+          target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" shutdown
+          wait "$proteus"
+      - name: The launcher and Android in a window
+        run: |
+          scripts/check-linux-window.sh target/release/proteus "$RUNNER_TEMP/kernel/kernel-x86_64" \
+            "$RUNNER_TEMP/image" "$RUNNER_TEMP/data" "$RUNNER_TEMP/window"
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -174,6 +181,7 @@ jobs:
             ${{ runner.temp }}/console.txt
             ${{ runner.temp }}/logcat.txt
             ${{ runner.temp }}/screen.png
+            ${{ runner.temp }}/window
           if-no-files-found: ignore
 
   policy:

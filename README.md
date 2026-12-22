@@ -373,9 +373,10 @@ Honest list, most important first:
   not have, so it runs Google's unmodified test image, trimmed at each boot, not stripped.
 - **Linux and Windows hosts.** On x86_64 Linux, `proteus` runs on KVM: Google's x86_64 Cuttlefish image
   with this repository's kernel boots to Android with adb in about a minute, headless, in CI
-  (`scripts/fetch-cuttlefish.sh aosp_cf_x86_64_only_phone-userdebug <dir>` fetches the image). The
-  window (X11 or Wayland), sound (ALSA) and gamepads are built there too but have not been tried
-  on a Linux desktop; building needs `libasound2-dev` and `libudev-dev`. Plain Linux test kernels
+  (`scripts/fetch-cuttlefish.sh aosp_cf_x86_64_only_phone-userdebug <dir>` fetches the image). CI also
+  opens the launcher on X11 and Wayland and Android in an X11 window, all on virtual screens
+  (`scripts/check-linux-window.sh`). A real Linux desktop, the GPU, sound (ALSA) and gamepads have
+  not been tried there; building needs `libasound2-dev` and `libudev-dev`. Plain Linux test kernels
   must find their hardware through the MP table and `virtio_mmio.device=` on the command line; the
   board has no ACPI.
 - **Windows hosts (preview).** On Windows x86_64, `proteus.exe` runs on the Windows Hypervisor
