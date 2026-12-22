@@ -466,11 +466,13 @@ impl Worker {
             poll.registry()
                 .register(listener, ADB, Interest::READABLE)?;
         }
-        let mut pinger = Pinger::open(cfg.max_pending_echoes, cfg.echo_timeout);
-        if let Some(pinger) = &mut pinger {
-            poll.registry()
-                .register(&mut pinger.socket, PING, Interest::READABLE)?;
-        }
+        let pinger = Pinger::open(
+            cfg.max_pending_echoes,
+            cfg.echo_timeout,
+            poll.registry(),
+            PING,
+            &waker,
+        )?;
         Ok(Self {
             link,
             host_addrs_read: Instant::now(),
@@ -1310,6 +1312,9 @@ impl Worker {
         }
         self.ingress();
         self.finish_lookups();
+        // Windows announces replies through the waker, not as an event of their own.
+        #[cfg(windows)]
+        self.pings_from_host();
         // A guest is not left waiting on a lookup that hangs.
         for asked in Self::expired_waiters(&mut self.waiting, now) {
             self.dns_answer(

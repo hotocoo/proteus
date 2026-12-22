@@ -42,5 +42,7 @@ pub fn poll_failed(err: &dyn Display) -> String {
 
 pub const WORKER_THREAD: &str = "net";
 pub const RESOLVER_THREAD: &str = "net-dns";
+#[cfg(windows)]
+pub const PING_THREAD: &str = "net-ping";
 pub const WORKER_PANICKED: &str = "network worker thread panicked";
 pub const ROUTE_TABLE_FULL: &str = "route table is full";
