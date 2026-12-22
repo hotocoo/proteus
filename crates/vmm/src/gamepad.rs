@@ -395,8 +395,12 @@ mod tests {
         // All in use: shared with the first, and it stays there until unplugged.
         assert_eq!(seats.seat(5, 'y'), 0);
         seats.leave(2);
+        assert!(!seats.taken(2));
         assert_eq!(seats.seat(5, 'y'), 0);
+        seats.leave(3);
+        assert!(seats.taken(0), "still shared");
         seats.leave(5);
-        assert_eq!(seats.seat(6, 'y'), 2);
+        assert!(!seats.taken(0));
+        assert_eq!(seats.seat(6, 'y'), 0);
     }
 }

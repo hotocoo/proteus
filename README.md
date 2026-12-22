@@ -371,7 +371,7 @@ Honest list, most important first:
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
 - **Not yet tried for real:** physical gamepads, one or several, unplugged and plugged back in (the
-  guest pads were checked with `--gamepads` and the `pad` command), dropping a file on the window (the
+  guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (the
   same install was checked through `proteus ctl ... install`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).
 - **An image of this project's own.** Building Android needs a large Linux machine this project does
