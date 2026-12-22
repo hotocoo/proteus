@@ -20,6 +20,9 @@ env:
   PROTEUS_MAX_BYTES: "31457280"
 
 jobs:
+  guest-tools:
+    uses: ./.github/workflows/guest-tools.yml
+
   check:
     name: Lint and test (macOS arm64)
     runs-on: macos-15
@@ -117,6 +120,7 @@ jobs:
     # Milestone 2's check on Linux: Google's x86_64 Cuttlefish image with this repository's guest
     # kernel boots to sys.boot_completed on KVM, headless, and adb answers without a prompt.
     name: Android on KVM (Linux x86_64)
+    needs: guest-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -161,6 +165,10 @@ jobs:
       - name: Fetch the Android image
         # A fixed build, so that a failure here is a change in this repository, not in the image.
         run: scripts/fetch-cuttlefish.sh aosp_cf_x86_64_only_phone-userdebug "$RUNNER_TEMP/image" 16644040
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-tools
+          path: ${{ runner.temp }}/guest-tools
       - name: Boot Android
         run: |
           target/release/proteus --kernel "$RUNNER_TEMP/kernel/kernel-x86_64" \
@@ -182,6 +190,11 @@ jobs:
           adb -s 127.0.0.1:5555 shell 'su 0 sh -c "dev=\$(getevent -pl | grep -B1 \"proteus gamepad 4\" | sed -n \"s/.*: //p\" | head -1); timeout 20 getevent -lc 1 \$dev"' | tee "$RUNNER_TEMP/pad.txt"
           grep -q "BTN_" "$RUNNER_TEMP/pad.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
+          # The storage resizers, on x86_64 and the guest kernel (not on the real /data).
+          adb -s 127.0.0.1:5555 push "$RUNNER_TEMP/guest-tools/x86_64/resize.f2fs" \
+            "$RUNNER_TEMP/guest-tools/x86_64/shrink-f2fs" guest/f2fs-resize/test.sh /data/local/tmp/
+          adb -s 127.0.0.1:5555 shell 'su 0 sh /data/local/tmp/test.sh /data/local/tmp' | tee "$RUNNER_TEMP/resize.txt"
+          grep -q "^resize test passed" "$RUNNER_TEMP/resize.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" shutdown
           wait "$proteus"
       - name: The launcher and Android in a window

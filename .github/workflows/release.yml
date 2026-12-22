@@ -15,13 +15,21 @@ env:
   PROTEUS_SKIP_HV_TESTS: "1"
 
 jobs:
+  guest-tools:
+    uses: ./.github/workflows/guest-tools.yml
+
   macos:
     name: macOS arm64
+    needs: guest-tools
     runs-on: macos-26  # Homebrew's Mesa has KosmicKrisp on macOS 26
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-tools
+          path: guest-tools
       - name: Install toolchain and device tree compiler
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -59,7 +67,7 @@ jobs:
           export VULKAN_LOADER=$(scripts/build-vulkan-loader.sh "$RUNNER_TEMP/vulkan-loader")
           # KosmicKrisp with this repository's fixes (packaging/mesa), in place of Homebrew's.
           export KOSMICKRISP=$(scripts/build-kosmickrisp.sh "$RUNNER_TEMP/kosmickrisp")
-          scripts/bundle-macos.sh target/release/proteus gfxstream-out "$name" apps
+          GUEST_TOOLS=guest-tools/aarch64 scripts/bundle-macos.sh target/release/proteus gfxstream-out "$name" apps
           cp README.md packaging/macos/hv.entitlements scripts/install-google.sh "$name/"
           cp kernel/kernel-arm64 kernel/kernel-arm64.config kernel/kernel-arm64.source.txt "$name/"
           cp guest/kernel/README.md "$name/KERNEL.md"
@@ -76,10 +84,12 @@ jobs:
           files="proteus libgfxstream_backend.dylib lib64/vulkan/libvulkan.dylib lib64/vulkan/libMoltenVK.dylib
             README.md hv.entitlements install-google.sh proteus.release kernel-arm64 kernel-arm64.config
             kernel-arm64.source.txt KERNEL.md apps/aurora-store.apk licenses/Aurora-Store.txt
-            licenses/Aurora-Store-GPL-3.0.txt $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')"
+            licenses/Aurora-Store-GPL-3.0.txt
+            resize.f2fs shrink-f2fs licenses/f2fs-tools.txt licenses/f2fs-tools-source.txt $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')"
           scripts/check-package.sh "$name.tar.gz" "$name" $files
           scripts/check-package.sh "$name-app.zip" Proteus.app/Contents \
-            MacOS/proteus Resources/apps/aurora-store.apk Resources/install-google.sh Resources/licenses/Aurora-Store-GPL-3.0.txt
+            MacOS/proteus Resources/apps/aurora-store.apk Resources/install-google.sh Resources/licenses/Aurora-Store-GPL-3.0.txt \
+            Resources/resize.f2fs Resources/shrink-f2fs Resources/licenses/f2fs-tools.txt Resources/licenses/f2fs-tools-source.txt
       # `proteus update` installs only a package with its signature beside it. The key is the
       # PROTEUS_SIGNING_KEY secret (the PEM file's text); without it the publish job refuses.
       - name: Sign for proteus update
@@ -105,9 +115,14 @@ jobs:
 
   linux:
     name: Linux x86_64
+    needs: guest-tools
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-tools
+          path: guest-tools
       - name: Install toolchain and the sound and device libraries
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -151,11 +166,13 @@ jobs:
           echo "$GITHUB_REF_NAME" > "$name/proteus.release"
           cp kernel/kernel-x86_64 kernel/kernel-x86_64.config kernel/kernel-x86_64.source.txt "$name/"
           cp guest/kernel/README.md "$name/KERNEL.md"
+          scripts/add-guest-tools.sh guest-tools/x86_64 "$name"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           scripts/check-package.sh "$name.tar.gz" "$name" proteus libgfxstream_backend.so README.md \
             proteus.release kernel-x86_64 kernel-x86_64.config kernel-x86_64.source.txt KERNEL.md \
             apps/aurora-store.apk licenses/Aurora-Store.txt licenses/Aurora-Store-GPL-3.0.txt \
+            resize.f2fs shrink-f2fs licenses/f2fs-tools.txt licenses/f2fs-tools-source.txt \
             $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')
       - uses: actions/upload-artifact@v4
         with:
@@ -164,9 +181,14 @@ jobs:
 
   windows:
     name: Windows x86_64
+    needs: guest-tools
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-tools
+          path: guest-tools
       - name: Install toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: Test
@@ -200,6 +222,9 @@ jobs:
       - name: Fetch the bundled apps
         shell: bash
         run: scripts/fetch-apps.sh apps
+      - name: Gather the guest tools
+        shell: bash
+        run: scripts/add-guest-tools.sh guest-tools/x86_64 guest-package
       - name: Package
         shell: pwsh
         run: |
@@ -213,6 +238,8 @@ jobs:
           Get-ChildItem assets/fonts/OFL-*.txt | ForEach-Object { Copy-Item $_ "$name/licenses/font-$($_.Name)" }
           Copy-Item kernel/kernel-x86_64, kernel/kernel-x86_64.config, kernel/kernel-x86_64.source.txt $name
           Copy-Item guest/kernel/README.md "$name/KERNEL.md"
+          Copy-Item guest-package/resize.f2fs, guest-package/shrink-f2fs $name
+          Copy-Item guest-package/licenses/* "$name/licenses"
           # The launcher's Update button compares this with the newest release.
           Set-Content -NoNewline -Encoding ascii "$name/proteus.release" $env:GITHUB_REF_NAME
           Compress-Archive -Path $name -DestinationPath "$name.zip"
@@ -225,6 +252,7 @@ jobs:
           scripts/check-package.sh "$name.zip" "$name" proteus.exe gfxstream_backend.dll README.md \
             proteus.release kernel-x86_64 kernel-x86_64.config kernel-x86_64.source.txt KERNEL.md \
             apps/aurora-store.apk licenses/Aurora-Store.txt licenses/Aurora-Store-GPL-3.0.txt \
+            resize.f2fs shrink-f2fs licenses/f2fs-tools.txt licenses/f2fs-tools-source.txt \
             $(cd assets/keymaps && ls presets/*.toml | sed 's/^presets/keymaps/')
       - uses: actions/upload-artifact@v4
         with:

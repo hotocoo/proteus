@@ -1,0 +1,47 @@
+name: Guest tools
+
+# The static programs that change the size of Android's storage (guest/f2fs-*), for both guest
+# architectures, in the artifact guest-tools/<aarch64|x86_64>/. Called by CI and Release.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Guest tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cached guest tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: guest-tools
+          key: guest-tools-${{ hashFiles('guest/f2fs-*/**', '.github/workflows/guest-tools.yml') }}
+      - uses: docker/setup-qemu-action@v3
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          platforms: arm64
+      - name: Build
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          for arch in aarch64 x86_64; do
+            guest/f2fs-resize/build.sh "guest-tools/$arch" "$arch"
+            guest/f2fs-shrink/build.sh "guest-tools/$arch" "$arch"
+          done
+      - name: Static, and for the right processor
+        run: |
+          for tool in resize.f2fs shrink-f2fs; do
+            for pair in aarch64:aarch64 x86_64:x86-64; do
+              kind=$(file -b "guest-tools/${pair%:*}/$tool")
+              echo "${pair%:*}/$tool: $kind"
+              echo "$kind" | grep -q "${pair#*:}"
+              echo "$kind" | grep -Eq 'statically linked|static-pie linked'
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-tools
+          path: guest-tools

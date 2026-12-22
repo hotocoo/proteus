@@ -38,6 +38,11 @@ case "$(dmctl table userdata)" in
     *) note "unexpected dm table; not growing"; echo $partition > $refused; exit 0 ;;
 esac
 opts=$(echo "$line" | cut -d' ' -f4)
+# The raw copy is right only when file contents skip dm-default-key, which inline crypto does.
+case ",$opts," in
+    *,inlinecrypt,*) ;;
+    *) note "/data is not mounted with inlinecrypt; not growing"; echo $partition > $refused; exit 0 ;;
+esac
 umount /data || { note "umount failed; not growing"; exit 0; }
 if [ -e $verify ]; then
     /system/bin/fsck.f2fs -f --dry-run $dev >> $log 2>&1

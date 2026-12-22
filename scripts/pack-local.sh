@@ -55,12 +55,7 @@ fi
 python3 "$repo/scripts/bundle-dylib.py" "$kk" "$dir/lib64/vulkan" >/dev/null
 # The guest's data grower (guest/f2fs-resize/build.sh) and its licence/source note.
 if [ -n "$f2fs" ] && [ -f "$f2fs/resize.f2fs" ]; then
-    cp "$f2fs/resize.f2fs" "$dir/resize.f2fs"
-    cp "$f2fs/f2fs-tools-COPYING" "$dir/licenses/f2fs-tools.txt"
-    printf '%s\n' "resize.f2fs is f2fs-tools (GNU General Public License, version 2) with Proteus's patch." \
-        "Source: https://git.kernel.org/pub/scm/linux/kernel/git/jaegeuk/f2fs-tools.git at the commit named" \
-        "in guest/f2fs-resize/build.sh, plus guest/f2fs-resize/proteus-resize.patch, both in" \
-        "https://github.com/hotocoo/proteus." > "$dir/licenses/f2fs-tools-source.txt"
+    sh "$repo/scripts/add-guest-tools.sh" "$f2fs" "$dir"
 fi
 # The interface's typefaces, embedded in proteus, are under the SIL Open Font License.
 for licence in "$repo"/assets/fonts/OFL-*.txt; do
@@ -70,7 +65,7 @@ done
 cp "$repo"/packaging/licenses/Aurora-Store* "$dir/licenses/"
 # The guest's in-place data shrinker (guest/f2fs-shrink), built here.
 sh "$repo/guest/f2fs-shrink/build.sh" "$out/shrink" >/dev/null
-cp "$out/shrink/shrink-f2fs" "$dir/shrink-f2fs"
+sh "$repo/scripts/add-guest-tools.sh" "$out/shrink" "$dir"
 # The guest kernel (the base tarball's is older).
 cp "$KERNEL_DIR"/kernel-arm64 "$KERNEL_DIR"/kernel-arm64.config \
     "$KERNEL_DIR"/kernel-arm64.source.txt "$dir/"
