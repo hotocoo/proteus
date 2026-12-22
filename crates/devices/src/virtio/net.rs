@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 use virtio_bindings::virtio_net::{VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS};
-use virtio_queue::{Queue, QueueT};
+use virtio_queue::{DescriptorChain, Queue, QueueT};
 use vm_memory::{Address, Bytes, GuestMemoryMmap};
 
 use super::{Activate, DeviceError, VirtioDevice, VirtioInterrupt};
@@ -41,6 +41,24 @@ impl InterruptLine for NoLine {
     fn set(&self, _level: bool) {}
 }
 
+/// The next chain of `queue`, with the guest's kicks off for as long as there is one: each kick is
+/// a trip out of the guest, and the worker is looking already. `None` turns them back on.
+fn pop_unannounced<'a>(
+    queue: &mut Queue,
+    mem: &'a GuestMemoryMmap,
+) -> Option<DescriptorChain<&'a GuestMemoryMmap>> {
+    loop {
+        if let Some(chain) = queue.pop_descriptor_chain(mem) {
+            // Left on after a failure, kicks only cost time.
+            let _ = queue.disable_notification(mem);
+            return Some(chain);
+        }
+        if !super::rearm(queue, mem).unwrap_or(false) {
+            return None;
+        }
+    }
+}
+
 impl NetLink {
     /// A link with no guest behind it: it never has a frame to send and never takes one, so a
     /// backend run on it can be driven by hand.
@@ -65,9 +83,10 @@ impl NetLink {
 
     /// Copies the next frame the guest sent into `frame`, replacing its contents.
     /// Returns false when the guest has nothing more to send. Malformed frames are skipped.
+    /// Call it until it returns false: only then does the guest announce new frames again.
     pub fn next_from_guest(&mut self, frame: &mut Vec<u8>) -> bool {
         let mem = self.mem.clone();
-        while let Some(chain) = self.tx.pop_descriptor_chain(&mem) {
+        while let Some(chain) = pop_unannounced(&mut self.tx, &mem) {
             let head = chain.head_index();
             frame.clear();
             let mut header_left = HEADER_LEN;
@@ -103,7 +122,7 @@ impl NetLink {
     /// frame is dropped, which the guest sees as loss.
     pub fn send_to_guest(&mut self, frame: &[u8]) -> bool {
         let mem = self.mem.clone();
-        let Some(chain) = self.rx.pop_descriptor_chain(&mem) else {
+        let Some(chain) = pop_unannounced(&mut self.rx, &mem) else {
             return false;
         };
         let head = chain.head_index();
@@ -285,7 +304,7 @@ impl<B: NetBackend> VirtioDevice for Net<B> {
 #[cfg(test)]
 mod tests {
     use virtio_bindings::virtio_mmio::VIRTIO_MMIO_INT_VRING;
-    use virtio_bindings::virtio_ring::VRING_DESC_F_WRITE;
+    use virtio_bindings::virtio_ring::{VRING_DESC_F_WRITE, VRING_USED_F_NO_NOTIFY};
     use virtio_queue::desc::RawDescriptor;
     use virtio_queue::desc::split::Descriptor;
     use virtio_queue::mock::MockSplitQueue;
@@ -516,6 +535,43 @@ mod tests {
         assert_eq!(link.irq.status(), VIRTIO_MMIO_INT_VRING);
         link.flush();
         assert_eq!(rig.line.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn kicks_are_off_while_there_is_something_to_take_and_on_again_after() {
+        let rig = Rig::new();
+        let (rx, tx) = rig.queues();
+        let kicks_off = |queue: &MockSplitQueue<'_, GuestMemoryMmap>| {
+            rig.mem.read_obj::<u16>(queue.used_addr()).unwrap() == VRING_USED_F_NO_NOTIFY as u16
+        };
+        rig.put(BUFFERS_AT, &[0; HEADER_LEN + 60]);
+        tx.add_desc_chains(&[desc(BUFFERS_AT, HEADER_LEN + 60, 0, 0)], 0)
+            .unwrap();
+        rx.add_desc_chains(&[desc(BUFFERS_AT, 128, WRITE, 0)], 0)
+            .unwrap();
+        let mut link = rig.link(&rx, &tx);
+        let mut frame = Vec::new();
+
+        assert!(link.next_from_guest(&mut frame));
+        assert!(kicks_off(&tx));
+        assert!(!link.next_from_guest(&mut frame));
+        assert!(!kicks_off(&tx), "the next frame has to be announced");
+
+        assert!(link.send_to_guest(&frame));
+        assert!(kicks_off(&rx));
+        assert!(!link.send_to_guest(&frame));
+        assert!(!kicks_off(&rx), "the next buffer has to be announced");
+    }
+
+    #[test]
+    fn an_impossible_available_index_is_nothing_to_take() {
+        let rig = Rig::new();
+        let (rx, tx) = rig.queues();
+        tx.avail().idx().store(QUEUE_LEN + 1);
+        rx.avail().idx().store(QUEUE_LEN + 1);
+        let mut link = rig.link(&rx, &tx);
+        assert!(!link.next_from_guest(&mut Vec::new()));
+        assert!(!link.send_to_guest(&[0; 60]));
     }
 
     struct Recorder(Arc<std::sync::Mutex<Vec<&'static str>>>);
