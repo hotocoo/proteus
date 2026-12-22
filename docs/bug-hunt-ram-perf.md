@@ -266,7 +266,8 @@ and `cargo clippy` after the fixes.
     oversleeping), so that is all the frames are held however many pipelines are new. Builds here took 0.2 to 11 ms mostly, with outliers to
     640 ms (cold Metal compiler): a one-time draw behind such a build is still lost, and on a
     first run, with Metal's cache empty, most waits run out. First captures of fresh-cache boots:
-    7 of 17 bad before, 0 of 19 after (not all alternated; alternated ones alone, 2 of 19 and 0).
+    9 of 19 bad before, 0 of 21 after; alternated runs alone, 4 of 21 and 0. The waits of a
+    two-minute boot added up to under 30 ms with Metal's cache warm, 350 to 420 ms with it empty.
 
 ## Fixed
 
