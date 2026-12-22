@@ -42,6 +42,26 @@ pub fn shown_rect(physical: (u32, u32), logical: (u32, u32)) -> (u32, u32, u32, 
     )
 }
 
+/// An upright panel held `landscape` or not, and the part of it Android draws into when it has been
+/// given the `logical` size (natural orientation, as `panel` is): all of it without one.
+pub fn held_rect(
+    panel: (u32, u32),
+    logical: Option<(u32, u32)>,
+    landscape: bool,
+) -> ((u32, u32), (u32, u32, u32, u32)) {
+    let turned = (panel.0 > panel.1) != landscape;
+    let held = |(width, height): (u32, u32)| {
+        if turned {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    };
+    let full = held(panel);
+    let rect = logical.map_or((0, 0, full.0, full.1), |size| shown_rect(full, held(size)));
+    (full, rect)
+}
+
 /// The logical size, upright, that fills a space `aspect` wide for each unit high on an upright
 /// panel of `physical` pixels, at the panel's own pixel size. `None` when the panel's own shape is
 /// close enough. The shape is kept to `range`, so a sliver of a window cannot make Android unusable,

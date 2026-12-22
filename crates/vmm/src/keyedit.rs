@@ -56,10 +56,15 @@ pub struct MapFile {
 }
 
 impl MapFile {
-    /// Reads a map file, with its positions converted to a panel of `panel` pixels.
-    pub fn parse(text: &str, panel: (u32, u32)) -> Result<Self, String> {
+    /// Reads a map file, with its positions converted to a panel of `panel` pixels on which
+    /// Android has the `logical` size, if any.
+    pub fn parse(
+        text: &str,
+        panel: (u32, u32),
+        logical: Option<(u32, u32)>,
+    ) -> Result<Self, String> {
         let mut table: toml::Table = toml::from_str(text).map_err(|err| err.to_string())?;
-        crate::keymap::fit(&mut table, panel)?;
+        crate::keymap::fit(&mut table, panel, logical)?;
         table
             .try_into()
             .map_err(|err: toml::de::Error| err.to_string())
@@ -67,6 +72,44 @@ impl MapFile {
 
     pub fn to_text(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|err| err.to_string())
+    }
+
+    /// Whether anything in the map is at a position.
+    fn placed(&self) -> bool {
+        !self.tap.is_empty()
+            || !self.stick.is_empty()
+            || self.look.is_some()
+            || self.rest.contains_key("zoom")
+    }
+
+    /// Whether every marker is on a screen of this size.
+    fn fits(&self, (width, height): (u32, u32)) -> bool {
+        let on = |at: &[u32; 2]| at[0] < width && at[1] < height;
+        self.tap.iter().all(|tap| on(&tap.at))
+            && self.stick.iter().all(|stick| on(&stick.center))
+            && self.look.iter().all(|look| on(&look.center))
+    }
+
+    /// The screen the positions are of, if the map says.
+    fn size(&self) -> Option<(u32, u32)> {
+        let side = |index| u32::try_from(self.rest.get("size")?.get(index)?.as_integer()?).ok();
+        Some((side(0)?, side(1)?))
+    }
+
+    fn set_size(&mut self, (width, height): (u32, u32)) {
+        let size = vec![i64::from(width), i64::from(height)];
+        self.rest.insert("size".to_owned(), size.into());
+    }
+
+    /// The file's text for a map whose positions are the panel's: of the part Android draws into
+    /// (see `keymap::unfit`), so that it is converted rightly in any other shape.
+    fn text_for(&self, panel: (u32, u32), logical: Option<(u32, u32)>) -> Result<String, String> {
+        let mut table = toml::Table::try_from(self).map_err(|err| err.to_string())?;
+        crate::keymap::unfit(&mut table, panel, logical);
+        let map: Self = table
+            .try_into()
+            .map_err(|err: toml::de::Error| err.to_string())?;
+        map.to_text()
     }
 }
 
@@ -93,18 +136,28 @@ pub struct Editor {
     status: String,
     /// The guest panel's own size, which the positions are in.
     panel: (u32, u32),
+    /// The logical size Android has, if any.
+    logical: Option<(u32, u32)>,
+    /// The upright picture's size when last drawn: which way the screen is held.
+    picture: Option<(u32, u32)>,
+    /// The map as `reshape` last left it, and the file text it was converted from.
+    source: Option<(MapFile, String)>,
     /// The map as it was opened, to tell whether closing would lose anything.
     opened: String,
 }
 
 impl Editor {
     /// Opens the key map at `path`, or a new one if there is no file there yet.
-    pub fn open(path: &Path, panel: (u32, u32)) -> Result<Self, String> {
+    pub fn open(
+        path: &Path,
+        panel: (u32, u32),
+        logical: Option<(u32, u32)>,
+    ) -> Result<Self, String> {
         if path.as_os_str().is_empty() {
             return Err(text::KEYMAP_NEEDS_PATH.to_owned());
         }
         let map = match std::fs::read_to_string(path) {
-            Ok(text) => MapFile::parse(&text, panel)?,
+            Ok(text) => MapFile::parse(&text, panel, logical)?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => MapFile::default(),
             Err(err) => return Err(crate::copy::file(path, &err)),
         };
@@ -115,8 +168,44 @@ impl Editor {
             waiting: Waiting::Nothing,
             status: String::new(),
             panel,
+            logical,
+            picture: None,
+            source: None,
             opened,
         })
+    }
+
+    /// Android has another logical size: moves the positions to where they are now. Converting
+    /// does not reverse exactly, so until the map is edited it is converted from the same text.
+    pub fn reshape(&mut self, logical: Option<(u32, u32)>) {
+        let panel = self.panel;
+        let source = match self.source.take() {
+            Some((shown, text)) if shown == self.map => Some(text),
+            _ => self
+                .map
+                .size()
+                .and_then(|_| self.map.text_for(panel, self.logical).ok()),
+        };
+        self.logical = logical;
+        let Some(text) = source else {
+            return;
+        };
+        if let Ok(map) = MapFile::parse(&text, panel, logical) {
+            let unchanged = self.map.to_text().unwrap_or_default() == self.opened;
+            if unchanged {
+                self.opened = map.to_text().unwrap_or_default();
+            }
+            self.source = Some((map.clone(), text));
+            self.map = map;
+        }
+    }
+
+    /// Whether the map is for the screen held the other way from how it is now.
+    fn other_way(&self) -> bool {
+        let wide = |(width, height): (u32, u32)| width > height;
+        self.map.placed()
+            && matches!((self.map.size(), self.picture),
+                (Some(size), Some(picture)) if wide(size) != wide(picture))
     }
 
     /// Whether closing now would lose a change; if it would, the editor says so and stays.
@@ -197,6 +286,9 @@ impl Editor {
 
     /// What the editor is waiting for, in words.
     fn prompt(&self) -> String {
+        if self.other_way() {
+            return text::KEYMAP_TURN_SCREEN.to_owned();
+        }
         match self.waiting {
             Waiting::Nothing => text::KEYMAP_EDIT_HINT.to_owned(),
             Waiting::TapPlace | Waiting::StickPlace => text::CLICK_PLACE.to_owned(),
@@ -208,8 +300,19 @@ impl Editor {
 
     /// Writes the map. A map the emulator would refuse is not written.
     fn save(&self) -> Result<(), String> {
-        let text = self.map.to_text()?;
-        crate::keymap::Mapper::parse(&text, self.panel)?;
+        let mut map = self.map.clone();
+        // A map from before maps said their screen is given one while its positions are plainly
+        // the whole panel's: Android has no logical size, and they all fit the screen as held.
+        if let (None, None, Some((width, height))) = (map.size(), self.logical, self.picture) {
+            map.set_size((width, height));
+            if crate::keymap::Mapper::parse(&map.to_text()?, self.panel).is_err()
+                || !map.fits((width, height))
+            {
+                map = self.map.clone();
+            }
+        }
+        let text = map.text_for(self.panel, self.logical)?;
+        crate::keymap::Mapper::parse_shaped(&text, self.panel, self.logical)?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|err| crate::copy::file(dir, &err))?;
         }
@@ -319,6 +422,18 @@ impl Editor {
     /// Markers over the picture, drawn in `rect` for an upright picture of `picture` pixels; a click
     /// there places what the editor is waiting to place.
     pub fn overlay(&mut self, ui: &mut Ui, rect: Rect, picture: (u32, u32)) {
+        self.picture = Some(picture);
+        if self.other_way() {
+            return;
+        }
+        // Where the guest draws: nothing can be placed or dragged outside it.
+        let shown = match self.logical {
+            None => (0, 0, picture.0, picture.1),
+            Some(_) => {
+                let landscape = picture.0 > picture.1;
+                crate::fill::held_rect(self.panel, self.logical, landscape).1
+            }
+        };
         let scale = rect.width() / picture.0.max(1) as f32;
         let to_screen = |at: [u32; 2]| {
             Pos2::new(
@@ -346,20 +461,18 @@ impl Editor {
                 ((pointer.x - rect.left()) / scale) as u32,
                 ((pointer.y - rect.top()) / scale) as u32,
             ];
-            if at[0] < picture.0 && at[1] < picture.1 {
+            let (left, top, width, height) = shown;
+            if (left..left + width).contains(&at[0]) && (top..top + height).contains(&at[1]) {
+                // A new map is of the screen as it is held for its first marker.
+                if !self.map.placed() && self.waiting != Waiting::Nothing {
+                    self.map.set_size(picture);
+                }
                 self.click(at);
             }
         }
         let label = egui::FontId::proportional(crate::config::EDITOR_LABEL_SIZE);
         for (index, tap) in self.map.tap.iter_mut().enumerate() {
-            drag_marker(
-                ui,
-                (TAP_MARKER_ID, index),
-                &mut tap.at,
-                rect,
-                scale,
-                picture,
-            );
+            drag_marker(ui, (TAP_MARKER_ID, index), &mut tap.at, rect, scale, shown);
             let center = to_screen(tap.at);
             painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
             painter.text(
@@ -377,7 +490,7 @@ impl Editor {
                 &mut stick.center,
                 rect,
                 scale,
-                picture,
+                shown,
             );
             let center = to_screen(stick.center);
             let reach = stick.radius as f32 * scale;
@@ -407,7 +520,7 @@ impl Editor {
                 &mut look.center,
                 rect,
                 scale,
-                picture,
+                shown,
             );
             let center = to_screen(look.center);
             painter.circle_stroke(center, look.radius as f32 * scale, stroke);
@@ -436,7 +549,7 @@ fn drag_marker(
     at: &mut [u32; 2],
     rect: Rect,
     scale: f32,
-    picture: (u32, u32),
+    (left, top, width, height): (u32, u32, u32, u32),
 ) {
     let center = Pos2::new(
         rect.left() + at[0] as f32 * scale,
@@ -453,8 +566,11 @@ fn drag_marker(
     if response.dragged()
         && let Some(pointer) = response.interact_pointer_pos()
     {
-        let x = ((pointer.x - rect.left()) / scale).clamp(0.0, (picture.0.max(1) - 1) as f32);
-        let y = ((pointer.y - rect.top()) / scale).clamp(0.0, (picture.1.max(1) - 1) as f32);
+        let within = |value: f32, from: u32, length: u32| {
+            value.clamp(from as f32, (from + length.max(1) - 1) as f32)
+        };
+        let x = within((pointer.x - rect.left()) / scale, left, width);
+        let y = within((pointer.y - rect.top()) / scale, top, height);
         *at = [x as u32, y as u32];
     }
 }
@@ -482,6 +598,9 @@ mod tests {
             waiting: Waiting::TapPlace,
             status: String::new(),
             panel: DISPLAY,
+            logical: None,
+            picture: None,
+            source: None,
             opened: MapFile::default().to_text().unwrap(),
         };
         assert!(!editor.keeps_open(), "nothing placed yet: closes");
@@ -509,8 +628,8 @@ mod tests {
         let original = "toggle = \"F12\"\n\n[[tap]]\nkey = \"Space\"\nat = [10, 20]\n\
                         pointer = true\nthen = [[30, 40]]\n\n\
                         [look]\nkey = \"Backquote\"\ncenter = [900, 300]\nradius = 250\n";
-        let map = MapFile::parse(original, DISPLAY).unwrap();
-        let again = MapFile::parse(&map.to_text().unwrap(), DISPLAY).unwrap();
+        let map = MapFile::parse(original, DISPLAY, None).unwrap();
+        let again = MapFile::parse(&map.to_text().unwrap(), DISPLAY, None).unwrap();
         assert_eq!(again, map);
         let look = again.look.as_ref().unwrap();
         assert_eq!((look.center, look.radius), ([900, 300], 250));
@@ -529,14 +648,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let original = "# my notes\n[[tap]]\nkey = \"Space\"\nat = [10, 20]\n";
         std::fs::write(&path, original).unwrap();
-        let editor = Editor::open(&path, DISPLAY).unwrap();
+        let editor = Editor::open(&path, DISPLAY, None).unwrap();
         editor.save().unwrap();
         let backup = dir.join(format!("map.toml{}", crate::config::KEYMAP_BACKUP_SUFFIX));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
         // A second save leaves the first backup, comments and all.
         editor.save().unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
-        let saved = MapFile::parse(&std::fs::read_to_string(&path).unwrap(), DISPLAY).unwrap();
+        let saved =
+            MapFile::parse(&std::fs::read_to_string(&path).unwrap(), DISPLAY, None).unwrap();
         assert_eq!(saved.tap[0].at, [10, 20]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -562,7 +682,7 @@ mod tests {
              center = [468, 858]\nradius = 150\n",
         )
         .unwrap();
-        let editor = Editor::open(&path, DISPLAY).unwrap();
+        let editor = Editor::open(&path, DISPLAY, None).unwrap();
         let width = crate::config::PANEL_WIDTH;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(width, 900.0))
@@ -598,11 +718,15 @@ mod tests {
                  down = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\ncenter = [300, 300]\n\
                  radius = 50\n",
                 DISPLAY,
+                None,
             )
             .unwrap(),
             waiting: Waiting::Nothing,
             status: String::new(),
             panel: DISPLAY,
+            logical: None,
+            picture: None,
+            source: None,
             opened: String::new(),
         };
         // A 400 by 400 picture shown at half size: a point is two pixels.
@@ -646,6 +770,9 @@ mod tests {
             waiting: Waiting::Nothing,
             status: String::new(),
             panel: DISPLAY,
+            logical: None,
+            picture: None,
+            source: None,
             opened: String::new(),
         };
         editor.waiting = Waiting::LookPlace;
@@ -661,6 +788,7 @@ mod tests {
         let kept = MapFile::parse(
             "[look]\nkey = \"Backquote\"\ncenter = [1, 2]\nradius = 3\nsensitivity = 2.0\n",
             DISPLAY,
+            None,
         )
         .unwrap();
         let again = kept.to_text().unwrap();
@@ -676,13 +804,67 @@ mod tests {
             include_str!("../../../assets/keymaps/presets/com.kurogame.wutheringwaves.global.toml");
         std::fs::write(&path, preset).unwrap();
         let panel = crate::config::DEFAULT_DISPLAY;
-        let mut editor = Editor::open(&path, panel).unwrap();
+        let mut editor = Editor::open(&path, panel, None).unwrap();
         assert!(!editor.keeps_open(), "opening alone changes nothing");
         editor.save().unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(MapFile::parse(&saved, panel).unwrap(), editor.map);
+        assert_eq!(MapFile::parse(&saved, panel, None).unwrap(), editor.map);
         assert_eq!(editor.map.rest["size"], toml::Value::from(vec![1280, 720]));
         assert_eq!(editor.map.rest["zoom"]["spread"].as_integer(), Some(133));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_map_edited_in_a_reshaped_window_is_right_in_every_shape() {
+        let dir = std::env::temp_dir().join(format!("keyedit-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("map.toml");
+        let (panel, narrow) = ((2400, 1080), Some((1440, 1080)));
+        let mut editor = Editor::open(&path, panel, narrow).unwrap();
+        editor.picture = Some(panel);
+        editor.map.set_size(panel);
+        editor.waiting = Waiting::TapPlace;
+        // By the bottom right corner of the picture, which starts 480 in.
+        editor.click([1860, 1000]);
+        editor.key("Space");
+        editor.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let at = |logical| MapFile::parse(&saved, panel, logical).unwrap().tap[0].at;
+        assert_eq!(at(narrow), [1860, 1000]);
+        assert_eq!(at(None), [2340, 1000]);
+        let mut again = Editor::open(&path, panel, narrow).unwrap();
+        assert_eq!(again.map, editor.map);
+        // The window changes shape while the editor is open.
+        again.reshape(None);
+        assert_eq!(again.map.tap[0].at, [2340, 1000]);
+        assert!(
+            !again.keeps_open(),
+            "moving with the window is not a change"
+        );
+        again.reshape(narrow);
+        assert_eq!(again.map.tap[0].at, [1860, 1000]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_map_without_a_size_gets_one_only_where_its_positions_are_plain() {
+        let dir = std::env::temp_dir().join(format!("keyedit-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("map.toml");
+        let panel = (2400, 1080);
+        for (logical, picture, size) in [
+            (None, panel, Some(panel)),
+            (Some((1440, 1080)), panel, None),
+            (None, (1080, 2400), None),
+        ] {
+            std::fs::write(&path, "[[tap]]\nkey = \"Space\"\nat = [2000, 900]\n").unwrap();
+            let mut editor = Editor::open(&path, panel, logical).unwrap();
+            editor.picture = Some(picture);
+            editor.save().unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let map: MapFile = toml::from_str(&saved).unwrap();
+            assert_eq!((map.size(), map.tap[0].at), (size, [2000, 900]));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

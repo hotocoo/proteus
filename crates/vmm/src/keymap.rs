@@ -382,19 +382,82 @@ fn circle(center: [u32; 2], radius: u32, display: (u32, u32)) -> Result<(u32, u3
     }
 }
 
+fn pair(value: &Value) -> Option<(i64, i64)> {
+    match value.as_array()?.as_slice() {
+        [x, y] => Some((x.as_integer()?, y.as_integer()?)),
+        _ => None,
+    }
+}
+
+/// Calls `act` on every setting of the sections that hold positions and lengths.
+fn each_value(
+    map: &mut toml::Table,
+    mut act: impl FnMut(&str, &mut Value) -> Result<(), String>,
+) -> Result<(), String> {
+    for section in ["tap", "stick", "look", "zoom"] {
+        let entries: Vec<&mut Value> = match map.get_mut(section) {
+            Some(Value::Array(entries)) => entries.iter_mut().collect(),
+            Some(entry) => vec![entry],
+            None => continue,
+        };
+        for entry in entries.into_iter().filter_map(Value::as_table_mut) {
+            for (name, value) in entry.iter_mut() {
+                act(name, value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The reverse of `fit` for a map placed on a reshaped screen: its `size` names the whole panel
+/// and its positions are the panel's, and it becomes a map of the part Android draws into, which
+/// `fit` converts for any other shape. A map with a position outside that part is left as it is.
+pub fn unfit(map: &mut toml::Table, panel: (u32, u32), logical: Option<(u32, u32)>) {
+    let Some(made) = map.get("size").and_then(pair) else {
+        return;
+    };
+    let (full, (left, top, width, height)) =
+        crate::fill::held_rect(panel, logical, made.0 > made.1);
+    if (width, height) == full {
+        return;
+    }
+    let mut moved = map.clone();
+    let inside = |value: &mut Value| -> Result<(), String> {
+        let (x, y) = pair(value).ok_or_else(String::new)?;
+        let (x, y) = (x - i64::from(left), y - i64::from(top));
+        if !(0..i64::from(width)).contains(&x) || !(0..i64::from(height)).contains(&y) {
+            return Err(String::new());
+        }
+        *value = vec![x, y].into();
+        Ok(())
+    };
+    let all = each_value(&mut moved, |name, value| match (name, value) {
+        ("at" | "center", value) => inside(value),
+        ("then", Value::Array(points)) => points.iter_mut().try_for_each(&inside),
+        _ => Ok(()),
+    });
+    if all.is_ok() {
+        moved.insert(
+            "size".to_owned(),
+            vec![i64::from(width), i64::from(height)].into(),
+        );
+        *map = moved;
+    }
+}
+
 /// Converts a map that names the `size` it was made for to a panel of `panel` pixels, held the way
 /// the size is. Games size their controls by the screen's short side (by the long side on screens
 /// narrower than `KEYMAP_HUD_ASPECT`) and pin them to the nearest edge or the middle, so each
 /// position keeps its scaled distance from the edge or middle of its third of the screen; the
-/// mouse's look sensitivity, which is in pixels, scales with them. A map without a size,
-/// or already of this one, is left as it is.
-// shortcut: assumes the game draws into the whole panel; a window resized to another shape
-// (`wm size`) letterboxes inside it. Convert to `fill::shown_rect` and reload if that matters.
-pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
-    let pair = |value: &Value| match value.as_array()?.as_slice() {
-        [x, y] => Some((x.as_integer()?, y.as_integer()?)),
-        _ => None,
-    };
+/// mouse's look sensitivity, which is in pixels, scales with them. With a `logical` size
+/// (`wm size`) the screen converted to is the part of the panel Android draws it into, and the
+/// positions are then moved to where that part is. A map without a size, or already of this
+/// screen, is left as it is.
+pub fn fit(
+    map: &mut toml::Table,
+    panel: (u32, u32),
+    logical: Option<(u32, u32)>,
+) -> Result<(), String> {
     let Some(made) = map.get("size").and_then(pair) else {
         return Ok(());
     };
@@ -402,16 +465,19 @@ pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
     if !sizes.contains(&made.0) || !sizes.contains(&made.1) {
         return Err(copy::keymap_bad_size(made.0, made.1));
     }
-    let long = i64::from(panel.0.max(panel.1));
-    let short = i64::from(panel.0.min(panel.1));
-    let target = if made.0 > made.1 {
-        (long, short)
-    } else {
-        (short, long)
-    };
-    if target == made {
+    let landscape = made.0 > made.1;
+    let (full, (left, top, width, height)) = crate::fill::held_rect(panel, logical, landscape);
+    let full = (i64::from(full.0), i64::from(full.1));
+    let target = (i64::from(width), i64::from(height));
+    if target == made && full == made {
         return Ok(());
     }
+    // The target's sides along the made screen's long and short ones.
+    let (long, short) = if landscape {
+        target
+    } else {
+        (target.1, target.0)
+    };
     let (wide, narrow) = KEYMAP_HUD_ASPECT;
     let made_short = made.0.min(made.1);
     let design = made.0.max(made.1).min(made_short * wide / narrow);
@@ -441,31 +507,25 @@ pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
         if new_x < 0 || new_y < 0 {
             return Err(copy::keymap_off_screen(x, y));
         }
-        *value = vec![new_x, new_y].into();
+        *value = vec![new_x + i64::from(left), new_y + i64::from(top)].into();
         Ok(())
     };
-    for section in ["tap", "stick", "look", "zoom"] {
-        let entries: Vec<&mut Value> = match map.get_mut(section) {
-            Some(Value::Array(entries)) => entries.iter_mut().collect(),
-            Some(entry) => vec![entry],
-            None => continue,
-        };
-        for entry in entries.into_iter().filter_map(Value::as_table_mut) {
-            for (name, value) in entry.iter_mut() {
-                match (name.as_str(), value) {
-                    ("at" | "center", value) => point(value)?,
-                    ("then", Value::Array(points)) => points.iter_mut().try_for_each(point)?,
-                    ("radius" | "spread" | "step", Value::Integer(length))
-                        if (0..=i64::from(u32::MAX)).contains(length) =>
-                    {
-                        *length = *length * num / den;
-                    }
-                    _ => {}
-                }
+    each_value(map, |name, value| {
+        match (name, value) {
+            ("at" | "center", value) => point(value)?,
+            ("then", Value::Array(points)) => points.iter_mut().try_for_each(&point)?,
+            ("radius" | "spread" | "step", Value::Integer(length))
+                if (0..=i64::from(u32::MAX)).contains(length) =>
+            {
+                *length = *length * num / den;
             }
+            _ => {}
         }
-    }
-    if let Some(Value::Table(look)) = map.get_mut("look") {
+        Ok(())
+    })?;
+    if let Some(Value::Table(look)) = map.get_mut("look")
+        && num != den
+    {
         let sensitivity = look
             .entry("sensitivity")
             .or_insert(Value::Float(DEFAULT_SENSITIVITY));
@@ -476,25 +536,39 @@ pub fn fit(map: &mut toml::Table, panel: (u32, u32)) -> Result<(), String> {
             *sensitivity = Value::Float(number * num as f64 / den as f64);
         }
     }
-    map.insert("size".to_owned(), vec![target.0, target.1].into());
+    map.insert("size".to_owned(), vec![full.0, full.1].into());
     Ok(())
 }
 
-/// Reads the key map in the file at `path`, for a guest panel of `panel` pixels.
-pub fn load(path: &std::path::Path, panel: (u32, u32)) -> Result<Mapper, String> {
+/// Reads the key map in the file at `path`, for a guest panel of `panel` pixels on which Android
+/// has the `logical` size, if any.
+pub fn load(
+    path: &std::path::Path,
+    panel: (u32, u32),
+    logical: Option<(u32, u32)>,
+) -> Result<Mapper, String> {
     let text = std::fs::read_to_string(path).map_err(|err| copy::file(path, &err))?;
-    Mapper::parse(&text, panel).map_err(|why| copy::keymap_refused(path, &why))
+    Mapper::parse_shaped(&text, panel, logical).map_err(|why| copy::keymap_refused(path, &why))
 }
 
 impl Mapper {
     /// Reads a key map for a guest panel of `panel` pixels.
     pub fn parse(text: &str, panel: (u32, u32)) -> Result<Self, String> {
+        Self::parse_shaped(text, panel, None)
+    }
+
+    /// `parse`, for a panel on which Android has been given the `logical` size.
+    pub fn parse_shaped(
+        text: &str,
+        panel: (u32, u32),
+        logical: Option<(u32, u32)>,
+    ) -> Result<Self, String> {
         // Read as written first, so that a mistake is reported with its line.
         let mut file: File = toml::from_str(text).map_err(|err| err.to_string())?;
         let mut display = any_way_up(panel);
         if file.size.is_some() {
             let mut table: toml::Table = toml::from_str(text).map_err(|err| err.to_string())?;
-            fit(&mut table, panel)?;
+            fit(&mut table, panel, logical)?;
             file = table
                 .try_into()
                 .map_err(|err: toml::de::Error| err.to_string())?;
@@ -658,6 +732,15 @@ impl Mapper {
         let started = typing && !self.typing;
         self.typing = typing;
         if started { self.release() } else { Vec::new() }
+    }
+
+    /// Takes over from `old`, the same map read for another shape, what the player had set:
+    /// switched off or on, and who has the mouse.
+    pub fn carry_over(&mut self, old: &Self) {
+        self.enabled = old.enabled;
+        if let (Some(look), Some(old)) = (&mut self.look, &old.look) {
+            (look.on, look.menu) = (old.on, old.menu);
+        }
     }
 
     /// Lifts every finger the map has down.
@@ -1468,7 +1551,7 @@ mod tests {
                     [zoom]\ncenter = [1200, 500]\nspread = 200\nstep = 60\n";
         let fitted = |panel| {
             let mut map: toml::Table = toml::from_str(text).unwrap();
-            fit(&mut map, panel).unwrap();
+            fit(&mut map, panel, None).unwrap();
             map
         };
         // The same size: nothing moves.
@@ -1484,6 +1567,53 @@ mod tests {
         assert_eq!(narrow["look"]["center"], Value::from(vec![281, 875]));
         assert!(Mapper::parse("size = [0, 1080]", (720, 1280)).is_err());
         assert!(Mapper::parse(&text.replace("2213", "2400"), (720, 1280)).is_err());
+    }
+
+    #[test]
+    fn a_map_follows_the_part_of_the_panel_android_draws_into() {
+        let text = "size = [2400, 1080]\n[[tap]]\nkey = \"KeyB\"\nat = [2300, 1000]\n";
+        let at = |panel, logical| {
+            let mut map: toml::Table = toml::from_str(text).unwrap();
+            fit(&mut map, panel, logical).unwrap();
+            (map["tap"][0]["at"].clone(), map["size"].clone())
+        };
+        let pair = |x: i64, y: i64| Value::from(vec![x, y]);
+        let panel = (2400, 1080);
+        // The panel's own shape, asked for or not: today's numbers.
+        for logical in [None, Some(panel)] {
+            assert_eq!(at(panel, logical), (pair(2300, 1000), pair(2400, 1080)));
+        }
+        // 4:3 in the middle: by the bottom right corner of the part drawn into.
+        let (x, y) = (480 + 1440 - 100 * 3 / 4, 1080 - 80 * 3 / 4);
+        assert_eq!(
+            at(panel, Some((1440, 1080))),
+            (pair(x, y), pair(2400, 1080))
+        );
+        // A panel held upright is turned for a landscape map, with its logical size.
+        assert_eq!(
+            at((1080, 2400), Some((1080, 1440))),
+            (pair(x, y), pair(2400, 1080))
+        );
+        // A short picture is in the middle from top to bottom.
+        assert_eq!(
+            at(panel, Some((2400, 800))).0.as_array().unwrap()[1].as_integer(),
+            Some(880)
+        );
+    }
+
+    #[test]
+    fn a_reshaped_map_is_off_if_it_was_off_and_holds_nothing() {
+        let text =
+            "size = [2400, 1080]\ntoggle = \"F12\"\n[[tap]]\nkey = \"KeyB\"\nat = [1200, 500]\n";
+        let (toggle, b) = (code("F12"), code("KeyB"));
+        let panel = (2400, 1080);
+        let mut old = Mapper::parse(text, panel).unwrap();
+        old.key(b, true);
+        assert_eq!(old.release().len(), 1);
+        old.key(toggle, true);
+        let mut new = Mapper::parse_shaped(text, panel, Some((1440, 1080))).unwrap();
+        new.carry_over(&old);
+        assert_eq!(new.key(b, true), None);
     }
 
     #[test]
@@ -1511,6 +1641,11 @@ mod tests {
             );
             for panel in panels {
                 Mapper::parse(&text, panel).unwrap_or_else(|why| panic!("{panel:?}: {why}"));
+                for aspect in [1.0 / 3.0, 1.0, 4.0 / 3.0, 3.0] {
+                    let logical = crate::fill::logical_for(panel, aspect, 0.3..=3.0, 0.0);
+                    Mapper::parse_shaped(&text, panel, logical)
+                        .unwrap_or_else(|why| panic!("{panel:?} {logical:?}: {why}"));
+                }
             }
         }
     }

@@ -1091,7 +1091,7 @@ impl App {
             Effect::NewLayout(name) => self.new_layout(&name),
             Effect::EditKeymap => {
                 let path = self.edit_target();
-                match Editor::open(&path, self.guest) {
+                match Editor::open(&path, self.guest, self.logical) {
                     Ok(editor) => self.open_editor(editor),
                     Err(why) => self.gui.set_status(why),
                 }
@@ -1133,7 +1133,7 @@ impl App {
         // A map's fingers may include the wheel's.
         self.lift_wheel();
         let mapper = match &path {
-            Some(path) => match keymap::load(path, self.guest) {
+            Some(path) => match keymap::load(path, self.guest, self.logical) {
                 Ok(mapper) => {
                     self.gui.set_status(copy::gui::keymap_in_use(path));
                     Some(mapper)
@@ -1153,6 +1153,29 @@ impl App {
         self.gui.set_keymap_in_use(self.keymap_in_use.as_deref());
         self.mapper = mapper;
         self.set_typing(self.typing);
+    }
+
+    /// Android has another logical size: the map's positions, or the editor's, move with the
+    /// picture. The old map's fingers are lifted, and a map switched off stays off.
+    fn reshape_keymap(&mut self) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.reshape(self.logical);
+        }
+        let Some(path) = &self.keymap_in_use else {
+            return;
+        };
+        match keymap::load(path, self.guest, self.logical) {
+            Ok(mut mapper) => {
+                if let Some(old) = self.mapper.as_mut() {
+                    mapper.carry_over(old);
+                    let touches = old.release();
+                    self.apply(&touches);
+                }
+                self.mapper = Some(mapper);
+                self.set_typing(self.typing);
+            }
+            Err(why) => self.gui.set_status(why),
+        }
     }
 
     /// The map Edit on screen opens: the layout in use when it is the app in front's, else that
@@ -1220,7 +1243,7 @@ impl App {
             self.gui.set_status(copy::file(&path, &err));
             return;
         }
-        match Editor::open(&path, self.guest) {
+        match Editor::open(&path, self.guest, self.logical) {
             Ok(editor) => self.open_editor(editor),
             Err(why) => self.gui.set_status(why),
         }
@@ -1777,7 +1800,11 @@ impl ApplicationHandler<Notice> for App {
             Notice::Filled { wanted, got } => {
                 self.asking = false;
                 if let Some(got) = got {
+                    let changed = got != self.logical;
                     self.logical = got;
+                    if changed {
+                        self.reshape_keymap();
+                    }
                     if let Some(screen) = &self.controller.screen {
                         screen.set_logical(got);
                     }
@@ -2083,7 +2110,7 @@ impl WindowLoop {
             Some(Box::new(move |request| link(Notice::Request(request))));
         let mapper = keymap
             .as_ref()
-            .map(|path| keymap::load(path, guest))
+            .map(|path| keymap::load(path, guest, None))
             .transpose()
             .map_err(VmmError::Device)?;
         let fill_notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(self.notifier());
@@ -2126,7 +2153,7 @@ impl WindowLoop {
             mapper,
             typing: false,
             foreground: None,
-            keymap_in_use: None,
+            keymap_in_use: keymap,
             profiles,
             editor: None,
             grabbed: false,
