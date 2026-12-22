@@ -12,12 +12,13 @@ No QEMU, PCI, UEFI or ACPI: the guest sees a virtio-mmio board and is booted dir
 1. Download `proteus-<version>-macos-arm64-app.zip` from the latest release, unzip it, and drag
    **Proteus.app** to Applications. The app is not notarised, so the first time macOS refuses it; run
    `xattr -dr com.apple.quarantine /Applications/Proteus.app` once, then open it.
-2. Get an Android image (this project may not redistribute Google's): open
+2. Open Proteus and press **Download Android**: it fetches Google's newest prebuilt image from
+   Google (about 1.1 GB; this project may not redistribute it), unpacks it and fills in a new
+   instance. To do it by hand instead, open
    <https://ci.android.com/builds/branches/aosp-android-latest-release/grid>, pick a green build of
    `aosp_cf_arm64_only_phone-userdebug`, download `aosp_cf_arm64_only_phone-img-<build>.zip` from its
-   artifacts (about 1.1 GB) and unzip it into a folder.
-3. Open Proteus. Under **New instance**, choose that folder as the image, keep "Use this computer's GPU" on,
-   and press **Create and start**. Android boots in about 20 seconds; swipe up to unlock.
+   artifacts, unzip it into a folder, and choose that folder under **New instance**.
+3. Press **Create and start**. Android boots in about 20 seconds; swipe up to unlock.
 
 Each instance is a phone of its own. The launcher starts, stops and deletes them, and **Settings**
 changes everything about one: the Android image (ROM) and kernel, memory, CPUs, screen size, frame
@@ -68,8 +69,9 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   from a game's anti-cheat; use it at your own risk.
 
 **Apps:** the release carries **Aurora Store**, installed on first start: Google Play's catalogue,
-signed in anonymously, without Google services. Apps that need Google services (Google sign-in, some
-games' logins and purchases) do not work, because the image has none (see "What is missing"). APKs,
+signed in anonymously, without Google services. The image has no Google services; apps that need them
+(Google sign-in, some games' logins and purchases) work after **Add Google sign-in** (see "Google
+sign-in" below). APKs,
 split sets and `.apks`/`.xapk` files can also be dropped on the window.
 
 **The window:** Android's own Back, Home and Recents are at the bottom of the screen (or the
@@ -210,7 +212,7 @@ To have the map follow the app in front, put maps in a folder named after the ap
 `--keymap-dir <folder>`. The emulator checks which app is in front once a second.
 
 Releases carry ready-made maps for some games (`assets/keymaps/presets`, so far Wuthering Waves
-on a 2400x1080 screen). Each start copies the ones a `--keymap-dir` folder has no map for into it;
+and Honor of Kings, on a 2400x1080 screen). Each start copies the ones a `--keymap-dir` folder has no map for into it;
 your own map for a game is never replaced. A map may hold more keys than the touchscreen has
 fingers: a key borrows a finger while it is down.
 
@@ -230,6 +232,13 @@ Memory is per instance.
 
 To play several at once, start one with `--sync <instance or socket>` (repeatable): its touches,
 keys and gamepad moves are sent to the others as well. Give them all the same display size.
+
+### Google sign-in
+
+Google's apps are downloaded by you, never shipped here. Turn on the writable system in **Settings**,
+restart the instance, then press **Add Google sign-in** in the launcher (or run
+`scripts/install-google.sh <instance>`). Android restarts up to three times. Then press **Play
+Protect** and register the device ID it shows with Google, or the Play Store refuses the device.
 
 ### Gamepads
 
@@ -320,6 +329,7 @@ The emulator sends nothing anywhere on its own behalf: no analytics, no crash up
 The launcher's **Update Proteus** button fetches the newest public release only when pressed, with
 the system's own `curl` (no GitHub CLI or login needed), and replaces the program (the whole app on
 macOS) and the kernel beside it; restart Proteus afterwards.
+**Download Android** likewise asks Google's build site for an image only when pressed.
 `deny.toml` bans analytics, crash-upload and HTTP client crates from the dependency tree, and CI enforces it.
 
 ## Layout
@@ -337,12 +347,6 @@ macOS) and the kernel beside it; restart Proteus afterwards.
 
 Honest list, most important first:
 
-- **Google services.** Google's test image has no Play Services, so apps that sign in with Google
-  or buy through Play do not work, and some games show "Google Play services are not supported"
-  (their e-mail or other logins still work); Aurora Store installs the rest. The planned image with
-  microG or user-supplied Google apps needs an Android build machine this project does not have.
-  Installing Google's apps into the running image is not done: a first try found no system
-  partition the image would remount.
 - **GPU acceleration is new.** It has not been measured against Google's emulator yet, and frames
   are read back once on their way to the window (about 1.5 ms each for a 1080x2400 frame, measured
   in Android's own apps, not under a game's load). Under MoltenVK an app's drawing could stall (Aurora
@@ -357,8 +361,7 @@ Honest list, most important first:
   sessions and refused mixed sets were checked). All host gamepads drive the guest's one gamepad, so two-player games on one
   machine do not work.
 - **An image of this project's own.** Building Android needs a large Linux machine this project does
-  not have, so it runs Google's unmodified test image: no Google sign-in, no app store, and none of
-  the planned stripping. Apps are installed from files (drop them on the window, or `proteus ctl ... install`).
+  not have, so it runs Google's unmodified test image, trimmed at each boot, not stripped.
 - **Linux and Windows hosts.** On x86_64 Linux, `proteus` runs on KVM: Google's x86_64 Cuttlefish image
   with this repository's kernel boots to Android with adb in about a minute, headless, in CI
   (`scripts/fetch-cuttlefish.sh aosp_cf_x86_64_only_phone-userdebug <dir>` fetches the image). The
@@ -376,6 +379,6 @@ Honest list, most important first:
   HypervisorPlatform` and `bcdedit /set hypervisorlaunchtype auto`, then a restart). Sound,
   gamepads and a long session have not been tried there yet.
 
-Things to know: closing the window does not shut Android down cleanly. A ping to any address is
+Things to know: a ping to any address is
 answered by the emulator itself, so use a real connection to test the network. Games that detect
 emulators may refuse to run, and nothing here hides the emulator from them.
