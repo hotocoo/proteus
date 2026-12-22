@@ -44,3 +44,102 @@ index f1a7b4a..b7d4e2a 100644
                  // Retry. If device lost, hopefully this returns immediately.
                  res = m_vk.vkWaitForFences(m_vkDevice, 1, &postCompleteFence, VK_TRUE,
                                             kVkWaitForFencesTimeoutNsecs);
+diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
+index 23ae314..1471bd1 100644
+--- a/host/vulkan/vk_common_operations.cpp
++++ b/host/vulkan/vk_common_operations.cpp
+@@ -80,6 +80,17 @@ using gfxstream::host::RepresentativeColorBufferMemoryTypeInfo;
+ constexpr size_t kPageBits = 12;
+ constexpr size_t kPageSize = 1u << kPageBits;
+ 
++// Proteus: another app on the Mac can stall the GPU, so a wait on the renderer's own work is
++// repeated before its caller gives up (and aborts the VM).
++static VkResult waitThroughGpuStall(VulkanDispatch* vk, VkDevice device, VkFence fence) {
++    VkResult res = vk->vkWaitForFences(device, 1, &fence, VK_TRUE, kVkWaitForFencesTimeoutNsecs);
++    for (int tries = 0; res == VK_TIMEOUT && tries < kGpuStallWaitTries; tries++) {
++        GFXSTREAM_ERROR("VkEmulation: the GPU is busy elsewhere; still waiting");
++        res = vk->vkWaitForFences(device, 1, &fence, VK_TRUE, kVkWaitForFencesTimeoutNsecs);
++    }
++    return res;
++}
++
+ static std::optional<std::string> sMemoryLogPath = std::nullopt;
+ 
+ const char* string_AstcEmulationMode(AstcEmulationMode mode) {
+@@ -3787,18 +3798,7 @@ bool VkEmulation::readColorBufferToBytesLocked(uint32_t colorBufferHandle, uint3
+         VK_CHECK(vk->vkQueueSubmit(mQueue, 1, &submitInfo, mCommandBufferFence));
+     }
+ 
+-    static constexpr uint64_t ANB_MAX_WAIT_NS = 5ULL * 1000ULL * 1000ULL * 1000ULL;
+-    VkResult waitRes =
+-        vk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS);
+-    if (waitRes == VK_TIMEOUT) {
+-        // Give a warning and try once more on a timeout error
+-        GFXSTREAM_ERROR(
+-            "readColorBufferToBytesLocked vkWaitForFences failed with timeout error "
+-            "(cb:%d, x:%d, y:%d, w:%d, h:%d, bufferCopySize:%llu), retrying...",
+-            colorBufferHandle, x, y, w, h, bufferCopySize);
+-        waitRes =
+-            vk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS * 2);
+-    }
++    VkResult waitRes = waitThroughGpuStall(vk, mDevice, mCommandBufferFence);
+ 
+     VK_CHECK(waitRes);
+ 
+@@ -4394,14 +4394,7 @@ bool VkEmulation::readColorBufferPixelsScaledGpu(uint32_t colorBufferHandle, int
+         return false;
+     }
+ 
+-    static constexpr uint64_t ANB_MAX_WAIT_NS = 5ULL * 1000ULL * 1000ULL * 1000ULL;
+-    VkResult waitRes =
+-        mDvk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS);
+-    if (waitRes == VK_TIMEOUT) {
+-        GFXSTREAM_ERROR("%s: vkWaitForFences timed out, retrying...", __func__);
+-        waitRes =
+-            mDvk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS * 2);
+-    }
++    VkResult waitRes = waitThroughGpuStall(mDvk, mDevice, mCommandBufferFence);
+     if (waitRes != VK_SUCCESS) {
+         GFXSTREAM_ERROR("%s: vkWaitForFences failed with %s", __func__, string_VkResult(waitRes));
+         mCompositorVk->releaseImmediateModeResources(imResources);
+@@ -4728,8 +4721,7 @@ bool VkEmulation::updateColorBufferFromBytesLocked(uint32_t colorBufferHandle, u
+         VK_CHECK(vk->vkQueueSubmit(mQueue, 1, &submitInfo, mCommandBufferFence));
+     }
+ 
+-    static constexpr uint64_t ANB_MAX_WAIT_NS = 5ULL * 1000ULL * 1000ULL * 1000ULL;
+-    VK_CHECK(vk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS));
++    VK_CHECK(waitThroughGpuStall(vk, mDevice, mCommandBufferFence));
+ 
+     VK_CHECK(vk->vkResetFences(mDevice, 1, &mCommandBufferFence));
+ 
+@@ -5384,9 +5376,7 @@ bool VkEmulation::readBufferToBytes(uint32_t bufferHandle, uint64_t offset, uint
+         VK_CHECK(vk->vkQueueSubmit(mQueue, 1, &submitInfo, mCommandBufferFence));
+     }
+ 
+-    static constexpr uint64_t ANB_MAX_WAIT_NS = 5ULL * 1000ULL * 1000ULL * 1000ULL;
+-
+-    VK_CHECK(vk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS));
++    VK_CHECK(waitThroughGpuStall(vk, mDevice, mCommandBufferFence));
+ 
+     VK_CHECK(vk->vkResetFences(mDevice, 1, &mCommandBufferFence));
+ 
+@@ -5503,8 +5493,7 @@ bool VkEmulation::updateBufferFromBytes(uint32_t bufferHandle, uint64_t offset,
+         VK_CHECK(vk->vkQueueSubmit(mQueue, 1, &submitInfo, mCommandBufferFence));
+     }
+ 
+-    static constexpr uint64_t ANB_MAX_WAIT_NS = 5ULL * 1000ULL * 1000ULL * 1000ULL;
+-    VK_CHECK(vk->vkWaitForFences(mDevice, 1, &mCommandBufferFence, VK_TRUE, ANB_MAX_WAIT_NS));
++    VK_CHECK(waitThroughGpuStall(vk, mDevice, mCommandBufferFence));
+ 
+     VK_CHECK(vk->vkResetFences(mDevice, 1, &mCommandBufferFence));
+ 
+@@ -5801,8 +5790,7 @@ void VkEmulation::releaseColorBufferForGuestUse(uint32_t colorBufferHandle) {
+         VK_CHECK(vk->vkQueueSubmit(mQueue, 1, &submitInfo, fence));
+     }
+ 
+-    static constexpr uint64_t ANB_MAX_WAIT_NS = 5ULL * 1000ULL * 1000ULL * 1000ULL;
+-    VK_CHECK(vk->vkWaitForFences(mDevice, 1, &fence, VK_TRUE, ANB_MAX_WAIT_NS));
++    VK_CHECK(waitThroughGpuStall(vk, mDevice, fence));
+ }
+ 
+ std::unique_ptr<ColorBufferVkImageInfo> VkEmulation::prepareColorBufferForComposition(

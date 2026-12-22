@@ -5,6 +5,27 @@ the VMM core and HVF backend, the NAT, every virtio device, and the window/GUI. 
 what was fixed, and what is left as observations, below. Verified with `cargo test --workspace`
 and `cargo clippy` after the fixes.
 
+## Sixteenth pass: the heap limit and GPU stalls (2026-12-22)
+
+- **"128 MB graphics heap per app" is not an app memory limit.** It is KosmicKrisp's geometry
+  heap (`kosmickrisp-small-geometry-heap.patch`), made only when needed. On v0.8.0 the guest sees a
+  55 GB Vulkan heap, and a WebGL page holding 2 GB of textures drew. The one thing the size bounds
+  is a single unrolled draw or tessellation. A triangle fan of 11184809 vertices drew and one of
+  11184810 (the heap's last byte) drew nothing, with no GL error, and the app and VM went on. The
+  whole draw is skipped: with the only visible triangle first and 12 million vertices, nothing
+  appeared, so nothing is seen to be written past the heap. No game draws that in one fan, so it
+  stays. Tessellation and indirect draws over it are not tested.
+- **Open, seen on the way:** a `TRIANGLE_FAN` of exactly 3 vertices draws nothing under WebGL2
+  (4 and more draw; 3 as `TRIANGLES` or a strip draws). Cause not looked into.
+- **GPU stalls.** Only the compositor's and the display's waits were repeated; the renderer's own
+  colour buffer and buffer copies still aborted the VM after 5 s (uploads) or 15 s (readbacks).
+  `zzzzz-gpu-stall-wait.patch` now repeats those too (65 s). Checked by making the first three
+  waits of a test build report a timeout: Android booted and drew. Past 65 s the program still
+  aborts. Mesa ends a fence wait with `DEVICE_LOST` once Metal reports a failed command buffer
+  (`vk_common_WaitForFences`, `check_device_lost`), and gfxstream aborts on that however long the
+  wait was; a GPU that neither fails nor finishes would turn an unbounded wait into a frozen
+  window, so the bound stays. A real GPU stall was not produced.
+
 ## Fixed, fifteenth pass: the driver releases shipped, and the geometry heap (2026-12-04)
 
 1. **H — alpha.55 to alpha.58 did not ship this repository's KosmicKrisp.** `scripts/pack-local.sh`
