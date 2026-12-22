@@ -58,7 +58,7 @@ owner may want to revisit.
 
 ## Not started, and why
 
-- **Windows (WHPX) is built but has not booted a guest.** The backend shows the guest Hyper-V's
+- **Windows (WHPX) has booted Android on one PC (see the README), not from a release package.** The backend shows the guest Hyper-V's
   enlightenments (reference TSC, frequency MSRs) where KVM gives kvmclock, and emulates the IOAPIC
   in the VMM, edge-triggered only. `third_party/virtio-queue` is a copy of the crate with
   vm-memory's default `rawfd` feature dropped, which does not build for Windows; Unix hosts turn it

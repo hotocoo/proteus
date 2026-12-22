@@ -391,7 +391,8 @@ Honest list, most important first:
   5070)"). Releases carry the GPU renderer from 0.8.0 on; that check was made with a build of its own,
   not with the package. An idle home screen costs about a sixth of one host core. It needs the
   HypervisorPlatform feature on (`Enable-WindowsOptionalFeature -Online -FeatureName
-  HypervisorPlatform` and `bcdedit /set hypervisorlaunchtype auto`, then a restart). Sound,
+  HypervisorPlatform` and `bcdedit /set hypervisorlaunchtype auto`, then a restart). Up to 0.8.0 the
+  program did not even open while that feature was off. Sound,
   gamepads and a long session have not been tried there yet. Keeping the guest from the
   host's own addresses, the free-space cap on the userdata slider and giving discarded space back to
   the disk are tested on a Windows machine, but not yet with Android running. The last one zeroes
