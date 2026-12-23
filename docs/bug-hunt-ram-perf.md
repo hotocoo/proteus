@@ -10,16 +10,25 @@ and `cargo clippy` after the fixes.
 - **Fixed: every frame shown was copied twice by the CPU.** gfxstream read the colour buffer into
   its staging buffer, copied that into the resource's linear buffer, then copied that to the
   buffer Proteus gave. `zzzzzz-readback-direct.patch` copies from staging to Proteus's buffer;
-  other reads (part of a resource, the guest's own pages, YUV) go as before. 10.4 MB less to
+  other reads (part of a resource, the guest's own pages, YUV) go as before. A colour buffer is
+  written back whole, so a guest write of part of one now reads it into the linear buffer first
+  (not seen to happen, not tested). 10.4 MB less to
   copy per 1080x2400 frame. Read-back time while Settings scrolled, 1080x2400 at 60 Hz, scratch
   VM, A and B booted in turn: median 0.58 ms before, 0.43 ms after (15 and 16 five-second
   averages, ranges 0.50-1.09 and 0.37-1.01; other builds ran on the Mac, so take the size of
   the gain as rough). A test library read every frame both ways: no byte differed in 1161 frames
-  at 720x1280 (boot, Settings, home, ten app switches) or 1361 at 1080x2400. Not checked: a
-  game, the window, Linux, Windows.
-- **Counted, left.** Per shown frame while Settings scrolled (800 frames): 35 control commands,
+  at 720x1280 (boot, Settings, home, ten app switches) or 1361 at 1080x2400 (that library also
+  refreshes the linear buffer, so it says nothing about partial writes). Screenshots A against B
+  at 1080x2400 (first frame after boot, home, Settings, and both after ten switches, status bar
+  in demo mode): three identical byte for byte, two differ only in the lock screen's minute and
+  Settings' "23% / 24% used". A failed read now leaves the caller's buffer as it was (an older
+  frame) instead of the last good copy. Not checked: a game, the window, Linux, Windows.
+- **Counted, not costed, left.** The copy was picked by reading the code; these were counted
+  afterwards, under the test library that reads twice. Per shown frame while Settings scrolled
+  (800 frames): 35 control commands,
   24 queue kicks (each a vCPU exit), 16 worker wake-ups and 16 interrupts; no fences after boot.
-  The one CPU copy left would need the window's buffer imported into Vulkan as host memory.
+  The guest's idle waits and vCPU exits other than these kicks were not counted. Removing the
+  one CPU copy left would need the window's buffer imported into Vulkan as host memory.
 
 ## Sixteenth pass: the heap limit and GPU stalls (2026-12-22)
 
