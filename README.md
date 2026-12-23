@@ -232,12 +232,21 @@ proteus instance create farm --kernel kernel-arm64 --android <image directory> -
 proteus instance start farm                      # its own data, control socket and adb port
 proteus instance list
 proteus ctl farm tap 360 640                     # an instance name works where a socket path does
+proteus instance clone farm farm2                # apps, logins and settings; farm must be stopped
 proteus instance rm farm                         # asks first; deletes its Android data for good
 ```
 
 Instances live in `~/Library/Application Support/proteus/instances` (set `PROTEUS_HOME` to move them). They
 share the Android image, read-only. Each takes the next free adb port from 5555 up; `proteus` says which.
 Memory is per instance.
+
+To have a second copy of a game account, duplicate a stopped instance: **Duplicate** in the launcher,
+or `instance clone`. On APFS, and Linux filesystems with reflinks (Btrfs, XFS), the copy shares disk
+space with the source until one of them writes; elsewhere it takes what the source takes, holes of the
+disk images kept. A copy is the same Android device with the same accounts, so a game or Google may
+sign one of them out if both play at once. Locally both run side by side (each has its own network and
+takes its own adb port). Tried on macOS/APFS: boot, clone, both booted at once with `--sync`. The
+copy without shared blocks has unit tests on macOS only; Linux and Windows copies were not run.
 
 To play several at once, start one with `--sync <instance or socket>` (repeatable): its touches,
 keys and gamepad moves are sent to the others as well. Give them all the same display size.

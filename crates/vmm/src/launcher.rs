@@ -65,6 +65,10 @@ struct Launcher {
     form: Option<Form>,
     /// The instance whose deletion waits for a second click.
     confirm_delete: Option<String>,
+    /// The Duplicate dialog: the instance to copy and the name typed for the copy.
+    naming_copy: Option<(String, String)>,
+    /// The copy being made: from, to and its thread.
+    copying: Option<CopyJob>,
     status: String,
     failed: Option<String>,
     /// The update the Update button started, while it runs.
@@ -98,6 +102,8 @@ enum Page {
     Macros,
 }
 
+type CopyJob = (String, String, std::thread::JoinHandle<Result<(), String>>);
+
 /// A question to the guest running on its own thread, and its answer.
 type GuestJob = std::thread::JoinHandle<Result<String, String>>;
 
@@ -119,6 +125,18 @@ fn free_name(entries: &[Entry]) -> String {
             }
         })
         .find(|name| entries.iter().all(|entry| entry.name != *name))
+        .unwrap_or_default()
+}
+
+/// The name offered for a copy of `name`: the first free `name-2`, `name-3`, ...
+fn copy_name(entries: &[Entry], name: &str) -> String {
+    (2..)
+        .map(|n| {
+            let end = format!("-{n}");
+            let keep = name.len().min(config::INSTANCE_NAME_MAX - end.len());
+            format!("{}{end}", &name[..keep])
+        })
+        .find(|copy| entries.iter().all(|entry| entry.name != *copy))
         .unwrap_or_default()
 }
 
@@ -284,6 +302,16 @@ impl Launcher {
         self.refresh();
         self.finish_jobs(ui.ctx());
         egui::Panel::top(copy::LAUNCHER_HEADER_ID).show(ui, |ui| self.header(ui));
+        if let Some((from, to, _)) = &self.copying {
+            egui::Panel::bottom(copy::COPYING_ID).show(ui, |ui| {
+                ui.add_space(tune::GAP / 2.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(text::duplicating(from, to));
+                });
+                ui.add_space(tune::GAP / 2.0);
+            });
+        }
         if !self.status.is_empty() {
             egui::Panel::bottom(copy::STATUS_ID).show(ui, |ui| {
                 ui.add_space(tune::GAP / 2.0);
@@ -298,6 +326,7 @@ impl Launcher {
         }
         self.create(ui.ctx());
         self.delete_dialog(ui.ctx());
+        self.copy_dialog(ui.ctx());
     }
 
     /// Takes the answers of the update, Google and Play Protect jobs once they are in; while one
@@ -314,6 +343,24 @@ impl Launcher {
                 Err(_) => copy::UPDATE_STOPPED.to_owned(),
             };
         } else if self.updating.is_some() {
+            ctx.request_repaint_after(soon);
+        }
+        if self
+            .copying
+            .as_ref()
+            .is_some_and(|(_, _, job)| job.is_finished())
+            && let Some((from, to, job)) = self.copying.take()
+        {
+            self.status = match job.join() {
+                Ok(Ok(())) => {
+                    self.selected = Some(to.clone());
+                    self.listed_at = None;
+                    copy::instance_cloned(&from, &to)
+                }
+                Ok(Err(why)) => why,
+                Err(_) => copy::UPDATE_STOPPED.to_owned(),
+            };
+        } else if self.copying.is_some() {
             ctx.request_repaint_after(soon);
         }
         if self
@@ -622,7 +669,9 @@ impl Launcher {
                             ui.allocate_ui_with_layout(egui::vec2(card_width, 0.0), column, |ui| {
                                 ui.set_width(card_width);
                                 let lit = selected.as_deref() == Some(entry.name.as_str());
-                                card(ui, entry, lit, self.started.contains_key(&entry.name))
+                                let busy = self.started.contains_key(&entry.name)
+                                    || self.held(&entry.name);
+                                card(ui, entry, lit, busy)
                             });
                         card_height = card_height.max(drawn.response.rect.height());
                         act = act.take().or(drawn.inner);
@@ -690,8 +739,10 @@ impl Launcher {
                 ],
             );
             let name = entry.name.clone();
-            let starting = self.started.contains_key(&name);
+            let starting = self.started.contains_key(&name) || self.held(&name);
             ui.horizontal_wrapped(|ui| {
+                // A button that does not fit goes to the next row, not onto two lines.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 if ui.button(text::SETTINGS).clicked() {
                     act = Some((name.clone(), Act::Settings));
                 }
@@ -721,8 +772,17 @@ impl Launcher {
                     {
                         act = Some((name.clone(), Act::PlayProtect));
                     }
-                } else if style::danger_quiet(ui, text::DELETE) {
-                    act = Some((name.clone(), Act::Delete));
+                } else {
+                    if ui
+                        .add_enabled(self.copying.is_none(), egui::Button::new(text::DUPLICATE))
+                        .on_hover_text(text::DUPLICATE_HINT)
+                        .clicked()
+                    {
+                        act = Some((name.clone(), Act::Duplicate));
+                    }
+                    if style::danger_quiet(ui, text::DELETE) {
+                        act = Some((name.clone(), Act::Delete));
+                    }
                 }
             });
             self.play_protect_section(ui);
@@ -845,6 +905,12 @@ impl Launcher {
                 Err(why) => self.status = why,
             },
             Act::Delete => self.confirm_delete = Some(name.to_owned()),
+            // One copy at a time.
+            Act::Duplicate if self.copying.is_some() => {}
+            Act::Duplicate => {
+                self.status.clear();
+                self.naming_copy = Some((name.to_owned(), copy_name(&self.entries, name)));
+            }
             Act::AddGoogle => {
                 let writable = self
                     .entries
@@ -931,6 +997,56 @@ impl Launcher {
         }
         if sure.is_some() || dismissed {
             self.confirm_delete = None;
+        }
+    }
+
+    /// Whether `name` is being copied, so it cannot start.
+    fn held(&self, name: &str) -> bool {
+        self.copying
+            .as_ref()
+            .is_some_and(|(from, _, _)| from == name)
+    }
+
+    /// Asks the copy's name, then makes the copy on a thread of its own.
+    fn copy_dialog(&mut self, ctx: &egui::Context) {
+        let Some((from, to)) = &mut self.naming_copy else {
+            return;
+        };
+        let (sure, dismissed) =
+            style::dialog(ctx, copy::DUPLICATE_ID, text::DUPLICATE_TITLE, |ui| {
+                style::hint(ui, from);
+                style::row(ui, text::DUPLICATE_NAME, |ui| {
+                    ui.text_edit_singleline(to)
+                        .accessible_name(text::DUPLICATE_NAME);
+                });
+                style::hint(ui, copy::INSTANCE_SAME_DEVICE);
+                ui.add_space(tune::GAP);
+                let mut sure = None;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if style::primary(ui, text::DUPLICATE) {
+                        sure = Some(true);
+                    }
+                    if ui.button(text::CANCEL_NEW).clicked() {
+                        sure = Some(false);
+                    }
+                });
+                sure
+            });
+        if sure == Some(true)
+            && let Some((from, to)) = self.naming_copy.take()
+        {
+            let to = to.trim().to_owned();
+            let job = std::thread::spawn({
+                let (from, to) = (from.clone(), to.clone());
+                move || {
+                    instance::root()
+                        .and_then(|root| instance::clone(&root, &from, &to))
+                        .map_err(|err| err.to_string())
+                }
+            });
+            self.copying = Some((from, to, job));
+        } else if sure == Some(false) || dismissed {
+            self.naming_copy = None;
         }
     }
 
@@ -1050,6 +1166,7 @@ enum Act {
     Stop,
     Settings,
     Delete,
+    Duplicate,
     AddGoogle,
     PlayProtect,
 }
@@ -1214,8 +1331,17 @@ fn card(ui: &mut Ui, entry: &Entry, lit: bool, starting: bool) -> Option<(String
                         {
                             act = Some((name.clone(), Act::PlayProtect));
                         }
-                    } else if style::danger_quiet(ui, text::DELETE) {
-                        act = Some((name.clone(), Act::Delete));
+                    } else {
+                        if ui
+                            .button(text::DUPLICATE)
+                            .on_hover_text(text::DUPLICATE_HINT)
+                            .clicked()
+                        {
+                            act = Some((name.clone(), Act::Duplicate));
+                        }
+                        if style::danger_quiet(ui, text::DELETE) {
+                            act = Some((name.clone(), Act::Delete));
+                        }
                     }
                 });
                 if style::tool(
@@ -1411,6 +1537,8 @@ pub fn run() -> Result<(), String> {
         new: NewInstance::default(),
         form: None,
         confirm_delete: None,
+        naming_copy: None,
+        copying: None,
         creating: false,
         status: String::new(),
         failed: None,
@@ -1450,6 +1578,8 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            naming_copy: None,
+            copying: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1485,6 +1615,17 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_is_offered_the_first_free_name_that_fits() {
+        let entries = [Entry {
+            name: "phone-2".to_owned(),
+            ..Entry::default()
+        }];
+        assert_eq!(copy_name(&entries, "phone"), "phone-3");
+        let long = "a".repeat(config::INSTANCE_NAME_MAX);
+        assert_eq!(copy_name(&[], &long).len(), config::INSTANCE_NAME_MAX);
+    }
+
+    #[test]
     fn a_new_instance_is_offered_with_the_gpu_on() {
         assert!(NewInstance::default().gpu);
     }
@@ -1506,10 +1647,13 @@ mod tests {
         let launcher = Launcher {
             window: None,
             entries: vec![entry("android", true), entry("phone", false)],
-            listed_at: Some(Instant::now()),
+            // Not due again while this runs, so a slow render does not list this machine's own.
+            listed_at: Some(Instant::now() + Duration::from_secs(3600)),
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            naming_copy: None,
+            copying: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1549,6 +1693,17 @@ mod tests {
         harness.state_mut().confirm_delete = Some("phone".to_owned());
         crate::style::review(&mut harness, "launcher-delete");
         harness.state_mut().confirm_delete = None;
+        harness.state_mut().naming_copy = Some(("phone".to_owned(), "phone-2".to_owned()));
+        crate::style::review(&mut harness, "launcher-duplicate");
+        harness.state_mut().naming_copy = None;
+        harness.state_mut().selected = Some("phone".to_owned());
+        let job = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            Ok(())
+        });
+        harness.state_mut().copying = Some(("phone".to_owned(), "phone-2".to_owned(), job));
+        crate::style::review(&mut harness, "launcher-copying");
+        harness.state_mut().copying = None;
         let root =
             std::env::temp_dir().join(format!("proteus-review-launch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1582,6 +1737,8 @@ mod tests {
             creating: false,
             form: Some(Form::open_in(root.clone(), "phone").unwrap()),
             confirm_delete: None,
+            naming_copy: None,
+            copying: None,
             status: String::new(),
             failed: None,
             updating: None,
@@ -1627,6 +1784,8 @@ mod tests {
             creating: false,
             form: Some(Form::open_in(root.clone(), "phone").unwrap()),
             confirm_delete: None,
+            naming_copy: None,
+            copying: None,
             status: String::new(),
             failed: None,
             updating: None,
@@ -1719,6 +1878,8 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            naming_copy: None,
+            copying: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1764,6 +1925,8 @@ mod tests {
             new: NewInstance::default(),
             form: None,
             confirm_delete: None,
+            naming_copy: None,
+            copying: None,
             creating: false,
             status: String::new(),
             failed: None,
