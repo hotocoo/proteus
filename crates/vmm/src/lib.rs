@@ -55,6 +55,7 @@ mod setup;
 pub mod shared;
 #[cfg(host_board)]
 mod style;
+mod trouble;
 #[cfg(host_board)]
 mod update;
 mod usage;
@@ -141,17 +142,35 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
     use window::{Notice, WindowLoop};
 
     let session = session::Session::new(config)?;
+    // After the control socket is this emulator's, so the launcher never reads it half-started.
+    if let Some(name) = &config.instance {
+        trouble::begin(name);
+        // A lesser driver is a fallback too, but the GPU still draws.
+        if GPU_FALLBACK
+            .get()
+            .is_some_and(|(title, _)| *title == copy::WINDOW_TITLE_SOFTWARE)
+        {
+            trouble::note(trouble::Note::CpuDrawing, true);
+        }
+    }
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let setting_up = match &config.android {
         Some(android) => Some(
             setup::spawn(
                 std::sync::Arc::clone(&session.controller),
                 std::sync::Arc::clone(&done),
-                config.logcat.is_some(),
-                !config.window,
-                Some(android.data.clone()),
-                Some(android.userdata_bytes),
-                config.microphone && config.sound,
+                setup::Options {
+                    keep_log_stream: config.logcat.is_some(),
+                    reset_shape: !config.window,
+                    data: android.data.clone(),
+                    wanted_data: android.userdata_bytes,
+                    microphone: config.microphone && config.sound,
+                    // A blocklist can stop Android's own test of the internet, so none is made.
+                    check_network: config
+                        .net
+                        .as_ref()
+                        .is_some_and(|net| net.blocklists.is_empty()),
+                },
             )
             .map_err(VmmError::Thread)?,
         ),
@@ -163,6 +182,10 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
         }
         let watching = watch_orientation(&session, &done, |_| {})?;
         let ran = boot_loop(config, &session, started);
+        // Said while the control socket still answers, so the launcher never reads a dead one.
+        if ran.is_ok() {
+            trouble::end();
+        }
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         for watching in [watching, setting_up].into_iter().flatten() {
             let _ = watching.join();
@@ -231,6 +254,9 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
             let _ = watching.join();
         }
         let ran = machine.join();
+        if matches!(ran, Ok(Ok(()))) && shown.is_ok() {
+            trouble::end();
+        }
         ran.unwrap_or(Err(VmmError::Config(copy::VCPU_PANICKED)))
             .and(shown)
     })
@@ -766,7 +792,9 @@ pub fn cli_main() -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{}", copy::fatal(&err));
-            ExitCode::FAILURE
+            let failure = trouble::Failure::of(&err, &config);
+            trouble::failed(failure);
+            ExitCode::from(failure.exit_code())
         }
     };
     #[cfg(all(unix, feature = "gpu"))]
@@ -774,7 +802,7 @@ pub fn cli_main() -> ExitCode {
         // The GPU libraries' exit handlers would wait on the stuck renderer for good.
         use std::io::Write;
         let _ = std::io::stdout().flush();
-        let failed = code == ExitCode::FAILURE;
+        let failed = code != ExitCode::SUCCESS;
         // SAFETY: ends the process at once; the machine and its disks are already closed.
         unsafe { libc::_exit(i32::from(failed)) }
     }

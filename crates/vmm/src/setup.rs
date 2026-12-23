@@ -16,14 +16,16 @@ use crate::adb;
 use crate::android::{GROW_BOOT, GROW_HELD, GROW_HOOK_CHECKED};
 use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, AUDIO_HAL_FIX_TIMEOUT, AUDIO_HAL_RESTART,
-    AUDIO_HAL_SETTLE, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE, GROW_BOOT_DIR,
-    GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
+    AUDIO_HAL_SETTLE, BOOT_SLOW, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
+    GROW_BOOT_DIR, GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
     GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
-    GROW_TOOL_GUEST, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES,
-    SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
+    GROW_TOOL_GUEST, HOST_DISK_LOW_BYTES, INSTALLED_APPS_FILE, NO_NETWORK_CHECKS, SETUP_POLL,
+    SETUP_TIMEOUT, SHADER_CACHE_BYTES, STORAGE_LOW_BYTES, STORAGE_LOW_PERCENT, SWAP_PARTITION,
+    ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::ctl::Controller;
+use crate::trouble::{self, Note};
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::layout::virtio_mmio_base;
 #[cfg(target_arch = "x86_64")]
@@ -485,18 +487,25 @@ fn apps_dir() -> Option<PathBuf> {
     crate::config::bundled(BUNDLED_APPS_DIR).map(|(_, path)| path)
 }
 
+/// What setting Android up depends on.
+pub struct Options {
+    pub keep_log_stream: bool,
+    pub reset_shape: bool,
+    /// The instance's Android data folder, where installed bundled apps are noted.
+    pub data: PathBuf,
+    /// The size, in bytes, its data partition is set to.
+    pub wanted_data: u64,
+    pub microphone: bool,
+    /// Whether to notice that Android has no internet.
+    pub check_network: bool,
+}
+
 /// Waits for Android to boot, then sets it up, on its own thread, until `done` is set; again
 /// after each restart of the guest, since a restart undoes what was set.
-/// `data` is the instance's Android data folder, where installed bundled apps are noted;
-/// `wanted_data` the size, in bytes, its data partition is set to.
 pub fn spawn(
     controller: Arc<Controller>,
     done: Arc<AtomicBool>,
-    keep_log_stream: bool,
-    reset_shape: bool,
-    data: Option<PathBuf>,
-    wanted_data: Option<u64>,
-    microphone: bool,
+    options: Options,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(copy::SETUP_THREAD.into())
@@ -507,14 +516,10 @@ pub fn spawn(
                 let Some(port) = booted(adb_port, &done) else {
                     return;
                 };
-                set_up(
-                    port,
-                    keep_log_stream,
-                    reset_shape,
-                    data.as_deref(),
-                    wanted_data,
-                    microphone,
-                );
+                trouble::note(Note::SlowBoot, false);
+                trouble::adb_port(port);
+                let mut offline = 0;
+                set_up(port, &options);
                 // Until this boot is over; `done` is looked at now and then meanwhile.
                 // Booting reads gigabytes the cache keeps; dropped now, not a minute later.
                 let mut trimmed = std::time::Instant::now() - CACHE_TRIM_PERIOD;
@@ -539,6 +544,7 @@ pub fn spawn(
                     }
                     if trimmed.elapsed() >= CACHE_TRIM_PERIOD {
                         trimmed = std::time::Instant::now();
+                        health(port, &options, &mut offline);
                         for trim in [cache_trim(), cold_memory_trim()] {
                             if let Err(err) = adb::output(port, &trim) {
                                 log::debug!("{}", copy::setup_failed(&err));
@@ -571,6 +577,7 @@ fn pad_sync(present: &[bool]) -> String {
 
 /// Waits until Android has booted and gives its adb port, or `None` once `done` is set.
 fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
+    let waiting = std::time::Instant::now();
     loop {
         if done.load(Ordering::SeqCst) {
             return None;
@@ -582,7 +589,44 @@ fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
         if booted {
             return Some(port);
         }
+        if port != 0 && waiting.elapsed() >= BOOT_SLOW {
+            trouble::note(Note::SlowBoot, true);
+        }
         std::thread::sleep(SETUP_POLL);
+    }
+}
+
+/// /data's free blocks, blocks and block size, then how many networks Android found to reach the
+/// internet.
+const HEALTH: &str = "stat -f -c '%a %b %S' /data; dumpsys connectivity | \
+     grep -c 'NetworkAgentInfo{.*IS_VALIDATED'";
+
+/// What the health command printed: whether storage is low, and whether there is internet.
+fn parse_health(printed: &str) -> Option<(bool, bool)> {
+    let mut words = printed.split_whitespace().map(str::parse::<u64>);
+    let mut next = || words.next()?.ok();
+    let (free, blocks, size) = (next()?, next()?, next()?);
+    let low = free * 100 < blocks * STORAGE_LOW_PERCENT && free * size < STORAGE_LOW_BYTES;
+    Some((low, next()? > 0))
+}
+
+/// Notes what is not as it should be, for the launcher to show.
+fn health(port: u16, options: &Options, offline: &mut u32) {
+    match adb::output(port, HEALTH) {
+        Ok(printed) => {
+            if let Some((low, online)) = parse_health(&printed) {
+                trouble::note(Note::StorageLow, low);
+                *offline = if online { 0 } else { *offline + 1 };
+                trouble::note(
+                    Note::NoNetwork,
+                    options.check_network && *offline >= NO_NETWORK_CHECKS,
+                );
+            }
+        }
+        Err(err) => log::debug!("{}", copy::setup_failed(&err)),
+    }
+    if let Some(free) = crate::instance::free_bytes(&options.data) {
+        trouble::note(Note::HostDiskLow, free < HOST_DISK_LOW_BYTES);
     }
 }
 
@@ -712,13 +756,13 @@ fn shrink_target(wanted: u64) -> u64 {
 /// folder, and the disk image is cut down to the wanted size at the next start (never below
 /// that size; `android::userdata`). Meanwhile the grow hook is told to leave it as it is.
 /// Returns whether a shrink is waiting for that start.
-fn shrink_data(port: u16, data: &Path, wanted: Option<u64>) -> bool {
+fn shrink_data(port: u16, data: &Path, wanted: u64) -> bool {
     use crate::config::{
         F2FS_BLOCK, SHRINK_HOLD_GUEST, SHRINK_TOOL, SHRINK_TOOL_GUEST, SHRUNK_FILE,
     };
     let shrunk = data.join(SHRUNK_FILE);
     let image = std::fs::metadata(data.join(crate::android::USERDATA_FILE)).map(|meta| meta.len());
-    let (Some(wanted), Ok(image)) = (wanted, image) else {
+    let Ok(image) = image else {
         return false;
     };
     let pending = std::fs::read_to_string(&shrunk)
@@ -859,17 +903,11 @@ fn grow_data(port: u16) -> bool {
     true
 }
 
-fn set_up(
-    port: u16,
-    keep_log_stream: bool,
-    reset_shape: bool,
-    data: Option<&Path>,
-    wanted_data: Option<u64>,
-    microphone: bool,
-) {
+fn set_up(port: u16, options: &Options) {
+    let data = options.data.as_path();
     // A filesystem shrunk inside its partition waits for the next start to have the partition
     // cut down; growing it back meanwhile would undo the shrink.
-    let shrinking = data.is_some_and(|data| shrink_data(port, data, wanted_data));
+    let shrinking = shrink_data(port, data, options.wanted_data);
     if !shrinking && grow_data(port) {
         return;
     }
@@ -897,10 +935,10 @@ fn set_up(
     ];
     // Without a window to give Android its shape, a logical size from an earlier run would
     // leave bars in every frame; a window sets (and reads back) the shape itself.
-    if reset_shape {
+    if options.reset_shape {
         steps.push(crate::fill::WM_SIZE_RESET);
     }
-    if !keep_log_stream {
+    if !options.keep_log_stream {
         steps.push(STOP_LOG_STREAM);
     }
     for step in steps {
@@ -915,7 +953,7 @@ fn set_up(
             Err(err) => log::warn!("{}", copy::setup_failed(&err)),
         }
     }
-    if microphone {
+    if options.microphone {
         match adb::output_within(port, &audio_hal_fix(), AUDIO_HAL_FIX_TIMEOUT) {
             Ok(printed) if printed.contains(AUDIO_HAL_OTHER) => {
                 log::warn!("{}", copy::AUDIO_HAL_NOT_FIXED);
@@ -927,7 +965,7 @@ fn set_up(
             Err(err) => log::warn!("{}", copy::setup_failed(&err)),
         }
     }
-    if let (Some(apps), Some(data)) = (apps_dir(), data) {
+    if let Some(apps) = apps_dir() {
         install_bundled(port, &apps, data);
     }
 }
@@ -985,6 +1023,17 @@ mod tests {
             );
         }
         assert_eq!(shrink_target(0), 0);
+    }
+
+    #[test]
+    fn a_full_storage_and_no_internet_are_read_from_what_android_printed() {
+        // As a scratch Android printed: fresh, then with its storage filled.
+        assert_eq!(
+            parse_health("1494830 1586402 4096\n1\n"),
+            Some((false, true))
+        );
+        assert_eq!(parse_health("59362 1586402 4096\n0\n"), Some((true, false)));
+        assert_eq!(parse_health("adb: closed"), None);
     }
 
     #[test]

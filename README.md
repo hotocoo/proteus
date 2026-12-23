@@ -301,6 +301,21 @@ restart the instance, then press **Add Google sign-in** in the launcher (or run
 `scripts/install-google.sh <instance>`). Android restarts up to three times. Then press **Play
 Protect** and register the device ID it shows with Google, or the Play Store refuses the device.
 
+### When something goes wrong
+
+The launcher says what happened beside the instance, with one button where there is a safe fix:
+image folder moved or incomplete, kernel missing or unusable, a memory or CPU setting that does not fit,
+disk full, instance already running, emulator killed or crashed. While an instance runs it says when
+the GPU did not start, Android is slow to boot (5 minutes), Android has no internet (not checked
+with a blocklist), or storage in Android or on the computer is almost full (looked at once a minute).
+None of the buttons deletes anything. **Save report** writes one text file to the Desktop with the
+version, the instance's options and Proteus's own log lines; home-folder paths, the account name and
+email addresses are masked, and Android's console and what was typed are not included.
+
+Tried: the failures above provoked headless on a Mac with Apple silicon (no internet by cutting it
+inside Android, the GPU note on a build without GPU support). Not tried: the buttons in a
+real window, a real host network outage, a crash of the GPU renderer, Linux and Windows.
+
 ### Gamepads
 
 Each gamepad plugged into this machine becomes a gamepad of its own in Android, up to four, so
