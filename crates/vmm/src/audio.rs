@@ -24,8 +24,8 @@ use devices::virtio::snd::{
 };
 
 use crate::config::{
-    AUDIO_REOPEN_INTERVAL, AUDIO_RING_FRAMES, AUDIO_RING_POLL, AUDIO_STALL_MARGIN, MIC_BACKLOG,
-    MIC_RING,
+    AUDIO_REOPEN_INTERVAL, AUDIO_RING_FRAMES, AUDIO_RING_LOW, AUDIO_RING_POLL, AUDIO_STALL_MARGIN,
+    MIC_BACKLOG, MIC_RING,
 };
 use crate::copy;
 
@@ -188,6 +188,12 @@ fn feed(ring: &mut rtrb::Producer<i16>, frames: &[u8]) {
     }
 }
 
+/// Fills `ring` with silence up to `AUDIO_RING_LOW`.
+fn top_up(ring: &mut rtrb::Producer<i16>) {
+    let held = |ring: &rtrb::Producer<i16>| ring.buffer().capacity() - ring.slots();
+    while held(ring) < AUDIO_RING_LOW * usize::from(CHANNELS) && ring.push(0).is_ok() {}
+}
+
 /// Calls `opener` on a thread of its own: opening can take long, and the guest's sound must not
 /// wait for it. An output nobody is left to take is dropped, which stops it.
 fn try_again<T: Send + 'static>(
@@ -217,6 +223,14 @@ fn opened((ring, owned): (rtrb::Producer<i16>, Arc<Owned>)) -> Output {
 }
 
 impl AudioSink for Speaker {
+    fn start(&mut self) {
+        match &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            Output::Open(ring, _) => top_up(ring),
+            Output::Silent { silence, .. } => silence.start(),
+            Output::Unopened => {}
+        }
+    }
+
     fn play(&mut self, frames: &[u8]) {
         let mut output = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(&*output, Output::Open(_, owned) if owned.failed.load(Ordering::SeqCst)) {
@@ -249,7 +263,12 @@ impl AudioSink for Speaker {
             }
         }
         match &mut *output {
-            Output::Open(ring, _) => feed(ring, frames),
+            Output::Open(ring, _) => {
+                if ring.slots() == ring.buffer().capacity() {
+                    top_up(ring);
+                }
+                feed(ring, frames);
+            }
             Output::Silent { silence, .. } => silence.play(frames),
             Output::Unopened => {}
         }
@@ -510,6 +529,17 @@ mod tests {
         feed(&mut feed_end, &sound);
         let heard: Vec<i16> = std::iter::from_fn(|| drain.pop().ok()).collect();
         assert_eq!(heard, [1, -2, 300, -32768]);
+    }
+
+    #[test]
+    fn sound_that_starts_finds_some_silence_ahead_of_it_and_never_more_than_that() {
+        let (mut feed, drain) = rtrb::RingBuffer::new(AUDIO_RING_FRAMES * usize::from(CHANNELS));
+        let low = AUDIO_RING_LOW * usize::from(CHANNELS);
+        top_up(&mut feed);
+        assert_eq!(drain.slots(), low);
+        feed.push(1).unwrap();
+        top_up(&mut feed);
+        assert_eq!(drain.slots(), low + 1);
     }
 
     #[test]

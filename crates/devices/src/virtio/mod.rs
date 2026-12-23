@@ -2,6 +2,8 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use virtio_bindings::virtio_mmio::{VIRTIO_MMIO_INT_CONFIG, VIRTIO_MMIO_INT_VRING};
 pub use virtio_queue::Queue;
@@ -148,6 +150,14 @@ impl VirtioInterrupt {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Waits until the driver has acknowledged the last interrupt, `limit` at most.
+    fn wait_taken(&self, limit: Duration, poll: Duration) {
+        let give_up = Instant::now() + limit;
+        while self.status() & VIRTIO_MMIO_INT_VRING != 0 && Instant::now() < give_up {
+            thread::sleep(poll);
+        }
+    }
+
     fn acknowledge(&self, bits: u32) {
         let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         *status &= !bits;
@@ -188,6 +198,22 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::LineLog;
     use super::*;
+
+    #[test]
+    fn waiting_ends_as_the_driver_acknowledges_or_at_the_limit() {
+        let irq = VirtioInterrupt::new(Arc::new(testing::LineLog::default()));
+        let (long, poll) = (Duration::from_secs(60), Duration::from_millis(1));
+        irq.wait_taken(long, poll);
+        irq.signal_used();
+        irq.wait_taken(poll, poll);
+        assert_eq!(irq.status(), VIRTIO_MMIO_INT_VRING);
+        let began = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| irq.wait_taken(long, poll));
+            irq.acknowledge(VIRTIO_MMIO_INT_VRING);
+        });
+        assert!(began.elapsed() < long);
+    }
 
     #[test]
     fn line_stays_high_until_every_status_bit_is_acknowledged() {

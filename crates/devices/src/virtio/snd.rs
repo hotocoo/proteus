@@ -65,12 +65,22 @@ const CHMAP_POSITIONS_AT: usize = 6;
 const REQUEST_MAX: usize = 24;
 /// A playback buffer ends with a status the device fills in: a result (u32) and a latency (u32).
 const XFER_STATUS_LEN: usize = 8;
-/// How far `Silence` may fall behind the sound it was given and still catch up, rather than count
-/// it as a pause in the sound and start its clock again: a few periods' worth.
+/// How far a recording may fall behind and still catch up, rather than count it as a pause and
+/// start its clock again: a few periods' worth.
 const SILENCE_PAUSE: Duration = Duration::from_millis(100);
-/// The shortest wait between two capture buffers of a recording that is behind, as the divisor of
-/// a buffer's length: two makes up lost time at twice the pace.
-const CAPTURE_CATCH_UP: u32 = 2;
+/// The same for sound nobody hears. Less than a period: made up at the guest's cost, more than that
+/// empties its buffer (four periods) faster than Android fills it, and each dropout led to the next.
+const SILENCE_BEHIND: Duration = Duration::from_millis(20);
+/// The longest wait for the guest to take a buffer handed back before the next one is, and how
+/// often that is looked at. Without it a guest held up for a whole buffer's length finds all of it
+/// handed back, and stops for good (see `CATCH_UP`).
+const TAKEN_WAIT: Duration = Duration::from_millis(200);
+const TAKEN_POLL: Duration = Duration::from_millis(1);
+/// The shortest wait between handing back two buffers when behind, as a divisor of the buffer's
+/// length: two makes up lost time at twice the pace. Handed back all at once, they move the
+/// guest's place in its buffer by exactly one whole buffer, which its driver reads as not having
+/// moved: it then waits for good, and the sound is gone until the stream is opened again.
+const CATCH_UP: u32 = 2;
 /// How long a capture buffer with no room for sound is held: handed straight back, a guest that
 /// keeps queueing them would spin the recording thread.
 const CAPTURE_EMPTY_WAIT: Duration = Duration::from_millis(10);
@@ -90,6 +100,10 @@ const RX_QUEUE: usize = 3;
 
 /// Where the guest's sound goes.
 pub trait AudioSink: Send {
+    /// The guest starts its sound, for the first time or after a dropout. It has filled its buffer
+    /// and goes on filling it no faster than the sound lasts, so what follows must not be taken
+    /// faster either to make up for the time before.
+    fn start(&mut self);
     /// Plays stereo 16-bit little-endian frames at `SAMPLE_RATE`. Returns once the sink has taken
     /// them, which should take about as long as they last: that wait is what paces the guest.
     fn play(&mut self, frames: &[u8]);
@@ -154,7 +168,7 @@ impl Silence {
         // little behind is not a pause: each sleep overshoots by a few milliseconds, and starting
         // from now every time added that to every period (21.3 ms periods took 24.6 ms, sound ran
         // 15% slow and Android dropped what did not fit). That is made up from the next sleep.
-        if now > self.played_until + SILENCE_PAUSE {
+        if now > self.played_until + SILENCE_BEHIND {
             self.played_until = now;
         }
         self.played_until += lasts;
@@ -163,6 +177,10 @@ impl Silence {
 }
 
 impl AudioSink for Silence {
+    fn start(&mut self) {
+        self.played_until = Instant::now();
+    }
+
     fn play(&mut self, frames: &[u8]) {
         thread::sleep(self.take(Instant::now(), playing_time(frames)));
     }
@@ -293,6 +311,10 @@ struct Stream {
     /// every write timed out (Android's sound service, "Error writing into ALSA: -1", ten times a
     /// second, nothing heard). Released, it is handed back unplayed, as the driver waits for.
     prepared: bool,
+    /// Started, and nothing played since.
+    fresh: bool,
+    /// When the last buffer played was handed back.
+    handed_back: Option<Instant>,
 }
 
 impl Stream {
@@ -333,6 +355,7 @@ impl Stream {
             }
             R_PCM_START => {
                 self.running = true;
+                self.fresh = true;
                 (S_OK, Vec::new())
             }
             R_PCM_STOP => {
@@ -392,7 +415,7 @@ fn drain_control(
 fn play_one(
     queue: &mut Queue,
     mem: &GuestMemoryMmap,
-    stream: &Stream,
+    stream: &mut Stream,
     sink: &mut dyn AudioSink,
 ) -> Result<bool, virtio_queue::Error> {
     if stream.holds_sound() {
@@ -411,7 +434,17 @@ fn play_one(
     let ours = read.is_some() && u32::from_le_bytes(header) < STREAMS;
     if ours && stream.running {
         // Whole frames only; a stray byte at the end would shift every later sample.
-        sink.play(&sound[..sound.len() - sound.len() % BYTES_PER_FRAME]);
+        let frames = &sound[..sound.len() - sound.len() % BYTES_PER_FRAME];
+        if std::mem::take(&mut stream.fresh) {
+            sink.start();
+        }
+        sink.play(frames);
+        // A sink that ran dry while this computer was busy takes several at once.
+        if let Some(last) = stream.handed_back {
+            let due = last + playing_time(frames) / CATCH_UP;
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        stream.handed_back = Some(Instant::now());
     }
     let status = if ours { S_OK } else { S_BAD_MSG };
     let mut answer = [0u8; XFER_STATUS_LEN];
@@ -478,7 +511,7 @@ fn next_full(clock: Instant, now: Instant, lasts: Duration) -> (Instant, Instant
     if now > next + SILENCE_PAUSE {
         next = now + lasts;
     }
-    (next, next.max(now + lasts / CAPTURE_CATCH_UP))
+    (next, next.max(now + lasts / CATCH_UP))
 }
 
 /// The capture thread: while the guest records, hands each of its buffers back full once the
@@ -508,7 +541,7 @@ fn record(
             let len = capture_len(room.saturating_sub(XFER_STATUS_LEN), format);
             let frames = len / format.bytes_per_frame();
             let lasts = match frames {
-                0 => CAPTURE_EMPTY_WAIT * CAPTURE_CATCH_UP,
+                0 => CAPTURE_EMPTY_WAIT * CATCH_UP,
                 _ => Duration::from_secs(frames as u64) / format.rate,
             };
             let now = Instant::now();
@@ -599,7 +632,7 @@ fn serve(
             }
             let step = drain_control(&mut queues[CONTROL_QUEUE], &mem, &mut stream, mic.as_ref())
                 .and_then(|answered| {
-                    let played = play_one(&mut queues[TX_QUEUE], &mem, &stream, sink.as_mut())?;
+                    let played = play_one(&mut queues[TX_QUEUE], &mem, &mut stream, sink.as_mut())?;
                     Ok((answered, played))
                 });
             match step {
@@ -610,6 +643,7 @@ fn serve(
                     if !played {
                         break;
                     }
+                    irq.wait_taken(TAKEN_WAIT, TAKEN_POLL);
                 }
                 Err(err) => {
                     log::warn!("{}", copy::virtio_queue_error(&err));
@@ -774,6 +808,8 @@ mod tests {
     struct Heard(Arc<Mutex<Vec<u8>>>);
 
     impl AudioSink for Heard {
+        fn start(&mut self) {}
+
         fn play(&mut self, frames: &[u8]) {
             self.0.lock().unwrap().extend_from_slice(frames);
         }
@@ -910,23 +946,62 @@ mod tests {
 
         // Released: the buffer comes back at once, unplayed.
         let mut stream = Stream::default();
-        assert!(play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
+        assert!(play_one(&mut queue, &mem, &mut stream, &mut sink).unwrap());
         assert!(heard.0.lock().unwrap().is_empty());
 
         // Prepared, not started: the driver's prefill is kept, not handed back.
         stream.prepared = true;
-        assert!(!play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
+        assert!(!play_one(&mut queue, &mem, &mut stream, &mut sink).unwrap());
         assert_eq!(used(), 1);
 
         // Started: the kept buffer plays.
         stream.running = true;
-        assert!(play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
+        assert!(play_one(&mut queue, &mem, &mut stream, &mut sink).unwrap());
         assert_eq!(*heard.0.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
-        assert!(play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
-        assert!(!play_one(&mut queue, &mem, &stream, &mut sink).unwrap());
+        assert!(play_one(&mut queue, &mem, &mut stream, &mut sink).unwrap());
+        assert!(!play_one(&mut queue, &mem, &mut stream, &mut sink).unwrap());
         assert_eq!(used(), 3);
         let answered: u32 = mem.read_obj(GuestAddress(RESPONSE_AT)).unwrap();
         assert_eq!(answered, S_OK);
+    }
+
+    #[test]
+    fn buffers_come_back_apart_even_from_a_sink_that_takes_them_at_once() {
+        let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
+        let mock = MockSplitQueue::create(&mem, GuestAddress(0), QUEUE_LEN);
+        // Stream 0, then ten milliseconds of sound.
+        let sound = SAMPLE_RATE as usize / 100 * BYTES_PER_FRAME;
+        let lasts = Duration::from_millis(10);
+        for index in [0u16, 2, 4] {
+            let chain = [
+                RawDescriptor::from(Descriptor::new(
+                    REQUEST_AT,
+                    (size_of::<u32>() + sound) as u32,
+                    NEXT,
+                    index + 1,
+                )),
+                RawDescriptor::from(Descriptor::new(
+                    RESPONSE_AT,
+                    XFER_STATUS_LEN as u32,
+                    VRING_DESC_F_WRITE as u16,
+                    0,
+                )),
+            ];
+            mock.add_desc_chains(&chain, index).unwrap();
+        }
+        mem.write_slice(&words(&[0]), GuestAddress(REQUEST_AT))
+            .unwrap();
+        let mut queue: Queue = mock.create_queue().unwrap();
+        let mut stream = Stream {
+            running: true,
+            prepared: true,
+            ..Stream::default()
+        };
+        let began = Instant::now();
+        for _ in 0..3 {
+            assert!(play_one(&mut queue, &mem, &mut stream, &mut Heard::default()).unwrap());
+        }
+        assert!(began.elapsed() >= lasts / CATCH_UP * 2);
     }
 
     #[test]
@@ -981,6 +1056,12 @@ mod tests {
         // The time nothing played is not caught up on.
         now += SILENCE_PAUSE * 2;
         assert_eq!(silence.take(now, period), period);
+        // Nor is a short dropout, once the guest starts its sound again.
+        let mut silence = Silence {
+            played_until: Instant::now() - SILENCE_BEHIND,
+        };
+        silence.start();
+        assert!(silence.played_until + SILENCE_BEHIND > Instant::now());
     }
 
     /// A source that fills with sevens and says what it was asked to do.
