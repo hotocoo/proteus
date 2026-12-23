@@ -356,6 +356,10 @@ impl Form {
                             edited |= ui.radio_value(&mut settings.sound, value, label).changed();
                         }
                     });
+                    edited |= ui
+                        .checkbox(&mut settings.microphone, text::MICROPHONE)
+                        .changed();
+                    style::hint(ui, text::MICROPHONE_HINT);
                 });
             }
         }

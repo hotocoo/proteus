@@ -44,6 +44,8 @@ pub struct Settings {
     pub screen_shape: String,
     pub gpu: bool,
     pub sound: Sound,
+    /// The guest may record from this computer's microphone.
+    pub microphone: bool,
     pub gamepad: Gamepad,
     pub network: bool,
     pub adb_port: u16,
@@ -77,6 +79,7 @@ const SHAPE: &str = "--screen-shape";
 const GPU: &str = "--gpu";
 const MUTE: &str = "--mute";
 const NO_SOUND: &str = "--no-sound";
+const MICROPHONE: &str = "--microphone";
 const GAMEPAD: &str = "--gamepad";
 const GAMEPADS: &str = "--gamepads";
 const NO_GAMEPAD: &str = "--no-gamepad";
@@ -131,6 +134,7 @@ impl Settings {
             screen_shape: SCREEN_SHAPE_FREE.to_owned(),
             gpu: false,
             sound: Sound::On,
+            microphone: false,
             gamepad: Gamepad::Auto,
             network: true,
             adb_port: DEFAULT_ADB_PORT,
@@ -186,6 +190,7 @@ impl Settings {
                 GPU => settings.gpu = true,
                 MUTE => settings.sound = Sound::Muted,
                 NO_SOUND => settings.sound = Sound::Off,
+                MICROPHONE => settings.microphone = true,
                 // As in the emulator, it keeps a count given before it.
                 GAMEPAD if matches!(settings.gamepad, Gamepad::Always(_)) => {}
                 GAMEPAD => settings.gamepad = Gamepad::Always(FORCED_GAMEPADS),
@@ -272,6 +277,7 @@ impl Settings {
             (self.gpu, GPU),
             (self.sound == Sound::Muted, MUTE),
             (self.sound == Sound::Off, NO_SOUND),
+            (self.microphone, MICROPHONE),
             (self.gamepad == Gamepad::Always(FORCED_GAMEPADS), GAMEPAD),
             (self.gamepad == Gamepad::Never, NO_GAMEPAD),
             (!self.network, NO_NET),
@@ -319,6 +325,7 @@ mod tests {
             "120",
             "--gpu",
             "--mute",
+            "--microphone",
             "--no-gamepad",
             "--blocklist",
             "/ads.txt",
@@ -347,6 +354,8 @@ mod tests {
         assert!(settings.gpu);
         assert!(settings.wait_for_shaders);
         assert_eq!(settings.sound, Sound::Muted);
+        assert!(settings.microphone);
+        assert!(!Settings::from_args(&[]).microphone);
         assert_eq!(settings.gamepad, Gamepad::Never);
         assert_eq!(settings.blocklists, ["/ads.txt"]);
         assert_eq!(settings.sync, ["farm"]);

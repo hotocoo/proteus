@@ -49,6 +49,7 @@ Usage: proteus --kernel <file> [options]
   --logcat <file>         Write Android's system log to this file
   --no-sound              Give the guest no sound card
   --mute                  Keep the sound card but play nothing on this machine
+  --microphone            Let Android record from this machine's microphone
   --wait-for-shaders      With --gpu: hold each frame until the GPU pipelines it needs are built,
                           rather than show new things a few frames late (stutters where a game
                           shows something for the first time)
@@ -333,6 +334,18 @@ pub fn keymap_refused(path: &Path, why: &dyn Display) -> String {
 
 pub const AUDIO_THREAD: &str = "audio";
 pub const AUDIO_OPENING_THREAD: &str = "audio-open";
+pub const MIC_THREAD: &str = "mic";
+pub const MIC_NO_DEVICE: &str = "this machine has no microphone";
+pub const MIC_OPENED: &str = "microphone opened: the guest is recording";
+
+pub fn mic_format(format: &dyn std::fmt::Display) -> String {
+    format!("the microphone gives sound in an unsupported form: {format}")
+}
+
+pub fn mic_failed(why: &dyn std::fmt::Display) -> String {
+    format!("no microphone, Android hears silence: {why}")
+}
+
 pub const AUDIO_NO_DEVICE: &str = "this machine has no sound output";
 pub const AUDIO_OPENED: &str = "sound output opened: the guest has started playing";
 
@@ -1261,6 +1274,9 @@ pub mod gui {
     pub const SOUND_ON: &str = "On";
     pub const SOUND_MUTED: &str = "Muted";
     pub const SOUND_OFF: &str = "No sound card";
+    pub const MICROPHONE: &str = "Let Android use this computer's microphone";
+    pub const MICROPHONE_HINT: &str = "For voice chat. The microphone is on only while an app in \
+        Android is recording. Needs a sound card. With the current Android image the sound has brief dropouts.";
     pub const GAMEPAD: &str = "Gamepads";
     pub const GAMEPAD_AUTO: &str = "If plugged in";
     pub const GAMEPADS_HINT: &str = "One for each player. \"If plugged in\" adds and removes them as you plug gamepads in \

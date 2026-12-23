@@ -64,6 +64,8 @@ pub const INPUT_WORKER_NAME: &str = "virtio-input";
 pub const INPUT_WORKER_GONE: &str = "input worker thread ended unexpectedly";
 pub const CONSOLE_WORKER_NAME: &str = "virtio-console";
 pub const SOUND_WORKER_NAME: &str = "virtio-snd";
+/// Name of the thread that records for the guest.
+pub const MIC_WORKER_NAME: &str = "virtio-snd-mic";
 pub const SOUND_WORKER_GONE: &str = "sound worker thread ended unexpectedly";
 #[cfg(unix)]
 pub const BALLOON_WORKER_NAME: &str = "virtio-balloon";

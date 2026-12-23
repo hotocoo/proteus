@@ -112,6 +112,7 @@ What works today, on Apple Silicon Macs (macOS 15 or later):
 - Key maps for playing with keyboard and mouse, including mouse-wheel pinch zoom.
 - Each host gamepad shows up in Android as a gamepad of its own, up to four.
 - Sound, played through this machine's default output.
+- Microphone, for voice chat: off unless you turn it on for an instance. It is opened only while an app in Android is recording. With the current Android image recordings have gaps: about a tenth of a second of silence roughly every 0.6 seconds.
 - Several instances at once, with one able to drive the others.
 - Plain Linux kernels boot too, to a shell on the serial console.
 
@@ -156,6 +157,7 @@ Useful options (`proteus --help` lists all of them):
 | `--display <WxH>` | Size of the guest's screen, held upright (default 720x1280; landscape apps turn the window) |
 | `--refresh-hz <n>` | Frames per second the screen runs at: 60 (default), 90, 120 or 144 |
 | `--mute`, `--no-sound` | Keep the sound card silent, or give the guest none |
+| `--microphone` | Let Android record from this machine's microphone (needs the sound card) |
 | `--phone galaxy-s26-ultra` | Android reports itself as that phone, so games that save their fastest frame rates for phones they know (Honor of Kings: 120 fps) offer them |
 | `--headless` | No window; use the control socket or `--frame-dump` to see the screen |
 | `--ctl <socket>` | Listen for `proteus ctl` commands on this local socket |

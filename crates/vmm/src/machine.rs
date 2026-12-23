@@ -955,7 +955,11 @@ pub fn run_in(
         } else {
             Box::new(session.speaker.clone())
         };
-        attach(slot, Box::new(Sound::new(sink)))?;
+        let mut card = Sound::new(sink);
+        if config.microphone {
+            card = card.with_microphone(Box::new(crate::audio::Microphone::default()));
+        }
+        attach(slot, Box::new(card))?;
     }
     for (slot, mac) in spare_net_slots.iter().zip(SPARE_NIC_MACS) {
         attach(*slot, Box::new(Net::unplugged(mac)))?;

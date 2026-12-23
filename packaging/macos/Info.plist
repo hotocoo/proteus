@@ -20,6 +20,8 @@
     <string>VERSION</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>You turned on the microphone for an Android instance. Proteus listens only while an app in Android is recording.</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.games</string>
     <key>NSHighResolutionCapable</key>

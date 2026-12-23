@@ -1,22 +1,31 @@
-//! The host's sound output.
+//! The host's sound output, and its microphone.
 //!
 //! The guest's sound card hands its sound to a `Speaker`. The first time there is any, the speaker
 //! opens the host's default output; from then on it feeds a small ring of samples that the host's
 //! audio thread drains. The ring being full is what makes the guest wait, so the guest plays at the
 //! pace of the host's real sound hardware. While the output will not open, the sound is dropped at
 //! that pace and the output is tried again now and then, on a thread of its own.
+//!
+//! A `Microphone` is the other way round, and only exists if the user turned it on: the host's
+//! default input is open only while the guest records, is always opened on a thread of its own (the
+//! host may ask the user first), and the guest hears silence until it is there. What it hears is
+//! kept only in the ring on its way to the guest.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use devices::virtio::snd::{AudioSink, CHANNELS, SAMPLE_RATE, Silence, playing_time};
+use cpal::{FromSample, Sample, SizedSample};
+use devices::virtio::snd::{
+    AudioSink, AudioSource, CHANNELS, Format, SAMPLE_RATE, Silence, playing_time,
+};
 
 use crate::config::{
-    AUDIO_REOPEN_INTERVAL, AUDIO_RING_FRAMES, AUDIO_RING_POLL, AUDIO_STALL_MARGIN,
+    AUDIO_REOPEN_INTERVAL, AUDIO_RING_FRAMES, AUDIO_RING_POLL, AUDIO_STALL_MARGIN, MIC_BACKLOG,
+    MIC_RING,
 };
 use crate::copy;
 
@@ -93,10 +102,21 @@ fn open(
                 .map_or(0.0, |sample| f32::from(sample) / SAMPLE_SCALE);
         }
     };
-    let on_error = move |err: cpal::Error| {
+    let stream = device
+        .build_output_stream(config, fill, on_error(failed, owner), None)
+        .map_err(|err| err.to_string())?;
+    stream.play().map_err(|err| err.to_string())?;
+    Ok(stream)
+}
+
+fn on_error(
+    failed: Arc<AtomicBool>,
+    owner: thread::Thread,
+) -> impl FnMut(cpal::Error) + Send + 'static {
+    move |err: cpal::Error| {
         log::warn!("{}", copy::audio_failed(&err));
-        // Only an output that is gone is opened again; an underrun or a route the stream followed
-        // by itself leaves it playing.
+        // Only a device that is gone is opened again; an underrun or a route the stream followed
+        // by itself leaves it running.
         let gone = matches!(
             err.kind(),
             cpal::ErrorKind::DeviceNotAvailable
@@ -107,27 +127,32 @@ fn open(
             failed.store(true, Ordering::SeqCst);
             owner.unpark();
         }
-    };
-    let stream = device
-        .build_output_stream(config, fill, on_error, None)
-        .map_err(|err| err.to_string())?;
-    stream.play().map_err(|err| err.to_string())?;
-    Ok(stream)
+    }
 }
 
-/// Starts the thread that owns the host's output stream (the stream cannot change threads) and
-/// returns the feeding end of its ring.
+/// Starts the thread that owns the host's output stream and returns the feeding end of its ring.
 fn start() -> Opened {
     let (feed, drain) = rtrb::RingBuffer::new(AUDIO_RING_FRAMES * usize::from(CHANNELS));
+    let owned = own(copy::AUDIO_THREAD, move |failed, owner| {
+        open(drain, failed, owner)
+    })?;
+    Ok((feed, owned))
+}
+
+/// Starts a thread that opens a stream and holds it (a stream cannot change threads).
+fn own(
+    name: &str,
+    open: impl FnOnce(Arc<AtomicBool>, thread::Thread) -> Result<cpal::Stream, String> + Send + 'static,
+) -> Result<Arc<Owned>, String> {
     let failed = Arc::new(AtomicBool::new(false));
     let (opened, result) = mpsc::channel::<Result<thread::Thread, String>>();
     let own = {
         let failed = Arc::clone(&failed);
-        move || match open(drain, Arc::clone(&failed), thread::current()) {
+        move || match open(Arc::clone(&failed), thread::current()) {
             Ok(stream) => {
                 let _ = opened.send(Ok(thread::current()));
-                // The stream plays for as long as it exists: until it fails, or the last
-                // `Speaker` lets it go.
+                // The stream runs for as long as it exists: until it fails, or the last holder
+                // of its `Owned` lets it go.
                 while !failed.load(Ordering::SeqCst) {
                     thread::park();
                 }
@@ -139,11 +164,11 @@ fn start() -> Opened {
         }
     };
     thread::Builder::new()
-        .name(copy::AUDIO_THREAD.into())
+        .name(name.into())
         .spawn(own)
         .map_err(|err| err.to_string())?;
     let owner = result.recv().map_err(|err| err.to_string())??;
-    Ok((feed, Arc::new(Owned { failed, owner })))
+    Ok(Arc::new(Owned { failed, owner }))
 }
 
 /// Puts `frames` into the ring, waiting for room. If the ring does not drain (the output has gone
@@ -165,7 +190,9 @@ fn feed(ring: &mut rtrb::Producer<i16>, frames: &[u8]) {
 
 /// Calls `opener` on a thread of its own: opening can take long, and the guest's sound must not
 /// wait for it. An output nobody is left to take is dropped, which stops it.
-fn try_again(opener: Opener) -> Option<mpsc::Receiver<Opened>> {
+fn try_again<T: Send + 'static>(
+    opener: impl FnOnce() -> T + Send + 'static,
+) -> Option<mpsc::Receiver<T>> {
     let (answer, trying) = mpsc::channel();
     thread::Builder::new()
         .name(copy::AUDIO_OPENING_THREAD.into())
@@ -229,6 +256,211 @@ impl AudioSink for Speaker {
     }
 }
 
+/// Turns the host's microphone frames into the guest's: its rate (by straight lines between
+/// samples) and its channel count.
+struct Convert {
+    /// Host frames per guest frame.
+    step: f64,
+    /// Where the next guest frame lies between `last` and the frame after it.
+    at: f64,
+    last: [f32; 2],
+    mono: bool,
+}
+
+impl Convert {
+    fn new(host_rate: u32, guest: Format) -> Self {
+        Self {
+            step: f64::from(host_rate) / f64::from(guest.rate),
+            at: 0.0,
+            last: [0.0; 2],
+            mono: guest.channels == 1,
+        }
+    }
+
+    // shortcut: no low-pass filter before going down in rate, so high sounds alias; add one if
+    // voices sound harsh at 8 or 16 kHz.
+    fn push(&mut self, next: [f32; 2], out: &mut rtrb::Producer<i16>) {
+        while self.at < 1.0 {
+            let at = self.at as f32;
+            let [left, right] =
+                [0, 1].map(|side| self.last[side] + (next[side] - self.last[side]) * at);
+            let sample = |value: f32| (value * SAMPLE_SCALE) as i16;
+            // Whole frames only; a full ring drops the newest.
+            if self.mono {
+                let _ = out.push(sample((left + right) / 2.0));
+            } else if out.slots() >= 2 {
+                let _ = out.push(sample(left));
+                let _ = out.push(sample(right));
+            }
+            self.at += self.step;
+        }
+        self.at -= 1.0;
+        self.last = next;
+    }
+}
+
+/// An input just opened: the draining end of its ring, in the guest's format, and its thread.
+type Listening = Result<(rtrb::Consumer<i16>, Arc<Owned>), String>;
+/// Opens an input (`listen`, but for tests: nothing else may touch a real microphone).
+type MicOpener = fn(Format) -> Listening;
+
+/// How many samples of `format` last `time`.
+fn samples_in(format: Format, time: Duration) -> usize {
+    (time.as_millis() as usize * format.rate as usize / 1000) * usize::from(format.channels)
+}
+
+fn input_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    mut convert: Convert,
+    mut ring: rtrb::Producer<i16>,
+    failed: Arc<AtomicBool>,
+    owner: thread::Thread,
+) -> Result<cpal::Stream, String>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = usize::from(config.channels);
+    let take = move |heard: &[T], _: &cpal::InputCallbackInfo| {
+        for frame in heard.chunks_exact(channels) {
+            let left = f32::from_sample(frame[0]);
+            let right = frame.get(1).map_or(left, |&right| f32::from_sample(right));
+            convert.push([left, right], &mut ring);
+        }
+    };
+    device
+        .build_input_stream(config, take, on_error(failed, owner), None)
+        .map_err(|err| err.to_string())
+}
+
+/// Opens the host's default input as the host has it, and converts to `format`.
+fn listen(format: Format) -> Listening {
+    let (ring, drain) = rtrb::RingBuffer::new(samples_in(format, MIC_RING));
+    let owned = own(copy::MIC_THREAD, move |failed, owner| {
+        let device = cpal::default_host()
+            .default_input_device()
+            .ok_or(copy::MIC_NO_DEVICE)?;
+        let supported = device
+            .default_input_config()
+            .map_err(|err| err.to_string())?;
+        let config = supported.config();
+        let convert = Convert::new(config.sample_rate, format);
+        let build = match supported.sample_format() {
+            cpal::SampleFormat::F32 => input_stream::<f32>,
+            cpal::SampleFormat::I32 => input_stream::<i32>,
+            cpal::SampleFormat::I16 => input_stream::<i16>,
+            cpal::SampleFormat::U16 => input_stream::<u16>,
+            other => return Err(copy::mic_format(&other)),
+        };
+        let stream = build(&device, config, convert, ring, failed, owner)?;
+        stream.play().map_err(|err| err.to_string())?;
+        Ok(stream)
+    })?;
+    Ok((drain, owned))
+}
+
+#[derive(Default)]
+enum Input {
+    /// The guest is not recording.
+    #[default]
+    Closed,
+    Opening(mpsc::Receiver<Listening>),
+    Open(rtrb::Consumer<i16>, Arc<Owned>),
+    /// It would not open; the guest hears silence until the next try.
+    Refused(Instant),
+}
+
+/// The host's microphone, as the guest's recordings see it.
+pub struct Microphone {
+    input: Input,
+    format: Format,
+    opener: MicOpener,
+    /// Whether this recording's failure to open has been logged.
+    complained: bool,
+}
+
+impl Default for Microphone {
+    fn default() -> Self {
+        Self {
+            input: Input::Closed,
+            format: Format::default(),
+            opener: listen,
+            complained: false,
+        }
+    }
+}
+
+impl Microphone {
+    fn open(&mut self) {
+        let (opener, format) = (self.opener, self.format);
+        self.input = match try_again(move || opener(format)) {
+            Some(opening) => Input::Opening(opening),
+            None => Input::Refused(Instant::now() + AUDIO_REOPEN_INTERVAL),
+        };
+    }
+
+    /// Takes in the answer of an opening under way, and starts another when one is due.
+    fn look(&mut self) {
+        match &self.input {
+            Input::Opening(opening) => match opening.try_recv() {
+                Ok(Ok((ring, owned))) => {
+                    log::info!("{}", copy::MIC_OPENED);
+                    self.input = Input::Open(ring, owned);
+                }
+                Ok(Err(why)) => {
+                    if !std::mem::replace(&mut self.complained, true) {
+                        log::warn!("{}", copy::mic_failed(&why));
+                    }
+                    self.input = Input::Refused(Instant::now() + AUDIO_REOPEN_INTERVAL);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.input = Input::Refused(Instant::now() + AUDIO_REOPEN_INTERVAL);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            },
+            Input::Open(_, owned) if owned.failed.load(Ordering::SeqCst) => self.open(),
+            Input::Refused(retry_at) if Instant::now() >= *retry_at => self.open(),
+            Input::Closed | Input::Open(..) | Input::Refused(_) => {}
+        }
+    }
+}
+
+impl AudioSource for Microphone {
+    fn start(&mut self, format: Format) {
+        self.format = format;
+        self.complained = false;
+        self.open();
+    }
+
+    fn stop(&mut self) {
+        // Lets go of the stream, or of the answer of an opening, which then closes itself.
+        self.input = Input::Closed;
+    }
+
+    fn read(&mut self, frames: &mut [u8]) {
+        self.look();
+        frames.fill(0);
+        let Input::Open(ring, _) = &mut self.input else {
+            return;
+        };
+        let channels = usize::from(self.format.channels);
+        let wanted = frames.len() / BYTES_PER_SAMPLE;
+        // A guest that takes sound more slowly than it arrives hears the newest, not ever older.
+        let excess = ring
+            .slots()
+            .saturating_sub(wanted + samples_in(self.format, MIC_BACKLOG));
+        for _ in 0..excess - excess % channels {
+            let _ = ring.pop();
+        }
+        let ready = ring.slots().min(wanted);
+        let (slots, _) = frames.as_chunks_mut::<BYTES_PER_SAMPLE>();
+        for slot in &mut slots[..ready - ready % channels] {
+            *slot = ring.pop().unwrap_or(0).to_le_bytes();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
@@ -267,6 +499,97 @@ mod tests {
     fn a_speaker_nobody_plays_through_opens_nothing() {
         let speaker = Speaker::default();
         assert!(matches!(*speaker.0.lock().unwrap(), Output::Unopened));
+    }
+
+    const MONO_16K: Format = Format {
+        rate: 16_000,
+        channels: 1,
+    };
+
+    #[test]
+    fn the_microphones_sound_is_brought_to_the_guests_rate_and_channels() {
+        let heard = |guest: Format, host_rate: u32| {
+            let (mut ring, mut drain) = rtrb::RingBuffer::new(1 << 16);
+            let mut convert = Convert::new(host_rate, guest);
+            for _ in 0..4800 {
+                convert.push([0.5, -0.25], &mut ring);
+            }
+            std::iter::from_fn(|| drain.pop().ok()).collect::<Vec<_>>()
+        };
+        // A tenth of a second stays a tenth of a second; mono mixes the two sides.
+        let mono = heard(MONO_16K, 48_000);
+        assert_eq!(mono.len(), 1600);
+        assert_eq!(mono[1..], [4096; 1599]);
+        let up = heard(Format::default(), 24_000);
+        assert_eq!(up.len(), 4800 * 2 * 2);
+        assert_eq!(up[up.len() - 2..], [16_384, -8192]);
+    }
+
+    /// A stand-in for the host's microphone: slow to open, then a ring that is already filled.
+    fn fake_microphone(format: Format) -> Listening {
+        thread::sleep(Duration::from_millis(100));
+        let (mut ring, drain) = rtrb::RingBuffer::new(samples_in(format, MIC_RING));
+        let mut value = 0;
+        while ring.push(value).is_ok() {
+            value += 1;
+        }
+        std::mem::forget(ring);
+        let owned = Owned {
+            failed: Arc::default(),
+            owner: thread::current(),
+        };
+        Ok((drain, Arc::new(owned)))
+    }
+
+    #[test]
+    fn the_microphone_is_silent_until_open_never_waits_and_is_let_go_on_stop() {
+        let mut microphone = Microphone {
+            opener: fake_microphone,
+            ..Microphone::default()
+        };
+        assert!(matches!(microphone.input, Input::Closed));
+        let mut frames = [0xff; 640];
+        microphone.read(&mut frames);
+        assert!(matches!(microphone.input, Input::Closed), "opened unasked");
+
+        microphone.start(MONO_16K);
+        let before = Instant::now();
+        microphone.read(&mut frames);
+        assert!(before.elapsed() < Duration::from_millis(50), "waited");
+        assert_eq!(frames, [0; 640]);
+        while !matches!(microphone.input, Input::Open(..)) {
+            assert!(before.elapsed() < Duration::from_secs(5), "never opened");
+            thread::sleep(Duration::from_millis(5));
+            microphone.read(&mut frames);
+        }
+        // The full ring's old sound was skipped: what is left to hear is the backlog, at most.
+        let Input::Open(ring, _) = &microphone.input else {
+            unreachable!()
+        };
+        assert_eq!(ring.slots(), samples_in(MONO_16K, MIC_BACKLOG));
+        let first = i16::from_le_bytes([frames[0], frames[1]]);
+        let skipped = samples_in(MONO_16K, MIC_RING - MIC_BACKLOG) - frames.len() / 2;
+        assert_eq!(first as usize, skipped);
+        microphone.stop();
+        assert!(matches!(microphone.input, Input::Closed));
+    }
+
+    #[test]
+    fn a_microphone_that_would_not_open_is_silence_and_is_tried_again_later() {
+        let mut microphone = Microphone {
+            opener: |_| Err("refused".to_owned()),
+            ..Microphone::default()
+        };
+        microphone.start(MONO_16K);
+        let began = Instant::now();
+        let mut frames = [0xff; 64];
+        while !matches!(microphone.input, Input::Refused(_)) {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            microphone.read(&mut frames);
+        }
+        assert_eq!(frames, [0; 64]);
+        microphone.read(&mut frames);
+        assert!(matches!(microphone.input, Input::Refused(_)), "hurried");
     }
 
     #[test]

@@ -207,6 +207,11 @@ pub const AUDIO_RING_POLL: Duration = Duration::from_millis(1);
 pub const AUDIO_STALL_MARGIN: Duration = Duration::from_millis(100);
 /// How long after the host's sound output would not open it is tried again, while the guest plays.
 pub const AUDIO_REOPEN_INTERVAL: Duration = Duration::from_secs(3);
+/// Microphone sound kept for a guest that is behind; older sound is skipped. More than the host
+/// hands over at a time, so that nothing is skipped while the guest keeps up.
+pub const MIC_BACKLOG: Duration = Duration::from_millis(60);
+/// Room for microphone sound between the host and the guest.
+pub const MIC_RING: Duration = Duration::from_millis(500);
 /// How often the motion sensors are read, and sent to the guest if their readings changed.
 pub const SENSOR_INTERVAL: Duration = Duration::from_millis(20);
 /// How often unchanged readings are sent again anyway.
@@ -840,6 +845,8 @@ pub struct Config {
     pub sound: bool,
     /// Play nothing on the host; the guest's sound card stays.
     pub mute: bool,
+    /// Let the guest record from the host's microphone.
+    pub microphone: bool,
     /// Control sockets of other instances that get this one's input too.
     pub sync: Vec<PathBuf>,
     /// Draw with the host's GPU through gfxstream, if this build and the host's Vulkan driver can.
@@ -887,6 +894,7 @@ impl Config {
             window: true,
             sound: true,
             mute: false,
+            microphone: false,
             sync: Vec::new(),
             gpu: false,
             wait_for_shaders: false,
@@ -1096,6 +1104,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             Long("keymap-dir") => config.keymap_dir = Some(parser.value()?.into()),
             Long("no-sound") => config.sound = false,
             Long("mute") => config.mute = true,
+            Long("microphone") => config.microphone = true,
             Long("gamepad") => config.gamepad = GamepadMode::Always,
             Long("gamepads") => {
                 let text = parser.value()?.string()?;
