@@ -552,6 +552,7 @@ impl Form {
                     ui.vertical(|ui| {
                         style::title(ui, text::RESET_TITLE, tune::SECTION_TITLE_SIZE);
                         style::hint(ui, text::RESET_SURE);
+                        self.points_stay(ui);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if style::danger_quiet(ui, text::FACTORY_RESET) {
@@ -568,6 +569,7 @@ impl Form {
             let (sure, dismissed) =
                 style::dialog(ui.ctx(), crate::copy::RESET_ID, text::RESET_TITLE, |ui| {
                     style::hint(ui, text::RESET_SURE);
+                    self.points_stay(ui);
                     ui.add_space(tune::GAP);
                     let mut sure = None;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -588,6 +590,13 @@ impl Form {
             }
         }
         action
+    }
+
+    /// Said beside a factory reset when it leaves restore points behind.
+    fn points_stay(&self, ui: &mut Ui) {
+        if instance::point_count(&self.root, &self.name) > 0 {
+            style::hint(ui, text::RESET_KEEPS_POINTS);
+        }
     }
 
     /// Whether the save bar has anything to show: changes to save, news of the last save, or, for a

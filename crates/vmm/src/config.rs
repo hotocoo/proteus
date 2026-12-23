@@ -940,11 +940,38 @@ pub enum GamepadMode {
 /// What `proteus instance ...` asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InstanceCommand {
-    Clone { from: String, to: String },
-    Create { name: String, args: Vec<String> },
-    Start { name: String, extra: Vec<OsString> },
+    Clone {
+        from: String,
+        to: String,
+    },
+    Create {
+        name: String,
+        args: Vec<String>,
+    },
+    Start {
+        name: String,
+        extra: Vec<OsString>,
+    },
     List,
-    Remove { name: String, confirmed: bool },
+    Remove {
+        name: String,
+        confirmed: bool,
+    },
+    Save {
+        name: String,
+    },
+    Points {
+        name: String,
+    },
+    Back {
+        name: String,
+        point: u64,
+    },
+    Drop {
+        name: String,
+        point: u64,
+        confirmed: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1012,6 +1039,31 @@ fn instance_command(args: Vec<OsString>) -> Result<InstanceCommand, ConfigError>
             extra: rest.to_vec(),
         }),
         ["list"] if rest.is_empty() => Ok(InstanceCommand::List),
+        ["save", name] if rest.is_empty() => Ok(InstanceCommand::Save {
+            name: name.to_owned(),
+        }),
+        ["points", name] if rest.is_empty() => Ok(InstanceCommand::Points {
+            name: name.to_owned(),
+        }),
+        [word @ ("back" | "drop"), name] => {
+            let point = rest.first().and_then(|point| text(point).parse().ok());
+            let point = point.ok_or_else(usage)?;
+            let name = name.to_owned();
+            match (word, &rest[1..]) {
+                ("back", []) => Ok(InstanceCommand::Back { name, point }),
+                ("drop", []) => Ok(InstanceCommand::Drop {
+                    name,
+                    point,
+                    confirmed: false,
+                }),
+                ("drop", [yes]) if yes == "--yes" => Ok(InstanceCommand::Drop {
+                    name,
+                    point,
+                    confirmed: true,
+                }),
+                _ => Err(usage()),
+            }
+        }
         ["clone", from] if rest.len() == 1 => Ok(InstanceCommand::Clone {
             from: (*from).to_owned(),
             to: rest[0].to_string_lossy().into_owned(),
@@ -1529,6 +1581,26 @@ mod tests {
         );
         assert_eq!(instance(&["instance", "list"]), InstanceCommand::List);
         assert_eq!(
+            instance(&["instance", "back", "a", "3"]),
+            InstanceCommand::Back {
+                name: "a".to_owned(),
+                point: 3,
+            }
+        );
+        assert_eq!(
+            instance(&["instance", "drop", "a", "3", "--yes"]),
+            InstanceCommand::Drop {
+                name: "a".to_owned(),
+                point: 3,
+                confirmed: true,
+            }
+        );
+        for wrong in [&["back", "a"][..], &["back", "a", "x"], &["save", "a", "1"]] {
+            let mut args = vec!["instance"];
+            args.extend(wrong);
+            assert!(parse_str(&args).is_err(), "{wrong:?}");
+        }
+        assert_eq!(
             instance(&["instance", "clone", "a", "b"]),
             InstanceCommand::Clone {
                 from: "a".to_owned(),
@@ -1758,6 +1830,8 @@ pub mod style {
     pub const DISPLAY_SIZE: f32 = 28.0;
     /// A dialog: its width and the room inside its edge.
     pub const DIALOG_WIDTH: f32 = 420.0;
+    /// The most of the restore point dialog its list takes before it scrolls.
+    pub const POINT_LIST_HEIGHT: f32 = 240.0;
     pub const DIALOG_PAD: i8 = 24;
     /// The starting screen: the coin's and the loader's size, and how tall coin, words and loader
     /// stand together.

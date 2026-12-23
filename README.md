@@ -246,6 +246,10 @@ proteus instance start farm                      # its own data, control socket 
 proteus instance list
 proteus ctl farm tap 360 640                     # an instance name works where a socket path does
 proteus instance clone farm farm2                # apps, logins and settings; farm must be stopped
+proteus instance save farm                       # a restore point; farm must be stopped
+proteus instance points farm                     # number, age, size
+proteus instance back farm 1                     # go back; how it is now is saved first
+proteus instance drop farm 1                     # asks first; deletes that point
 proteus instance rm farm                         # asks first; deletes its Android data for good
 ```
 
@@ -263,6 +267,22 @@ copy without shared blocks has unit tests on macOS only; Linux and Windows copie
 
 To play several at once, start one with `--sync <instance or socket>` (repeatable): its touches,
 keys and gamepad moves are sent to the others as well. Give them all the same display size.
+
+### Restore points
+
+**Restore points** beside a stopped instance in the launcher (or `instance save` and `back`) saves it
+as it is, to go back to when a game update, an app or a setting broke something. A point holds Android's
+data (apps, logins, Android's settings, and the own system copy with Google's apps) and the instance's
+Proteus settings, storage size included. Key maps and macros are not in it and stay as they are. Online
+games keep progress on their own servers: going back does not undo that.
+
+Going back first saves the present as a point, so it can be undone, and an interruption leaves wholly
+the old or wholly the new state (unit tests cut it at every step; no power cut was tried). Points live
+in the instance's folder: deleting the instance deletes them, a factory reset keeps them, a duplicate
+does not get them. Nothing deletes a point by itself, also not the ones going back saves. On APFS and
+reflink filesystems a point takes little space until things change; elsewhere it takes what Android's
+data takes, which is said before. If the Android image a point's settings name is later replaced, its
+system copy is made again and changes to it (Google's apps) are lost, as at any start.
 
 ### Google sign-in
 

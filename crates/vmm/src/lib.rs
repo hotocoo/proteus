@@ -528,6 +528,50 @@ fn instance_main(command: config::InstanceCommand) -> Result<Option<config::Conf
             println!("{}", copy::instance_cloned(&from, &to));
             println!("{}", copy::INSTANCE_SAME_DEVICE);
         }
+        InstanceCommand::Save { name } => {
+            if let Some(bytes) = instance::point_cost(&root, &name) {
+                eprintln!("{}", copy::point_copies(bytes));
+            }
+            let number = instance::save_point(&root, &name).map_err(failed)?;
+            println!("{}", copy::point_saved(number));
+        }
+        InstanceCommand::Points { name } => {
+            for point in instance::points(&root, &name).map_err(failed)? {
+                let age = point.taken.elapsed().unwrap_or_default().as_secs();
+                let mark = if point.before_back {
+                    copy::POINT_BEFORE_BACK_MARK
+                } else {
+                    ""
+                };
+                println!(
+                    "{}\t{}\t{}\t{mark}",
+                    point.number,
+                    copy::age(age),
+                    copy::point_size(point.bytes)
+                );
+            }
+        }
+        InstanceCommand::Back { name, point } => {
+            instance::go_back(&root, &name, point).map_err(failed)?;
+            println!("{}", copy::point_gone_back(&name));
+            println!("{}", copy::POINT_SERVERS);
+        }
+        InstanceCommand::Drop {
+            name,
+            point,
+            confirmed,
+        } => {
+            if !confirmed {
+                eprint!("{}", copy::point_confirm_delete(point));
+                let mut reply = String::new();
+                std::io::stdin().read_line(&mut reply).map_err(failed)?;
+                if !instance::says_yes(&reply) {
+                    eprintln!("{}", copy::INSTANCE_KEPT);
+                    return Ok(None);
+                }
+            }
+            instance::drop_point(&root, &name, point).map_err(failed)?;
+        }
         InstanceCommand::Remove { name, confirmed } => {
             let mut answer = std::io::stdin().lock();
             let removed =
