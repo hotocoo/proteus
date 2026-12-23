@@ -20,7 +20,7 @@ pub enum Failure {
     ImageMissing,
     KernelMissing,
     BadKernel,
-    TooMuchMemory,
+    BadMemory,
     TooManyCpus,
     DiskFull,
     InUse,
@@ -34,7 +34,7 @@ const FAILURES: [Failure; 10] = [
     Failure::ImageMissing,
     Failure::KernelMissing,
     Failure::BadKernel,
-    Failure::TooMuchMemory,
+    Failure::BadMemory,
     Failure::TooManyCpus,
     Failure::DiskFull,
     Failure::InUse,
@@ -64,10 +64,10 @@ impl Failure {
             },
             VmmError::Config(why) if *why == copy::DATA_DIR_LOCKED => Self::InUse,
             VmmError::Config(why) if *why == copy::TOO_MANY_VCPUS => Self::TooManyCpus,
-            VmmError::Config(why) if *why == copy::RAM_UNMAPPABLE => Self::TooMuchMemory,
+            VmmError::Config(why) if *why == copy::RAM_UNMAPPABLE => Self::BadMemory,
             VmmError::Board(arch::ArchError::KernelImage(_)) => Self::BadKernel,
             // The only thing whose size the user chooses is the memory.
-            VmmError::Board(arch::ArchError::Layout(_)) => Self::TooMuchMemory,
+            VmmError::Board(arch::ArchError::Layout(_)) => Self::BadMemory,
             _ => Self::Unknown,
         }
     }
@@ -208,18 +208,14 @@ fn record(change: impl FnOnce(&mut State)) {
     }
 }
 
-/// Starts keeping the state of the instance `name`, unless another emulator is running it.
+/// Starts keeping the state of the instance `name`.
 pub(crate) fn begin(name: &str) {
     let Ok(root) = instance::root() else {
         return;
     };
-    let (Ok(path), Ok(socket)) = (instance::state(&root, name), instance::socket(&root, name))
-    else {
+    let Ok(path) = instance::state(&root, name) else {
         return;
     };
-    if instance::running(&socket) {
-        return;
-    }
     *OWN.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path, State::default()));
     record(|state| state.up = true);
@@ -295,12 +291,12 @@ pub struct Problem {
 }
 
 /// `failure` of an instance saved with `args`.
-pub fn problem(failure: Failure, args: &[String]) -> Problem {
+pub fn problem(failure: Failure, args: &[String], built_in_kernel: bool) -> Problem {
     let has = |option: &str| args.iter().any(|arg| arg == option);
     let (sentence, fix, report) = match failure {
         Failure::ImageMissing => (text::IMAGE_MISSING, Some(Fix::ChooseImage), false),
         Failure::KernelMissing | Failure::BadKernel => {
-            let own = has(config::KERNEL_OPTION);
+            let own = has(config::KERNEL_OPTION) && built_in_kernel;
             let sentence = if failure == Failure::KernelMissing {
                 text::KERNEL_MISSING
             } else {
@@ -308,7 +304,7 @@ pub fn problem(failure: Failure, args: &[String]) -> Problem {
             };
             (sentence, own.then_some(Fix::BuiltInKernel), !own)
         }
-        Failure::TooMuchMemory => (text::TOO_MUCH_MEMORY, Some(Fix::LessMemory), false),
+        Failure::BadMemory => (text::BAD_MEMORY, Some(Fix::LessMemory), false),
         Failure::TooManyCpus => (text::TOO_MANY_CPUS, Some(Fix::FewerCpus), false),
         Failure::DiskFull => (text::DISK_FULL, Some(Fix::Start), false),
         Failure::InUse => (text::IN_USE, Some(Fix::Start), false),
@@ -327,8 +323,8 @@ pub fn problem(failure: Failure, args: &[String]) -> Problem {
 /// `note` of a running instance.
 pub fn warning(note: Note) -> Problem {
     let (sentence, fix) = match note {
-        // Without the option the CPU is what was asked for, and the note is never made.
-        Note::CpuDrawing => (text::CPU_DRAWING, Some(Fix::Restart)),
+        // Without a GPU in the build, another start cannot help.
+        Note::CpuDrawing => (text::CPU_DRAWING, gfx::AVAILABLE.then_some(Fix::Restart)),
         Note::SlowBoot => (text::SLOW_BOOT, Some(Fix::ForceRestart)),
         Note::NoNetwork => (text::NO_NETWORK, Some(Fix::Restart)),
         Note::StorageLow => (text::STORAGE_LOW, Some(Fix::FreeStorage)),
@@ -449,7 +445,10 @@ impl Watch {
         } else {
             self.failed
                 .get(name)
-                .map(|&(failure, _)| vec![problem(failure, args)])
+                .map(|&(failure, _)| {
+                    let built_in = config::bundled_kernel().is_some();
+                    vec![problem(failure, args, built_in)]
+                })
                 .unwrap_or_default()
         }
     }
@@ -532,12 +531,12 @@ fn masked(body: &str, home: &str, account: &str) -> String {
         .lines()
         .map(|line| {
             let mut line = line.to_owned();
-            let markers = [home, "/Users/", "/home/", "\\Users\\"];
-            for marker in markers.into_iter().filter(|m| m.len() > 1) {
+            let markers = std::iter::once(home).chain(config::HOME_FOLDERS);
+            for marker in markers.filter(|m| m.len() > 1) {
                 while let Some(at) = line.find(marker) {
                     // A path may hold spaces: it is cut up to where a message goes on.
                     let rest = &line[at..];
-                    let end = [": ", "\"", "'"]
+                    let end = config::PATH_ENDS
                         .iter()
                         .filter_map(|stop| rest.find(stop))
                         .min()

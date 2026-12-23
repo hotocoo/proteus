@@ -142,6 +142,17 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
     use window::{Notice, WindowLoop};
 
     let session = session::Session::new(config)?;
+    // After the control socket is this emulator's, so the launcher never reads it half-started.
+    if let Some(name) = &config.instance {
+        trouble::begin(name);
+        // A lesser driver is a fallback too, but the GPU still draws.
+        if GPU_FALLBACK
+            .get()
+            .is_some_and(|(title, _)| *title == copy::WINDOW_TITLE_SOFTWARE)
+        {
+            trouble::note(trouble::Note::CpuDrawing, true);
+        }
+    }
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let setting_up = match &config.android {
         Some(android) => Some(
@@ -704,12 +715,6 @@ pub fn cli_main() -> ExitCode {
                 ));
                 config.gpu = false;
             }
-        }
-    }
-    if let Some(name) = &config.instance {
-        trouble::begin(name);
-        if GPU_FALLBACK.get().is_some() {
-            trouble::note(trouble::Note::CpuDrawing, true);
         }
     }
     let code = match run(&config, started) {

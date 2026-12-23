@@ -41,7 +41,7 @@ fn each_provoked_failure_is_told_by_its_type() {
         // board setup: guest memory layout: RAM would run into the GPU shared-memory window
         (
             VmmError::Board(arch::ArchError::Layout("RAM")),
-            Failure::TooMuchMemory,
+            Failure::BadMemory,
         ),
         // more vCPUs requested than the host or the board supports
         (VmmError::Config(copy::TOO_MANY_VCPUS), Failure::TooManyCpus),
@@ -127,9 +127,15 @@ fn no_remedy_deletes_anything_and_each_changes_only_its_own_option() {
     );
     assert_eq!(changed(Fix::BuiltInKernel, &args).unwrap()[2], "--ram-mib");
     assert_eq!(changed(Fix::Start, &args), None);
-    assert_eq!(problem(Failure::Crashed, &args).fix, Some(Fix::WithoutGpu));
+    assert_eq!(
+        problem(Failure::Crashed, &args, true).fix,
+        Some(Fix::WithoutGpu)
+    );
+    let kernel = |bundled| problem(Failure::KernelMissing, &args, bundled).fix;
+    assert_eq!(kernel(true), Some(Fix::BuiltInKernel));
+    assert_eq!(kernel(false), None);
     // Without a kernel of its own there is nothing to take away: a report instead.
-    let built_in = problem(Failure::KernelMissing, &args[..2]);
+    let built_in = problem(Failure::KernelMissing, &args[..2], true);
     assert_eq!((built_in.fix, built_in.report), (None, true));
 }
 
@@ -178,7 +184,7 @@ fn the_launcher_learns_of_a_failure_and_saves_a_report() {
     watch.look(&root, "phone", false, false);
     assert_eq!(
         watch.problems("phone", false, &args),
-        [problem(Failure::Stopped, &args)]
+        [problem(Failure::Stopped, &args, false)]
     );
     let saved = watch.report(&root, "phone", &root.join("out")).unwrap();
     let report = std::fs::read_to_string(saved).unwrap();

@@ -409,6 +409,10 @@ pub const REPORT_SKIPPED_LEVELS: [&str; 2] = ["proteus debug:", "proteus trace:"
 pub const PANIC_MARK: &str = "panicked at";
 pub const REPORT_SHORTEST_ACCOUNT: usize = 3;
 
+/// Where home folders are, whoever's, and what a message goes on with after a path.
+pub const HOME_FOLDERS: [&str; 3] = ["/Users/", "/home/", "\\Users\\"];
+pub const PATH_ENDS: [&str; 3] = [": ", "\"", "'"];
+
 /// The user's home folder, empty when the system names none.
 pub fn user_home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -418,7 +422,8 @@ pub fn user_home() -> PathBuf {
 
 /// Where screenshots and reports are saved.
 pub fn desktop() -> PathBuf {
-    user_home().join("Desktop")
+    const DESKTOP: &str = "Desktop";
+    user_home().join(DESKTOP)
 }
 
 /// Where ⌘S saves screenshots: the Desktop, named by the time, so they never overwrite each other.

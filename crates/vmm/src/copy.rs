@@ -762,7 +762,7 @@ pub mod trouble {
         "The Android image folder was moved or is missing files. Choose it again.";
     pub const KERNEL_MISSING: &str = "The kernel file that starts Android is missing.";
     pub const BAD_KERNEL: &str = "The kernel file is not one that can start Android.";
-    pub const TOO_MUCH_MEMORY: &str = "This phone asks for more memory than it can be given.";
+    pub const BAD_MEMORY: &str = "This phone's memory setting does not work on this computer.";
     pub const TOO_MANY_CPUS: &str = "This phone asks for more CPUs than this computer has.";
     pub const DISK_FULL: &str = "Your computer's disk is full. Free some space, then try again.";
     pub const IN_USE: &str =

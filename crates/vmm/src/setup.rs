@@ -536,7 +536,8 @@ fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
 
 /// /data's free blocks, blocks and block size, then how many networks Android found to reach the
 /// internet.
-const HEALTH: &str = "stat -f -c '%a %b %S' /data; dumpsys connectivity | grep -c IS_VALIDATED";
+const HEALTH: &str = "stat -f -c '%a %b %S' /data; dumpsys connectivity | \
+     grep -c 'NetworkAgentInfo{.*IS_VALIDATED'";
 
 /// What the health command printed: whether storage is low, and whether there is internet.
 fn parse_health(printed: &str) -> Option<(bool, bool)> {

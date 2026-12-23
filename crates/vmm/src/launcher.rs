@@ -114,6 +114,8 @@ type GuestJob = std::thread::JoinHandle<Result<String, String>>;
 enum Ask {
     DeviceId,
     RefreshPlayStore,
+    /// Not Play Protect's, but a question to the guest all the same.
+    FreeStorage,
 }
 
 /// The instance names in use, for a new instance's default name.
@@ -234,6 +236,7 @@ fn play_protect(name: &str, ask: Ask) -> Result<String, String> {
     match ask {
         Ask::DeviceId => device_id(&guest_shell(name, config::PLAY_PROTECT_ID_QUERY)?),
         Ask::RefreshPlayStore => guest_shell(name, config::PLAY_STORE_REFRESH),
+        Ask::FreeStorage => guest_shell(name, config::STORAGE_SCREEN),
     }
 }
 
@@ -345,12 +348,10 @@ impl Launcher {
                     Err(err) => copy::trouble::report_failed(&err),
                 };
             }
-            Fix::FreeStorage => {
-                self.status = match guest_shell(name, config::STORAGE_SCREEN) {
-                    Ok(_) => copy::trouble::STORAGE_OPENED.to_owned(),
-                    Err(why) => why,
-                };
+            Fix::FreeStorage if self.play_protect_job.is_none() => {
+                self.ask_play_protect(name, Ask::FreeStorage);
             }
+            Fix::FreeStorage => {}
             Fix::Restart => {
                 self.status = stop(name);
                 self.watch.restart(name);
@@ -482,6 +483,7 @@ impl Launcher {
                     status
                 }
                 (Ask::RefreshPlayStore, Ok(Ok(_))) => text::play_store_refreshed(&name),
+                (Ask::FreeStorage, Ok(Ok(_))) => copy::trouble::STORAGE_OPENED.to_owned(),
                 (_, Ok(Err(why))) => why,
                 (_, Err(_)) => copy::UPDATE_STOPPED.to_owned(),
             };
