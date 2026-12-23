@@ -703,8 +703,7 @@ pub const IMAGE_BUSY: &str =
     "an Android image is already being downloaded: wait a moment, then press again";
 pub const IMAGE_NOT_LISTED: &str =
     "Google's build site offers no Android image right now; try again later, or get one by hand";
-pub const IMAGE_INCOMPLETE: &str = "the downloaded package holds no Android system image";
-
+pub const DOWNLOAD_NEEDS_CURL: &str = "Install the `curl` program, then press the button again.";
 pub const DOWNLOAD_OFFLINE: &str =
     "There is no connection to Google: connect to the internet, then press the button again.";
 pub const DOWNLOAD_STOPPED: &str =
@@ -717,6 +716,11 @@ pub const DOWNLOAD_BROKEN: &str =
     "The download was damaged and has been removed: press the button to get it again.";
 pub const UNPACKER_MISSING: &str =
     "Install the `unzip` program, then press the button again; the download is kept.";
+
+/// A failure with nothing better to say than to try again.
+pub fn setup_unfinished(why: impl std::fmt::Display) -> String {
+    format!("Setting up did not finish: press the button again. ({why})")
+}
 
 pub fn no_room_for_android(needed: u64) -> String {
     let gigabytes = needed.div_ceil(crate::config::DISK_GB);
@@ -941,6 +945,7 @@ pub mod gui {
     pub const SETUP_MAY_CLOSE: &str = "You can close this window: the download carries on from \
         here next time.";
     pub const SETUP_DONE: &str = "Android is ready, in its own window. Swipe up to unlock it.";
+    pub const SETUP_STOPPED: &str = "Setting up stopped unexpectedly: press the button again.";
     pub const SETUP_CLOSED: &str =
         "Android was closed before it finished starting. Press the button to start it again.";
     pub const SETUP_SLOW: &str = "Android is taking too long to start: close its window, then \
@@ -949,7 +954,12 @@ pub mod gui {
         "This copy of Proteus is incomplete: download Proteus again, then press the button.";
 
     pub fn setup_did_not_start(why: &str) -> String {
-        format!("Android did not start. Press the button to try again. ({why})")
+        let said = "Android did not start. Press the button to try again.";
+        if why.is_empty() {
+            said.to_owned()
+        } else {
+            format!("{said} ({why})")
+        }
     }
 
     pub fn setup_amount(done: u64, total: u64) -> String {

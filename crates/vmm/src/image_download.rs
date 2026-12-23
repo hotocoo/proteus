@@ -92,7 +92,7 @@ impl Progress {
         };
     }
 
-    fn reached(&self, done: u64) {
+    pub(crate) fn reached(&self, done: u64) {
         let mut step = self.step.lock().unwrap_or_else(PoisonError::into_inner);
         step.done = done;
     }
@@ -142,14 +142,14 @@ pub fn download_from(
     images: &Path,
     progress: &Progress,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(images).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(images).map_err(copy::setup_unfinished)?;
     let lock = update::lock(images, copy::IMAGE_BUSY)?;
     let folder = source.folder(images);
     if folder.join(config::SYSTEM_IMAGE).is_file() {
         return Ok(folder);
     }
     let work = images.join(config::IMAGE_WORK_DIR);
-    std::fs::create_dir_all(&work).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&work).map_err(copy::setup_unfinished)?;
     let package = package(images);
     let whole = work.join(PACKAGE_SIZE_FILE);
     let known = std::fs::read_to_string(&whole)
@@ -163,14 +163,14 @@ pub fn download_from(
 
     let unpacked = work.join(config::IMAGE_UNPACK_DIR);
     let _ = std::fs::remove_dir_all(&unpacked);
-    std::fs::create_dir_all(&unpacked).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&unpacked).map_err(copy::setup_unfinished)?;
     progress.begin(Stage::Unpacking, 0, config::IMAGE_UNPACKED_BYTES);
     unpack(&package, &unpacked, &lock, progress)?;
     if !unpacked.join(config::SYSTEM_IMAGE).is_file() {
         let _ = std::fs::remove_file(&package);
-        return Err(copy::IMAGE_INCOMPLETE.to_owned());
+        return Err(copy::DOWNLOAD_BROKEN.to_owned());
     }
-    std::fs::rename(&unpacked, &folder).map_err(|err| err.to_string())?;
+    std::fs::rename(&unpacked, &folder).map_err(copy::setup_unfinished)?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(folder)
 }
@@ -200,9 +200,9 @@ fn fetch_package(
             .args(args);
         let (status, said) = run(&mut command, lock, progress, done).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
-                copy::UPDATE_NEEDS_CURL.to_owned()
+                copy::DOWNLOAD_NEEDS_CURL.to_owned()
             } else {
-                err.to_string()
+                copy::setup_unfinished(err)
             }
         })?;
         match status {
@@ -212,7 +212,7 @@ fn fetch_package(
     };
     let page = work.join(PAGE_FILE);
     curl(&["-o".as_ref(), page.as_ref(), source.page.as_ref()], &|| 0)?;
-    let page = std::fs::read(&page).map_err(|err| err.to_string())?;
+    let page = std::fs::read(&page).map_err(copy::setup_unfinished)?;
     let link = package_link(&String::from_utf8_lossy(&page), &source.links)?;
     // One byte asked for, only to be told how long the whole is.
     let headers = work.join(HEADERS_FILE);
@@ -229,11 +229,11 @@ fn fetch_package(
         ],
         &|| 0,
     )?;
-    let headers = std::fs::read_to_string(&headers).map_err(|err| err.to_string())?;
+    let headers = std::fs::read_to_string(&headers).map_err(copy::setup_unfinished)?;
     let total = total_size(&headers).ok_or_else(|| copy::DOWNLOAD_REFUSED.to_owned())?;
-    std::fs::write(whole, total.to_string()).map_err(|err| err.to_string())?;
+    std::fs::write(whole, total.to_string()).map_err(copy::setup_unfinished)?;
     if size(package) > total {
-        std::fs::remove_file(package).map_err(|err| err.to_string())?;
+        std::fs::remove_file(package).map_err(copy::setup_unfinished)?;
     }
     let have = size(package);
     if have < total {
@@ -272,7 +272,7 @@ fn curl_failed(code: Option<i32>, said: &str) -> String {
         Some(22 | 33 | 36) => copy::DOWNLOAD_REFUSED.to_owned(),
         Some(23) => copy::no_room_for_android(config::IMAGE_UNPACKED_BYTES),
         Some(35 | 60) => copy::DOWNLOAD_INSECURE.to_owned(),
-        _ => copy::update_fetch_failed(said.trim()),
+        _ => copy::setup_unfinished(said.trim()),
     }
 }
 

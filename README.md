@@ -12,14 +12,22 @@ No QEMU, PCI, UEFI or ACPI: the guest sees a virtio-mmio board and is booted dir
 1. Download `proteus-<version>-macos-arm64-app.zip` from the latest release, unzip it, and drag
    **Proteus.app** to Applications. The app is not notarised, so the first time macOS refuses it; run
    `xattr -dr com.apple.quarantine /Applications/Proteus.app` once, then open it.
-2. Open Proteus and press **Download Android**: it fetches the prebuilt image Proteus is tested with from
-   Google (about 1.1 GB; this project may not redistribute it), unpacks it and fills in a new
-   instance. To do it by hand instead, open
-   <https://ci.android.com/builds/submitted/16644040/aosp_cf_arm64_only_phone-userdebug/latest>,
-   download `aosp_cf_arm64_only_phone-img-16644040.zip`, unzip it into a folder, and choose that
-   folder under **New instance**. Newer builds start (17174557 was tried), but Proteus's graphics
-   driver fixes only fit this one.
-3. Press **Create and start**. Android boots in about 20 seconds; swipe up to unlock.
+2. Press **Set up Android**, then swipe up to unlock.
+
+That one press downloads the image Proteus is tested with from Google (about 1.1 GB; this project may
+not redistribute it), makes an instance with the Gaming settings fitted to this computer (on an 8 GB
+MacBook Air, 6 CPUs and 4 GB) and starts it. It wants about 6 GB of free disk. If something fails, the
+window says what to do, and pressing again carries on without downloading what already arrived.
+
+Tried: the download, resuming and each failure against a stand-in server on this computer, and setting
+up and booting a real instance, headless, from an image already there. Not tried: the one-press
+download from Google itself, the button in a real window, and Windows or Linux.
+
+**Set it up myself** gives the usual pages: **Download Android**, or by hand: open
+<https://ci.android.com/builds/submitted/16644040/aosp_cf_arm64_only_phone-userdebug/latest>,
+download `aosp_cf_arm64_only_phone-img-16644040.zip`, unzip it into a folder, and choose that folder
+under **New instance**. Newer builds start (17174557 was tried), but Proteus's graphics driver fixes
+only fit this one.
 
 Each instance is a phone of its own. The launcher starts, stops and deletes them, and **Settings**
 changes everything about one: the Android image (ROM) and kernel, memory, CPUs, screen size, frame

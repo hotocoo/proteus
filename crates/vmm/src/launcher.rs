@@ -551,7 +551,9 @@ impl Launcher {
             });
         });
         match action {
-            Some(Action::FactoryReset) => self.status = factory_reset(&name, running),
+            Some(Action::FactoryReset) => {
+                self.status = factory_reset(&self.env.instances, &name, running)
+            }
             Some(Action::Restart) => self.status = text::RESTART_FROM_WINDOW.to_owned(),
             None => {}
         }
@@ -942,7 +944,7 @@ impl Launcher {
                 self.listed_at = None;
             }
             Act::Stop => {
-                self.status = stop(name);
+                self.status = stop(&self.env.instances, name);
                 self.listed_at = None;
             }
             Act::Settings => match Form::open_in(self.env.instances.clone(), name) {
@@ -1037,7 +1039,7 @@ impl Launcher {
             sure
         });
         if sure == Some(true) {
-            self.status = delete(&name);
+            self.status = delete(&self.env.instances, &name);
             self.listed_at = None;
         }
         if sure.is_some() || dismissed {
@@ -1188,7 +1190,7 @@ impl Launcher {
 
     /// Starts `name` and keeps hold of its program; gives the status line.
     fn start(&mut self, name: &str) -> String {
-        match start(name) {
+        match (self.env.start)(name) {
             Ok(child) => {
                 self.started.insert(name.to_owned(), child);
                 text::starting(name)
@@ -1448,8 +1450,8 @@ fn list(ui: &mut Ui, shown: &[&Entry], selected: Option<&str>) -> Option<(String
 }
 
 /// that waits on a thread of its own and not in the window; a failure goes to the log.
-fn stop(name: &str) -> String {
-    let socket = instance::root().and_then(|root| instance::socket(&root, name));
+fn stop(root: &std::path::Path, name: &str) -> String {
+    let socket = instance::socket(root, name);
     let socket = match socket {
         Ok(socket) => socket,
         Err(err) => return err.to_string(),
@@ -1469,16 +1471,14 @@ fn stop(name: &str) -> String {
     }
 }
 
-fn delete(name: &str) -> String {
-    let removed = instance::root().and_then(|root| {
-        instance::remove(
-            &root,
-            name,
-            true,
-            &mut std::io::sink(),
-            &mut std::io::empty(),
-        )
-    });
+fn delete(root: &std::path::Path, name: &str) -> String {
+    let removed = instance::remove(
+        root,
+        name,
+        true,
+        &mut std::io::sink(),
+        &mut std::io::empty(),
+    );
     match removed {
         Ok(_) => text::deleted(name),
         Err(err) => err.to_string(),
@@ -1486,11 +1486,11 @@ fn delete(name: &str) -> String {
 }
 
 /// Deletes the Android data of a stopped instance, so it starts as a new phone.
-fn factory_reset(name: &str, running: bool) -> String {
+fn factory_reset(root: &std::path::Path, name: &str, running: bool) -> String {
     if running {
         return text::STOP_FIRST.to_owned();
     }
-    let wiped = instance::root().and_then(|root| instance::wipe_data(&root, name));
+    let wiped = instance::wipe_data(root, name);
     match wiped {
         Ok(()) => text::reset_done(name),
         Err(err) => err.to_string(),

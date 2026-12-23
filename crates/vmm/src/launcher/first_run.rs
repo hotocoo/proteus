@@ -48,7 +48,7 @@ impl Env {
 
 fn this_computer() -> Result<(), String> {
     use hv::HypervisorBackend as _;
-    instance::root().map_err(|err| err.to_string())?;
+    instance::root().map_err(copy::setup_unfinished)?;
     hv::Host::probe().map_err(|err| copy::no_hypervisor(&err.to_string()))?;
     config::bundled_kernel()
         .map(drop)
@@ -126,10 +126,10 @@ fn make(env: &Env, image: &Path, free: Option<u64>) -> Result<String, String> {
     crate::settings_ui::apply_preset(&mut settings, &config::PRESET_GAMING);
     settings.userdata_gib = storage_gb(free);
     let keymaps = instance::dir(root, &name)
-        .map_err(|err| err.to_string())?
+        .map_err(copy::setup_unfinished)?
         .join(config::INSTANCE_KEYMAPS_DIR);
     settings.keymap_dir = keymaps.to_string_lossy().into_owned();
-    instance::create(root, &name, &settings.to_args(), root).map_err(|err| err.to_string())?;
+    instance::create(root, &name, &settings.to_args(), root).map_err(copy::setup_unfinished)?;
     Ok(name)
 }
 
@@ -236,7 +236,7 @@ impl Launcher {
                             self.boot(&name);
                         }
                         Ok(Err(why)) => self.setup.said = why,
-                        Err(_) => self.setup.said = copy::UPDATE_STOPPED.to_owned(),
+                        Err(_) => self.setup.said = text::SETUP_STOPPED.to_owned(),
                     }
                     self.listed_at = None;
                 } else {
@@ -593,7 +593,10 @@ pub mod tests {
                 (Stage::Unpacking, 900_000_000, 2_000_000_000, "unpacking"),
             ] {
                 let progress = Arc::new(Progress::default());
-                progress.begin(stage, done, total);
+                // Begun some way back, so the line with the time left shows.
+                progress.begin(stage, done / 2, total);
+                progress.reached(done);
+                std::thread::sleep(config::SETUP_RATE_SETTLE);
                 let job = std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_secs(20));
                     Ok(String::new())
@@ -613,10 +616,30 @@ pub mod tests {
                 .insert("phone".to_owned(), child);
             harness.state_mut().setup.phase = Phase::Starting(Instant::now(), Arc::default(), job);
             shot(&mut harness, "starting");
+            harness.state_mut().setup.said = text::SETUP_SLOW.to_owned();
+            shot(&mut harness, "slow");
             for child in harness.state_mut().started.values_mut() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            let launcher = harness.state_mut();
+            launcher.started.clear();
+            launcher.setup.phase = Phase::Idle;
+            launcher.setup.said = text::setup_did_not_start("");
+            launcher.entries = vec![super::super::Entry {
+                name: "phone".to_owned(),
+                ..Default::default()
+            }];
+            shot(&mut harness, "failed-after-create");
+            let launcher = harness.state_mut();
+            launcher.setup.made = None;
+            launcher.setup.by_hand = true;
+            launcher.status = text::SETUP_DONE.to_owned();
+            shot(&mut harness, "done");
+            let launcher = harness.state_mut();
+            launcher.status.clear();
+            launcher.entries.clear();
+            shot(&mut harness, "by-hand");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -628,8 +651,14 @@ pub mod tests {
     fn prepares_a_real_instance_from_an_image_already_here() {
         assert!(std::env::var_os(config::PROTEUS_HOME_VARIABLE).is_some());
         let mut env = Env::real();
-        // The test program carries no kernel beside it.
-        env.check = || Ok(());
+        // Nothing may be fetched. The real check of this computer runs, so the test program must
+        // be signed for the hypervisor and have the kernel beside it.
+        env.source = Arc::new(Source {
+            page: "http://127.0.0.1:1/page".to_owned(),
+            links: "http://127.0.0.1:1/".to_owned(),
+            protocols: "=http",
+            ..Source::google()
+        });
         let name = prepare(&env, &Progress::default()).unwrap();
         println!(
             "{name} {:?}",
