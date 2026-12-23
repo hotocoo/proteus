@@ -112,7 +112,7 @@ What works today, on Apple Silicon Macs (macOS 15 or later):
 - Key maps for playing with keyboard and mouse, including mouse-wheel pinch zoom.
 - Each host gamepad shows up in Android as a gamepad of its own, up to four.
 - Sound, played through this machine's default output.
-- Microphone, for voice chat: off unless you turn it on for an instance. It is opened only while an app in Android is recording. With the current Android image about 13% of a recording is missing: 30 gaps of 85 ms of silence in every 20 seconds, at 48 and at 16 kHz (measured with generated sound, not a real microphone). The cause is the image's audio service, which takes the sound in about 15% slower than it was recorded; faster delivery and larger sound buffers in the guest did not help.
+- Microphone, for voice chat: off unless you turn it on for an instance. It is opened only while an app in Android is recording. With the current Android image recordings are broken up: in every 20 seconds there are 30 gaps of 85 ms of silence (13% of the recording), and about 200 short cuts that drop about 2 seconds of what was said in all, at 48 and at 16 kHz (measured with generated sound, not a real microphone). The cause is the image's audio service, which takes the sound in about 15% slower than it is recorded. Handing it over faster and a larger sound buffer in the guest did not help, and the size that decides it is built into the service.
 - Several instances at once, with one able to drive the others.
 - Plain Linux kernels boot too, to a shell on the serial console.
 
