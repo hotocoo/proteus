@@ -2038,13 +2038,15 @@ static QUITTING: std::sync::Mutex<Option<Arc<Controller>>> = std::sync::Mutex::n
 static GUARDED: std::sync::Once = std::sync::Once::new();
 
 /// A quit from macOS ends the process with `exit` without passing through the window: the guest
-/// is not shut down, and gfxstream's threads crash on its locks as they are torn down. This writes
-/// out what Android holds, then ends the process before anything is torn down under the running
-/// machine. Does nothing once the window has shut the machine down itself.
+/// is not shut down, and gfxstream's threads crash on its locks as they are torn down. This shuts
+/// Android down first, as closing the window does: writing out its disks alone loses what apps and
+/// Android itself still hold in memory (a setting changed half a second ago). Then it ends the
+/// process before anything is torn down under the machine. Does nothing once the window has shut
+/// the machine down itself.
 fn quit_guarded() {
     let controller = QUITTING.lock().ok().and_then(|mut held| held.take());
     if let Some(controller) = controller {
-        controller.sync_guest();
+        controller.shut_down();
         // SAFETY: ends the process at once; nothing after this needs to run.
         unsafe { libc::_exit(0) };
     }

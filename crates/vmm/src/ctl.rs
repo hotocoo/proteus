@@ -877,7 +877,7 @@ impl Controller {
     }
 
     /// Writes everything the guest still holds to its disks, if Android is up.
-    pub fn sync_guest(&self) {
+    fn sync_guest(&self) {
         let port = self.adb_port.load(Ordering::SeqCst);
         if port != 0
             && let Err(err) =
