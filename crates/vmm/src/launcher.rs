@@ -883,9 +883,7 @@ impl Launcher {
                 });
             });
             ui.add_space(tune::GAP);
-            let args = instance::root()
-                .and_then(|root| instance::args(&root, &entry.name))
-                .unwrap_or_default();
+            let args = instance::args(&self.env.instances, &entry.name).unwrap_or_default();
             let problems = self.watch.problems(&entry.name, entry.running, &args);
             if let Some(fix) = trouble::show(ui, &problems) {
                 act = Some((entry.name.clone(), Act::Fix(fix)));
@@ -2066,6 +2064,38 @@ mod tests {
             harness.step();
         }
         assert_eq!(harness.state().status, copy::INSTANCE_BAD_NAME);
+    }
+
+    #[test]
+    fn the_button_beside_a_failure_puts_it_right_and_starts_the_instance() {
+        use trouble::Failure;
+        let root = std::env::temp_dir().join(format!("proteus-launch-fix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let args = ["--ram-mib", "999999", "--vcpus", "999", "--gpu"].map(str::to_owned);
+        for (failure, button, gone) in [
+            (Failure::BadMemory, copy::trouble::LESS_MEMORY, "999999"),
+            (Failure::TooManyCpus, copy::trouble::FEWER_CPUS, "999"),
+            (Failure::Crashed, copy::trouble::WITHOUT_GPU, "--gpu"),
+        ] {
+            instance::create(&root, "phone", &args, std::path::Path::new("/")).unwrap();
+            let failed = format!("failed {}", failure.exit_code());
+            std::fs::write(instance::state(&root, "phone").unwrap(), failed).unwrap();
+            let mut launcher = Launcher::new(first_run::Env {
+                instances: root.clone(),
+                ..first_run::tests::env(&root)
+            });
+            launcher.selected = Some("phone".to_owned());
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1180.0, 800.0))
+                .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+            harness.run_steps(3);
+            harness.get_by_label(button).click();
+            harness.run_steps(2);
+            let now = instance::args(&root, "phone").unwrap();
+            assert!(!now.iter().any(|arg| arg == gone), "{button}: {now:?}");
+            assert_eq!(harness.state().status, "no start in tests", "{button}");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]
