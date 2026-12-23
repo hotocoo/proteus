@@ -225,6 +225,11 @@ pause. While paused, `ctl` commands that need Android (shell, taps, install) are
 the window or `shutdown` continues Android first and shuts it down properly. Android must have
 finished starting. Linux and Windows have no pause yet.
 
+Tried headless on a Mac: a 15-minute pause (no processor time, a counter in Android carried on,
+no ANR, tombstone or stall in the logs, the clock right and the network up a minute later), 100
+quick pauses and resumes, and shutting down while paused. Not tried: the window and launcher
+buttons by hand, sound and the microphone, a game.
+
 ### Playing with keyboard and mouse
 
 A key map says which keys and mouse movements stand for which touches: taps, a virtual joystick on

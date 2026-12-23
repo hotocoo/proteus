@@ -171,6 +171,7 @@ fn own(
                     }
                     thread::park();
                 }
+                PAUSE.unwatch();
                 drop(stream);
             }
             Err(why) => {

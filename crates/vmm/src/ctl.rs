@@ -59,7 +59,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 // Windows has AF_UNIX sockets too (since 10 1803), but the standard library does not wrap them.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -868,6 +868,10 @@ pub struct Controller {
     pub gesture: Mutex<()>,
     /// Set once a shutdown has begun; held while pausing, so that the two do not cross.
     pub(crate) closing: Mutex<bool>,
+    /// The boot (plus one) in which Android has said that it started: not asked again.
+    pub(crate) booted: AtomicU64,
+    /// Whether a thread is already waiting to set Android's clock.
+    pub(crate) clock_due: Arc<AtomicBool>,
     /// The file that is there while paused, for the launcher to see.
     pub(crate) marker: OnceLock<PathBuf>,
     /// Where requests for the window go, while there is one.
@@ -957,11 +961,14 @@ impl Controller {
         }
         // A guest that is starting up has host-side time limits running, which would misfire.
         let port = self.adb_port.load(Ordering::SeqCst);
-        if port != 0
-            && !crate::adb::output_within(port, BOOTED_QUERY, PAUSE_BOOTED_ASK)
+        let boot = self.power.boot() + 1;
+        if port != 0 && self.booted.load(Ordering::SeqCst) != boot {
+            if !crate::adb::output_within(port, BOOTED_QUERY, PAUSE_BOOTED_ASK)
                 .is_ok_and(|said| said.trim() == BOOTED_ANSWER)
-        {
-            return Err(copy::PAUSE_BOOTING.to_owned());
+            {
+                return Err(copy::PAUSE_BOOTING.to_owned());
+            }
+            self.booted.store(boot, Ordering::SeqCst);
         }
         if PAUSE.pause(hv::ticks) {
             if let Some(marker) = self.marker.get()
@@ -986,7 +993,7 @@ impl Controller {
             self.window_told();
             let port = self.adb_port.load(Ordering::SeqCst);
             if port != 0 {
-                set_clock(port);
+                set_clock(port, &self.clock_due);
             }
         }
         was
@@ -1532,17 +1539,29 @@ fn skip_line_end(reader: &mut impl BufRead) {
 
 /// Android's clock stood still with the guest. It is set from the host's, on a thread of its own
 /// so that the one that resumed (the window's) does not wait for the guest.
-fn set_clock(port: u16) {
+fn set_clock(port: u16, due: &Arc<AtomicBool>) {
+    // One thread is enough however often the guest is paused again before it has run.
+    if due.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let due = Arc::clone(due);
     let set = move || {
-        // Paused again already: the time is read when the guest can take it.
-        PAUSE.wait();
-        // Read here, just before it is sent.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let command = format!("{CLOCK_COMMAND} {}", now.as_millis());
-        if let Err(err) = crate::adb::output_within(port, &command, CLOCK_SET_WAIT) {
-            log::warn!("{}", copy::clock_not_set(&err));
+        loop {
+            // Paused again already: the time is read when the guest can take it.
+            PAUSE.wait();
+            let pauses = PAUSE.count();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let command = format!("{CLOCK_COMMAND} {}", now.as_millis());
+            if let Err(err) = crate::adb::output_within(port, &command, CLOCK_SET_WAIT) {
+                log::warn!("{}", copy::clock_not_set(&err));
+            }
+            // A pause in between may have held the time back: it is old then, so send it again.
+            due.store(false, Ordering::SeqCst);
+            if PAUSE.count() == pauses || due.swap(true, Ordering::SeqCst) {
+                break;
+            }
         }
     };
     if let Err(err) = thread::Builder::new()
@@ -1667,6 +1686,7 @@ impl Drop for Server {
             let _ = accepting.join();
         }
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(paused_marker(&self.path));
     }
 }
 
@@ -1719,6 +1739,16 @@ mod tests {
         serve(controller, commands.as_bytes(), &mut output);
         let text = String::from_utf8(output).unwrap();
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_paused_guest_takes_only_what_leaves_it_alone_or_lets_go() {
+        for line in ["resume", "shutdown", "stop", "pause", "lift 1"] {
+            assert!(parse(line).unwrap().works_paused(), "{line}");
+        }
+        for line in ["tap 1 1", "shell id", "touch 1 1 1", "shake"] {
+            assert!(!parse(line).unwrap().works_paused(), "{line}");
+        }
     }
 
     #[test]

@@ -64,6 +64,12 @@ impl Pause {
         lock(&self.state).watchers.push(thread::current());
     }
 
+    /// Ends the calling thread's `watch`.
+    pub fn unwatch(&self) {
+        let me = thread::current().id();
+        lock(&self.state).watchers.retain(|one| one.id() != me);
+    }
+
     /// Ticks to hide from the guest's counter.
     #[cfg(any(test, target_arch = "aarch64"))]
     pub fn skipped(&self) -> u64 {

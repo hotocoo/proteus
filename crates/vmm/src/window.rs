@@ -1287,6 +1287,14 @@ impl App {
             WindowRequest::PauseChanged => {
                 if PAUSE.paused() {
                     self.let_go();
+                    // The display link would wake this loop at every refresh, with nothing new.
+                    self.stop_pacing();
+                    self.frame_waiting = true;
+                } else if self.pacer.is_none()
+                    && let Some(shown) = self.shown.take()
+                {
+                    self.start_pacing(&shown);
+                    self.shown = Some(shown);
                 }
                 self.sync_pointer();
                 if let Some(shown) = &self.shown {
@@ -1574,8 +1582,17 @@ impl App {
         }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn stop_pacing(&mut self) {
+        self.clock = None;
+        self.pacer = None;
+    }
+
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     fn start_pacing(&mut self, _shown: &Shown) {}
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn stop_pacing(&mut self) {}
 
     /// The display refreshes: draws the newest guest frame if the pacer says it is time, and
     /// takes note of frames that reached the screen.
