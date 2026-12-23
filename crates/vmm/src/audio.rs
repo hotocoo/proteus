@@ -13,7 +13,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -301,8 +301,9 @@ impl Convert {
 
 /// An input just opened: the draining end of its ring, in the guest's format, and its thread.
 type Listening = Result<(rtrb::Consumer<i16>, Arc<Owned>), String>;
-/// Opens an input (`listen`, but for tests: nothing else may touch a real microphone).
-type MicOpener = fn(Format) -> Listening;
+/// Opens an input (`listen`, but for tests: nothing else may touch a real microphone). The flag
+/// goes false when the guest stops recording: an input not yet started then must never be.
+type MicOpener = fn(Format, Arc<AtomicBool>) -> Listening;
 
 /// How many samples of `format` last `time`.
 fn samples_in(format: Format, time: Duration) -> usize {
@@ -335,7 +336,7 @@ where
 }
 
 /// Opens the host's default input as the host has it, and converts to `format`.
-fn listen(format: Format) -> Listening {
+fn listen(format: Format, wanted: Arc<AtomicBool>) -> Listening {
     let (ring, drain) = rtrb::RingBuffer::new(samples_in(format, MIC_RING));
     let owned = own(copy::MIC_THREAD, move |failed, owner| {
         let device = cpal::default_host()
@@ -354,6 +355,10 @@ fn listen(format: Format) -> Listening {
             other => return Err(copy::mic_format(&other)),
         };
         let stream = build(&device, config, convert, ring, failed, owner)?;
+        // Opening can take as long as the permission question; the guest may be gone by now.
+        if !wanted.load(Ordering::SeqCst) {
+            return Err(String::new());
+        }
         stream.play().map_err(|err| err.to_string())?;
         Ok(stream)
     })?;
@@ -365,6 +370,8 @@ enum Input {
     /// The guest is not recording.
     #[default]
     Closed,
+    /// An opening that was given up is still under way; the next one starts when it is over.
+    Waiting,
     Opening(mpsc::Receiver<Listening>),
     Open(rtrb::Consumer<i16>, Arc<Owned>),
     /// It would not open; the guest hears silence until the next try.
@@ -376,6 +383,10 @@ pub struct Microphone {
     input: Input,
     format: Format,
     opener: MicOpener,
+    /// The latest opening's flag, false once the guest stopped recording.
+    wanted: Arc<AtomicBool>,
+    /// Alive while an opening is under way: there is never more than one.
+    opening: Weak<()>,
     /// Whether this recording's failure to open has been logged.
     complained: bool,
 }
@@ -386,6 +397,8 @@ impl Default for Microphone {
             input: Input::Closed,
             format: Format::default(),
             opener: listen,
+            wanted: Arc::default(),
+            opening: Weak::new(),
             complained: false,
         }
     }
@@ -393,8 +406,19 @@ impl Default for Microphone {
 
 impl Microphone {
     fn open(&mut self) {
+        if self.opening.strong_count() > 0 {
+            self.input = Input::Waiting;
+            return;
+        }
         let (opener, format) = (self.opener, self.format);
-        self.input = match try_again(move || opener(format)) {
+        let under_way = Arc::new(());
+        self.opening = Arc::downgrade(&under_way);
+        self.wanted = Arc::new(AtomicBool::new(true));
+        let wanted = Arc::clone(&self.wanted);
+        self.input = match try_again(move || {
+            let _under_way = under_way;
+            opener(format, wanted)
+        }) {
             Some(opening) => Input::Opening(opening),
             None => Input::Refused(Instant::now() + AUDIO_REOPEN_INTERVAL),
         };
@@ -421,6 +445,7 @@ impl Microphone {
             },
             Input::Open(_, owned) if owned.failed.load(Ordering::SeqCst) => self.open(),
             Input::Refused(retry_at) if Instant::now() >= *retry_at => self.open(),
+            Input::Waiting => self.open(),
             Input::Closed | Input::Open(..) | Input::Refused(_) => {}
         }
     }
@@ -434,7 +459,9 @@ impl AudioSource for Microphone {
     }
 
     fn stop(&mut self) {
-        // Lets go of the stream, or of the answer of an opening, which then closes itself.
+        // Lets go of the stream, or of the answer of an opening, which then closes itself; one
+        // not yet started is told not to.
+        self.wanted.store(false, Ordering::SeqCst);
         self.input = Input::Closed;
     }
 
@@ -526,7 +553,7 @@ mod tests {
     }
 
     /// A stand-in for the host's microphone: slow to open, then a ring that is already filled.
-    fn fake_microphone(format: Format) -> Listening {
+    fn fake_microphone(format: Format, _: Arc<AtomicBool>) -> Listening {
         thread::sleep(Duration::from_millis(100));
         let (mut ring, drain) = rtrb::RingBuffer::new(samples_in(format, MIC_RING));
         let mut value = 0;
@@ -577,7 +604,7 @@ mod tests {
     #[test]
     fn a_microphone_that_would_not_open_is_silence_and_is_tried_again_later() {
         let mut microphone = Microphone {
-            opener: |_| Err("refused".to_owned()),
+            opener: |_, _| Err("refused".to_owned()),
             ..Microphone::default()
         };
         microphone.start(MONO_16K);
@@ -590,6 +617,49 @@ mod tests {
         assert_eq!(frames, [0; 64]);
         microphone.read(&mut frames);
         assert!(matches!(microphone.input, Input::Refused(_)), "hurried");
+    }
+
+    #[test]
+    fn a_microphone_still_opening_when_the_guest_stops_is_never_started_and_is_the_only_one() {
+        static OPENINGS: AtomicUsize = AtomicUsize::new(0);
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        static ANSWERED: AtomicBool = AtomicBool::new(false);
+        /// Waits as for the permission question, then does what `listen` does with the flag.
+        fn slow(format: Format, wanted: Arc<AtomicBool>) -> Listening {
+            OPENINGS.fetch_add(1, Ordering::SeqCst);
+            while !ANSWERED.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            if !wanted.load(Ordering::SeqCst) {
+                return Err(String::new());
+            }
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            fake_microphone(format, wanted)
+        }
+        let mut microphone = Microphone {
+            opener: slow,
+            ..Microphone::default()
+        };
+        let mut frames = [0; 64];
+        for _ in 0..3 {
+            microphone.start(MONO_16K);
+            microphone.read(&mut frames);
+            microphone.stop();
+        }
+        ANSWERED.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        while microphone.opening.strong_count() > 0 {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            thread::yield_now();
+        }
+        assert_eq!(OPENINGS.load(Ordering::SeqCst), 1);
+        assert_eq!(STARTED.load(Ordering::SeqCst), 0);
+        microphone.start(MONO_16K);
+        while !matches!(microphone.input, Input::Open(..)) {
+            assert!(began.elapsed() < Duration::from_secs(5), "never opened");
+            microphone.read(&mut frames);
+        }
+        assert_eq!(STARTED.load(Ordering::SeqCst), 1);
     }
 
     #[test]

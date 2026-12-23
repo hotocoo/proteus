@@ -71,6 +71,9 @@ const SILENCE_PAUSE: Duration = Duration::from_millis(100);
 /// The shortest wait between two capture buffers of a recording that is behind, as the divisor of
 /// a buffer's length: two makes up lost time at twice the pace.
 const CAPTURE_CATCH_UP: u32 = 2;
+/// How long a capture buffer with no room for sound is held: handed straight back, a guest that
+/// keeps queueing them would spin the recording thread.
+const CAPTURE_EMPTY_WAIT: Duration = Duration::from_millis(10);
 /// The most sound taken from one playback buffer: more than a second of it.
 const PERIOD_MAX: usize = 256 << 10;
 
@@ -504,7 +507,10 @@ fn record(
                 .map_or(0, |writer| writer.available_bytes());
             let len = capture_len(room.saturating_sub(XFER_STATUS_LEN), format);
             let frames = len / format.bytes_per_frame();
-            let lasts = Duration::from_secs(frames as u64) / format.rate;
+            let lasts = match frames {
+                0 => CAPTURE_EMPTY_WAIT * CAPTURE_CATCH_UP,
+                _ => Duration::from_secs(frames as u64) / format.rate,
+            };
             let now = Instant::now();
             let (next, full_at) = next_full(*clock, now, lasts);
             *clock = next;
@@ -1100,6 +1106,45 @@ mod tests {
         tell.send(Capture::Quit).unwrap();
         thread.join().unwrap();
         assert!(heard.try_recv().is_err(), "stopped twice");
+    }
+
+    #[test]
+    fn a_capture_buffer_with_no_room_for_sound_is_not_handed_straight_back() {
+        let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MEM_SIZE)]).unwrap();
+        let mock = MockSplitQueue::create(&mem, GuestAddress(0), QUEUE_LEN);
+        mem.write_slice(&words(&[MIC_STREAM]), GuestAddress(REQUEST_AT))
+            .unwrap();
+        let chain = [
+            RawDescriptor::from(Descriptor::new(REQUEST_AT, 4, NEXT, 1)),
+            RawDescriptor::from(Descriptor::new(
+                RESPONSE_AT,
+                XFER_STATUS_LEN as u32,
+                VRING_DESC_F_WRITE as u16,
+                0,
+            )),
+        ];
+        mock.add_desc_chains(&chain, 0).unwrap();
+        let queue: Queue = mock.create_queue().unwrap();
+        let (told, _heard) = mpsc::channel();
+        let (tell, commands) = mpsc::channel();
+        let thread = thread::spawn({
+            let mem = mem.clone();
+            let irq = VirtioInterrupt::new(Arc::new(NoLine));
+            move || drop(record(Box::new(Sevens(told)), queue, mem, irq, commands))
+        });
+        let used = || -> u16 { mem.read_obj(mock.used_addr().unchecked_add(2)).unwrap() };
+        let began = Instant::now();
+        tell.send(Capture::Start).unwrap();
+        while used() < 1 {
+            assert!(began.elapsed() < Duration::from_secs(5), "kept");
+            thread::yield_now();
+        }
+        assert!(
+            began.elapsed() >= CAPTURE_EMPTY_WAIT,
+            "handed straight back"
+        );
+        tell.send(Capture::Quit).unwrap();
+        thread.join().unwrap();
     }
 
     #[test]
