@@ -32,6 +32,8 @@ struct Pending {
     side: File,
     /// Image block number to its slot in the side file.
     slots: BTreeMap<u64, u64>,
+    /// A write was lost (the drive is full, say), so these writes must never become the image's.
+    lost: bool,
 }
 
 #[derive(Debug)]
@@ -152,10 +154,21 @@ impl Guard {
         Ok(())
     }
 
-    pub(super) fn write(&mut self, mut at: u64, mut from: &[u8]) -> io::Result<()> {
+    pub(super) fn write(&mut self, at: u64, from: &[u8]) -> io::Result<()> {
         self.usable()?;
-        let Some(pending) = &mut self.pending else {
+        if self.pending.is_none() {
             return write_at(&self.base, at, from);
+        }
+        let done = self.hold(at, from);
+        if let (Err(_), Some(pending)) = (&done, &mut self.pending) {
+            pending.lost = true;
+        }
+        done
+    }
+
+    fn hold(&mut self, mut at: u64, mut from: &[u8]) -> io::Result<()> {
+        let Some(pending) = &mut self.pending else {
+            return Ok(());
         };
         while !from.is_empty() {
             let (number, within) = (at / BLOCK, at % BLOCK);
@@ -223,6 +236,7 @@ impl Guard {
         self.pending = Some(Pending {
             side,
             slots: BTreeMap::new(),
+            lost: false,
         });
         Ok(())
     }
@@ -238,6 +252,19 @@ impl Guard {
         let Some(pending) = &self.pending else {
             return Ok(());
         };
+        if pending.lost {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        // The image's blocks are rewritten as they are first: holes and shared blocks take their
+        // space now, so a full drive fails here, where the writes can still be dropped.
+        let mut block = [0u8; BLOCK as usize];
+        for &number in pending.slots.keys() {
+            let at = number * BLOCK;
+            let take = self.len.saturating_sub(at).min(BLOCK) as usize;
+            read_at(&self.base, at, &mut block[..take])?;
+            write_at(&self.base, at, &block[..take])?;
+        }
+        self.base.sync_all()?;
         let mut by_slot = vec![0u64; pending.slots.len()];
         for (&number, &slot) in &pending.slots {
             by_slot[slot as usize] = number;
@@ -313,6 +340,46 @@ mod tests {
         recover(&image, &side).unwrap();
         assert!(!side.exists());
         assert_eq!(std::fs::read(&image).unwrap(), before);
+    }
+
+    #[test]
+    fn a_commit_after_a_lost_write_changes_nothing() {
+        let (image, side, mut guard) = guard("lost");
+        let before = std::fs::read(&image).unwrap();
+        guard.command(BEGIN);
+        change(&mut guard);
+        // A side file that cannot be written stands in for a full drive.
+        let writable = std::mem::replace(
+            &mut guard.pending.as_mut().unwrap().side,
+            File::open(&side).unwrap(),
+        );
+        guard.write(2 * BLOCK, &[3; 512]).unwrap_err();
+        guard.pending.as_mut().unwrap().side = writable;
+        guard.write(2 * BLOCK, &[3; 512]).unwrap();
+        guard.command(COMMIT);
+        assert_eq!(guard.answer(), FAILED);
+        assert!(!side.exists() && !guard.holding());
+        assert_eq!(std::fs::read(&image).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_first_takes_the_space_the_image_needs() {
+        use std::os::unix::fs::MetadataExt;
+        let (image, _, mut guard) = guard("space");
+        // An image that is one hole, as the grown part of a disk is.
+        let hole = File::options().write(true).open(&image).unwrap();
+        hole.set_len(0).unwrap();
+        hole.set_len(guard.len).unwrap();
+        guard.command(BEGIN);
+        change(&mut guard);
+        // The mark cannot be written, so the commit stops before the image gets the new bytes.
+        let side = &mut guard.pending.as_mut().unwrap().side;
+        *side = File::open(image.with_file_name("image.grow")).unwrap();
+        guard.command(COMMIT);
+        assert_eq!(guard.answer(), FAILED);
+        assert!(std::fs::read(&image).unwrap().iter().all(|byte| *byte == 0));
+        assert!(std::fs::metadata(&image).unwrap().blocks() > 0);
     }
 
     #[test]
