@@ -32,6 +32,13 @@
 //! from the touches and keys that follow, with the pauses between them, until `record-stop`. `run`
 //! plays one, and `cancel` stops a macro that is playing.
 //!
+//! A recording notes the screen its positions are on, in a comment older versions skip:
+//! `# proteus-size: <width> <height> [<width> <height>]`, the whole screen as shown upright, then
+//! the logical size (`wm size`) as shown, if Android had one. The positions after such a line are
+//! converted as key maps are (`keymap::fit`) to the screen there is when each is played; those
+//! before the first one, so all of a file without it, are used as written. A screen held the other
+//! way (landscape for portrait) ends the macro, as does a position that has no place on this one.
+//!
 //! `install` takes an APK, a directory of split APKs, or an `.apks` / `.xapk` archive (whose OBB
 //! files are copied too). `screenrecord` records the screen (no sound) for the given time, up to
 //! three minutes, and saves it as MP4. Both go through the guest's `adb`.
@@ -116,6 +123,8 @@ pub const SHELL_LINE: &str = "| ";
 /// client that streams without newlines must cost this much buffer and nothing more.
 const MAX_LINE_BYTES: u64 = 64 * 1024;
 const MACRO_COMMENT: char = '#';
+/// Starts the comment that says which screen the macro positions after it are on.
+const MACRO_SIZE: &str = "# proteus-size:";
 /// Starts a line a follower is sent: the command has already been synced once, so it is carried out
 /// and not passed on, which keeps two instances that follow each other from echoing forever.
 const SYNC_PREFIX: &str = "sync ";
@@ -130,7 +139,7 @@ const GESTURE_FINGER: u32 = TOUCH_SLOTS - 1;
 #[cfg(unix)]
 const SOCKET_UMASK: libc::mode_t = 0o177;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Tap {
         x: u32,
@@ -541,6 +550,82 @@ fn counted(rest: &str) -> Option<(&str, u32)> {
     Some((path.trim_end(), last.parse().ok()?))
 }
 
+/// The screen that positions are on, as it is shown upright: all of it, and the logical size
+/// (`wm size`) Android draws into part of it, if it has one.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    full: (u32, u32),
+    logical: Option<(u32, u32)>,
+}
+
+impl Shown {
+    /// Reads what follows `MACRO_SIZE` on its line.
+    fn parse(sizes: &str) -> Option<Self> {
+        let numbers: Vec<u32> = sizes
+            .split_whitespace()
+            .map(|word| word.parse::<u16>().ok().filter(|n| *n > 0).map(u32::from))
+            .collect::<Option<_>>()?;
+        match *numbers.as_slice() {
+            [width, height] => Some(Self {
+                full: (width, height),
+                logical: None,
+            }),
+            [width, height, to_width, to_height] => Some(Self {
+                full: (width, height),
+                logical: Some((to_width, to_height)),
+            }),
+            _ => None,
+        }
+    }
+
+    fn line(self) -> String {
+        let mut line = format!("{MACRO_SIZE} {} {}", self.full.0, self.full.1);
+        if let Some((width, height)) = self.logical {
+            line += &format!(" {width} {height}");
+        }
+        line
+    }
+
+    /// `command`, recorded on this screen, with its positions moved to where they are on `now`.
+    /// The conversion is the key maps' own, fed a map that taps those positions.
+    fn convert(self, mut command: Command, now: Self) -> Result<Command, String> {
+        let mut points = match &mut command {
+            Command::Tap { x, y } | Command::Touch { x, y, .. } => vec![(x, y)],
+            Command::Swipe { from, to, .. } => {
+                vec![(&mut from.0, &mut from.1), (&mut to.0, &mut to.1)]
+            }
+            _ => return Ok(command),
+        };
+        if self == now {
+            return Ok(command);
+        }
+        if (self.full.0 > self.full.1) != (now.full.0 > now.full.1) {
+            return Err(copy::CTL_MACRO_TURNED.to_owned());
+        }
+        let pair = |a: u32, b: u32| toml::Value::from(vec![i64::from(a), i64::from(b)]);
+        let taps: Vec<toml::Value> = points
+            .iter()
+            .map(|(x, y)| {
+                let mut tap = toml::Table::new();
+                tap.insert("at".to_owned(), pair(**x, **y));
+                tap.into()
+            })
+            .collect();
+        let mut map = toml::Table::new();
+        map.insert("size".to_owned(), pair(self.full.0, self.full.1));
+        map.insert("tap".to_owned(), taps.into());
+        crate::keymap::unfit(&mut map, self.full, self.logical);
+        crate::keymap::fit(&mut map, now.full, now.logical)
+            .map_err(|_| copy::CTL_MACRO_OFF_SCREEN.to_owned())?;
+        let taps = map.get("tap").and_then(toml::Value::as_array);
+        for (tap, (x, y)) in taps.into_iter().flatten().zip(&mut points) {
+            let at = |index| tap.get("at")?.get(index)?.as_integer()?.try_into().ok();
+            (**x, **y) = at(0).zip(at(1)).ok_or(copy::CTL_MACRO_OFF_SCREEN)?;
+        }
+        Ok(command)
+    }
+}
+
 /// A macro being recorded: the commands so far, as lines of a macro file.
 pub struct Recording {
     path: PathBuf,
@@ -550,24 +635,34 @@ pub struct Recording {
     full: bool,
     /// When the last command was recorded, to write the pause before the next one.
     last: Option<Instant>,
+    /// The screen last noted in `lines`.
+    shown: Option<Shown>,
 }
 
 /// Reads a macro file into its commands. A macro holds what a recording does: inputs and waits.
-fn read_macro(path: &Path) -> Result<Vec<Command>, String> {
+/// Each comes with the screen its positions are on, if the file says.
+fn read_macro(path: &Path) -> Result<Vec<(Option<Shown>, Command)>, String> {
     let too_large = std::fs::metadata(path).is_ok_and(|file| file.len() > MACRO_MAX_BYTES);
     if too_large {
         return Err(copy::CTL_MACRO_TOO_LARGE.to_owned());
     }
     let text = std::fs::read_to_string(path).map_err(|err| copy::file(path, &err))?;
     let mut commands = Vec::new();
+    let mut shown = None;
     for (number, line) in (1..).zip(text.lines()) {
+        if let Some(sizes) = line.trim_start().strip_prefix(MACRO_SIZE) {
+            let read = Shown::parse(sizes);
+            shown = Some(read.ok_or_else(|| copy::ctl_bad_macro_size(path, number))?);
+            continue;
+        }
         let line = line.split(MACRO_COMMENT).next().unwrap_or_default().trim();
         if line.is_empty() {
             continue;
         }
         let command =
             parse(line).filter(|command| command.is_input() || matches!(command, Command::Wait(_)));
-        commands.push(command.ok_or_else(|| copy::ctl_bad_macro_line(path, number))?);
+        let command = command.ok_or_else(|| copy::ctl_bad_macro_line(path, number))?;
+        commands.push((shown, command));
     }
     Ok(commands)
 }
@@ -729,6 +824,18 @@ impl Controller {
     /// Which way up the screen is shown, in quarter turns (see `orientation`).
     pub fn turns(&self) -> u8 {
         self.screen.as_ref().map_or(0, |screen| screen.turns())
+    }
+
+    /// The screen that positions given now are on.
+    fn shown(&self) -> Option<Shown> {
+        let (_, touch) = self.touch.as_ref()?;
+        let panel = touch.lock().unwrap_or_else(PoisonError::into_inner).size();
+        let turns = self.turns();
+        let logical = self.screen.as_ref().and_then(|screen| screen.logical());
+        Some(Shown {
+            full: crate::orientation::upright_size(panel, turns),
+            logical: logical.map(|natural| crate::orientation::upright_size(natural, turns)),
+        })
     }
 
     /// Puts `finger` down, or moves it, at `(x, y)` of the screen as it is shown upright.
@@ -936,6 +1043,12 @@ impl Controller {
         // The pause before a command runs from when the one before it finished (a swipe takes
         // its time, and playing it back takes that time again) to when this one starts.
         let started = Instant::now();
+        // Read before the command, which may be what turns or reshapes the screen.
+        let positional = matches!(
+            command,
+            Command::Tap { .. } | Command::Swipe { .. } | Command::Touch { .. }
+        );
+        let shown = self.shown().filter(|_| positional);
         self.perform(command)?;
         if forward && command.is_input() {
             self.followers.send(command);
@@ -953,6 +1066,8 @@ impl Controller {
                 added.push(Command::Wait(started.saturating_duration_since(last)).to_string());
             }
             recording.last = Some(Instant::now());
+            let noted = shown.filter(|shown| recording.shown != Some(*shown));
+            added.extend(noted.map(Shown::line));
             added.push(command.to_string());
             let bytes: u64 = added.iter().map(|line| line.len() as u64 + 1).sum();
             if recording.bytes + bytes > MACRO_MAX_BYTES {
@@ -961,6 +1076,7 @@ impl Controller {
             } else {
                 recording.bytes += bytes;
                 recording.lines.extend(added);
+                recording.shown = noted.or(recording.shown);
             }
         }
         Ok(())
@@ -1129,11 +1245,16 @@ impl Controller {
                 // What the macro holds down now, as the commands that let go of it.
                 let mut held: Vec<Command> = Vec::new();
                 let played = (0..times).try_for_each(|_| {
-                    commands.iter().try_for_each(|command| {
+                    commands.iter().try_for_each(|(made, command)| {
                         if self.cancel.load(Ordering::SeqCst) {
                             return Err(copy::CTL_MACRO_CANCELLED.to_owned());
                         }
-                        self.execute(command)?;
+                        // To the screen as it is when the command starts.
+                        let command = match (made, self.shown()) {
+                            (Some(made), Some(now)) => made.convert(command.clone(), now)?,
+                            _ => command.clone(),
+                        };
+                        self.execute(&command)?;
                         if let Some(release) = command.release() {
                             held.retain(|other| *other != release);
                             if !command.is_release() {
@@ -1173,6 +1294,7 @@ impl Controller {
                     bytes: copy::MACRO_HEADER.len() as u64 + 1,
                     full: false,
                     last: None,
+                    shown: None,
                 });
                 Ok(())
             }
@@ -1816,13 +1938,14 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], copy::MACRO_HEADER);
-        assert_eq!(lines[1], "touch 0 5 5");
-        let pause: u64 = lines[2].strip_prefix("wait ").unwrap().parse().unwrap();
+        assert_eq!(lines[1], "# proteus-size: 64 48");
+        assert_eq!(lines[2], "touch 0 5 5");
+        let pause: u64 = lines[3].strip_prefix("wait ").unwrap().parse().unwrap();
         assert!((30..1000).contains(&pause), "{pause}");
-        assert_eq!(lines[3], "lift 0");
-        assert!(lines[4].starts_with("wait "));
-        assert_eq!(lines[5], "key 30");
-        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[4], "lift 0");
+        assert!(lines[5].starts_with("wait "));
+        assert_eq!(lines[6], "key 30");
+        assert_eq!(lines.len(), 7);
 
         // Played twice, it runs clean; and what it contains reads back as commands.
         let run = format!("run {} 2\n", path.display());
@@ -1847,7 +1970,7 @@ mod tests {
                 .all(|answer| answer == copy::CTL_OK)
         );
         let text = std::fs::read_to_string(&path).unwrap();
-        let pause = text.lines().nth(2).unwrap().strip_prefix("wait ").unwrap();
+        let pause = text.lines().nth(3).unwrap().strip_prefix("wait ").unwrap();
         // Played back, the swipe takes its time again before this pause starts.
         assert!(pause.parse::<u64>().unwrap() < swipe_ms, "{pause}");
         std::fs::remove_file(&path).unwrap();
@@ -1984,6 +2107,120 @@ mod tests {
             ]
         );
         assert!(followed.try_recv().is_err());
+    }
+
+    /// What a controller with `logical` size and `turns` sends its followers when it plays `text`.
+    fn played(text: &str, logical: Option<(u32, u32)>, turns: u8) -> (String, Vec<String>) {
+        let screen = Arc::new(Screen::default());
+        screen.set_logical(logical);
+        screen.set_turns(turns);
+        let (sender, followed) = mpsc::channel();
+        let mut controller = controller(Some(screen));
+        controller.followers = Followers(vec![(sender, Arc::default())]);
+        static FILES: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "proteus-macro-size-{}-{}.txt",
+            std::process::id(),
+            FILES.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::write(&path, text).unwrap();
+        let answer = replies(&controller, &format!("run {}\n", path.display())).remove(0);
+        std::fs::remove_file(&path).unwrap();
+        (answer, followed.try_iter().collect())
+    }
+
+    #[test]
+    fn a_macro_follows_the_screen_it_is_played_on() {
+        let ok = copy::CTL_OK.to_owned();
+        // Portrait, 48x64 as shown: the panel turned a quarter.
+        let macro_of =
+            |size: &str| format!("{size}tap 4 4\nswipe 4 60 44 60 1\ntouch 1 24 32\nlift 1\n");
+        let same = [
+            "sync tap 4 4",
+            "sync swipe 4 60 44 60 1",
+            "sync touch 1 24 32",
+            "sync lift 1",
+        ];
+        let portrait = macro_of("# proteus-size: 48 64\n");
+        assert_eq!(
+            played(&portrait, None, 1),
+            (ok.clone(), same.map(String::from).to_vec())
+        );
+        // The same, turned and reshaped on both sides: nothing moves.
+        let reshaped = macro_of("# proteus-size: 48 64 48 48\n");
+        assert_eq!(played(&reshaped, Some((48, 48)), 1).1, same);
+        // Square: the middle 48x48, rows 8 to 55. Edges stay at edges, at key maps' control size.
+        assert_eq!(
+            played(&portrait, Some((48, 48)), 1),
+            (
+                ok.clone(),
+                [
+                    "sync tap 3 11",
+                    "sync swipe 3 53 45 53 1",
+                    "sync touch 1 24 32",
+                    "sync lift 1",
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+        // And back again.
+        let square = "# proteus-size: 48 64 48 48\ntap 3 11\n";
+        assert_eq!(played(square, None, 1).1, ["sync tap 4 4"]);
+        // Made on a screen twice the size.
+        let larger = "# proteus-size: 96 128\ntap 8 8\ntap 88 120\n";
+        assert_eq!(
+            played(larger, None, 1).1,
+            ["sync tap 4 4", "sync tap 44 60"]
+        );
+        // A file without a size is played as written, and so is a comment about sizes.
+        let old = "# size 1 2\n# tap 9\ntap 4 4\n";
+        assert_eq!(played(old, Some((48, 48)), 1).1, ["sync tap 4 4"]);
+    }
+
+    #[test]
+    fn a_macro_stops_on_a_screen_it_cannot_be_converted_to() {
+        let held = "touch 1 5 5\n# proteus-size: 48 64\ntap 4 4\n";
+        // Landscape now: what is held comes up.
+        let (answer, sent) = played(held, None, 0);
+        assert_eq!(answer, copy::ctl_error(&copy::CTL_MACRO_TURNED));
+        assert_eq!(sent, ["sync touch 1 5 5", "sync lift 1"]);
+        let outside = "# proteus-size: 96 128\ntap 96 1\n";
+        let (answer, sent) = played(outside, None, 1);
+        assert_eq!(answer, copy::ctl_error(&copy::CTL_MACRO_OFF_SCREEN));
+        assert!(sent.is_empty());
+        // A size line that cannot be read refuses the file before anything plays.
+        for bad in ["", "48", "48 0", "48 64 48", "a b", "70000 64"] {
+            let text = format!("tap 1 1\n# proteus-size: {bad}\n");
+            let (answer, sent) = played(&text, None, 0);
+            assert!(answer.contains("line 2"), "{bad}: {answer}");
+            assert!(sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_recording_notes_each_screen_it_was_made_on() {
+        let screen = Arc::new(Screen::default());
+        let controller = controller(Some(Arc::clone(&screen)));
+        let path =
+            std::env::temp_dir().join(format!("proteus-macro-turn-{}.txt", std::process::id()));
+        replies(
+            &controller,
+            &format!("record {}\ntap 1 1\n", path.display()),
+        );
+        screen.set_turns(1);
+        screen.set_logical(Some((48, 48)));
+        replies(&controller, "tap 2 12\ntap 3 13\nrecord-stop\n");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let noted: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with(MACRO_SIZE))
+            .collect();
+        assert_eq!(
+            noted,
+            ["# proteus-size: 64 48", "# proteus-size: 48 64 48 48"]
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
