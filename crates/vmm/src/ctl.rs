@@ -2220,8 +2220,11 @@ mod tests {
                 .contains("line 1")
         );
         // Made on a square screen, played on a landscape one.
-        let square = "# proteus-size: 48 48\ntap 4 4\n";
-        assert_eq!(played(square, None, 0).1, ["sync tap 4 4"]);
+        let square = "# proteus-size: 48 48\ntap 4 4\ntap 44 44\n";
+        assert_eq!(
+            played(square, None, 0).1,
+            ["sync tap 5 5", "sync tap 58 42"]
+        );
     }
 
     #[test]
