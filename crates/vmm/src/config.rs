@@ -1576,6 +1576,26 @@ mod tests {
         );
         assert_eq!(instance(&["instance", "list"]), InstanceCommand::List);
         assert_eq!(
+            instance(&["instance", "back", "a", "3"]),
+            InstanceCommand::Back {
+                name: "a".to_owned(),
+                point: 3,
+            }
+        );
+        assert_eq!(
+            instance(&["instance", "drop", "a", "3", "--yes"]),
+            InstanceCommand::Drop {
+                name: "a".to_owned(),
+                point: 3,
+                confirmed: true,
+            }
+        );
+        for wrong in [&["back", "a"][..], &["back", "a", "x"], &["save", "a", "1"]] {
+            let mut args = vec!["instance"];
+            args.extend(wrong);
+            assert!(parse_str(&args).is_err(), "{wrong:?}");
+        }
+        assert_eq!(
             instance(&["instance", "clone", "a", "b"]),
             InstanceCommand::Clone {
                 from: "a".to_owned(),
@@ -1805,6 +1825,8 @@ pub mod style {
     pub const DISPLAY_SIZE: f32 = 28.0;
     /// A dialog: its width and the room inside its edge.
     pub const DIALOG_WIDTH: f32 = 420.0;
+    /// The most of the restore point dialog its list takes before it scrolls.
+    pub const POINT_LIST_HEIGHT: f32 = 240.0;
     pub const DIALOG_PAD: i8 = 24;
     /// The starting screen: the coin's and the loader's size, and how tall coin, words and loader
     /// stand together.

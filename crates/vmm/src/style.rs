@@ -901,6 +901,14 @@ pub fn dialog<R>(
     (shown.inner, dismissed)
 }
 
+/// A row laid from the right, only as high as what is in it: a right-to-left layout on its own
+/// takes all the height there is, so a dialog that once was taller would stay so.
+pub fn end_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+    });
+}
+
 /// What shows while Android starts: a turning loader and the words, centred in the space. It is
 /// drawn where the picture will be, on black whatever the theme, so it keeps Obsidian's colours.
 pub fn starting(ui: &mut Ui, text: &str) {

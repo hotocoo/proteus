@@ -19,7 +19,7 @@ use crate::config::{
 use crate::copy;
 
 mod points;
-pub use points::{Point, drop_point, go_back, point_cost, points, save_point};
+pub use points::{Point, drop_point, go_back, point_cost, point_count, points, save_point};
 
 const ARGS_FILE: &str = "args";
 const DATA_DIR: &str = "data";

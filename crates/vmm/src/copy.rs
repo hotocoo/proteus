@@ -394,6 +394,7 @@ pub const PANEL_ID: &str = "panel";
 pub const NEW_INSTANCE_ID: &str = "new instance";
 pub const DELETE_ID: &str = "delete instance";
 pub const DUPLICATE_ID: &str = "duplicate instance";
+pub const POINTS_ID: &str = "restore points";
 pub const COPYING_ID: &str = "copying";
 pub const RESET_ID: &str = "factory reset";
 pub const SAVE_BAR_ID: &str = "save bar";
@@ -705,7 +706,10 @@ pub fn point_gone_back(name: &str) -> String {
 
 pub fn point_size(bytes: u64) -> String {
     use crate::config::DISK_GB as GB;
-    format!("holds up to {} GB", bytes.div_ceil(GB))
+    match bytes {
+        0 => "no Android data".to_owned(),
+        _ => format!("holds up to {} GB", bytes.div_ceil(GB)),
+    }
 }
 
 /// How long ago `seconds` is, in the largest unit that has one whole.
@@ -919,6 +923,41 @@ pub mod gui {
     pub const DUPLICATE_HINT: &str = "Makes a new instance with the same apps, logins and settings";
     pub const DUPLICATE_TITLE: &str = "Duplicate instance";
     pub const DUPLICATE_NAME: &str = "New name";
+
+    pub const POINTS: &str = "Restore points";
+    pub const POINTS_BUTTON_HINT: &str =
+        "Save this instance as it is now, to go back to if something breaks";
+    pub const POINTS_HINT: &str = "A restore point keeps Android as it is now (apps, their data \
+        and Android's settings) and this instance's settings. Key maps and macros stay as they are.";
+    pub const POINTS_SHARE: &str = "A point takes little disk space at first, and more as the \
+        instance changes. Deleting one may free less than it holds.";
+    pub const POINTS_NONE: &str = "No restore points yet.";
+    pub const POINT_SAVE: &str = "Save restore point";
+    pub const POINT_GO_BACK: &str = "Go back";
+    pub const CLOSE: &str = "Close";
+
+    pub fn point_ask_back(age: &str) -> String {
+        format!(
+            "Go back to how it was {age}? How it is now is saved as a restore point first, so \
+             you can return."
+        )
+    }
+
+    pub fn point_ask_delete(age: &str) -> String {
+        format!("Delete the restore point from {age} for good?")
+    }
+
+    pub fn saving_point(name: &str) -> String {
+        format!("Saving a restore point of {name}. Keep this window open.")
+    }
+
+    pub fn going_back(name: &str) -> String {
+        format!("Taking {name} back. Keep this window open.")
+    }
+
+    pub const DELETE_POINTS_TOO: &str = "Its restore points are deleted too.";
+    pub const RESET_KEEPS_POINTS: &str = "Restore points stay, with the apps and files in them; \
+        delete them too to be rid of those for good.";
 
     pub fn duplicating(from: &str, to: &str) -> String {
         format!("Copying {from} to {to}. Keep this window open.")

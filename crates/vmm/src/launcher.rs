@@ -67,8 +67,10 @@ struct Launcher {
     confirm_delete: Option<String>,
     /// The Duplicate dialog: the instance to copy and the name typed for the copy.
     naming_copy: Option<(String, String)>,
-    /// The copy being made: from, to and its thread.
-    copying: Option<CopyJob>,
+    /// The copy, restore point or going back being made.
+    copying: Option<Job>,
+    /// The restore points dialog.
+    points: Option<PointsView>,
     status: String,
     failed: Option<String>,
     /// The update the Update button started, while it runs.
@@ -102,7 +104,44 @@ enum Page {
     Macros,
 }
 
-type CopyJob = (String, String, std::thread::JoinHandle<Result<(), String>>);
+/// Work on one instance's files on its own thread; the instance cannot start meanwhile.
+struct Job {
+    holds: String,
+    /// Shown while it runs.
+    saying: String,
+    /// The instance to pick once it succeeds.
+    select: Option<String>,
+    /// Gives the status line.
+    thread: std::thread::JoinHandle<Result<String, String>>,
+}
+
+/// What the restore points dialog shows, read when it opens and after a change.
+struct PointsView {
+    root: std::path::PathBuf,
+    name: String,
+    list: Vec<instance::Point>,
+    /// What a point takes where the disk cannot share blocks.
+    cost: Option<u64>,
+    /// The point a button asked about, and whether to delete it (else to go back to it).
+    ask: Option<(u64, bool)>,
+}
+
+impl PointsView {
+    fn read(root: std::path::PathBuf, name: &str) -> Result<Self, String> {
+        let list = instance::points(&root, name).map_err(|err| err.to_string())?;
+        Ok(Self {
+            cost: instance::point_cost(&root, name),
+            name: name.to_owned(),
+            root,
+            list,
+            ask: None,
+        })
+    }
+}
+
+fn age(point: &instance::Point) -> String {
+    copy::age(point.taken.elapsed().unwrap_or_default().as_secs())
+}
 
 /// A question to the guest running on its own thread, and its answer.
 type GuestJob = std::thread::JoinHandle<Result<String, String>>;
@@ -302,12 +341,12 @@ impl Launcher {
         self.refresh();
         self.finish_jobs(ui.ctx());
         egui::Panel::top(copy::LAUNCHER_HEADER_ID).show(ui, |ui| self.header(ui));
-        if let Some((from, to, _)) = &self.copying {
+        if let Some(job) = &self.copying {
             egui::Panel::bottom(copy::COPYING_ID).show(ui, |ui| {
                 ui.add_space(tune::GAP / 2.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(text::duplicating(from, to));
+                    ui.label(&job.saying);
                 });
                 ui.add_space(tune::GAP / 2.0);
             });
@@ -327,6 +366,7 @@ impl Launcher {
         self.create(ui.ctx());
         self.delete_dialog(ui.ctx());
         self.copy_dialog(ui.ctx());
+        self.points_dialog(ui.ctx());
     }
 
     /// Takes the answers of the update, Google and Play Protect jobs once they are in; while one
@@ -348,18 +388,21 @@ impl Launcher {
         if self
             .copying
             .as_ref()
-            .is_some_and(|(_, _, job)| job.is_finished())
-            && let Some((from, to, job)) = self.copying.take()
+            .is_some_and(|job| job.thread.is_finished())
+            && let Some(job) = self.copying.take()
         {
-            self.status = match job.join() {
-                Ok(Ok(())) => {
-                    self.selected = Some(to.clone());
+            self.status = match job.thread.join() {
+                Ok(Ok(done)) => {
+                    self.selected = job.select.or(self.selected.take());
                     self.listed_at = None;
-                    copy::instance_cloned(&from, &to)
+                    done
                 }
                 Ok(Err(why)) => why,
                 Err(_) => copy::UPDATE_STOPPED.to_owned(),
             };
+            if let Some(view) = self.points.take() {
+                self.points = PointsView::read(view.root, &view.name).ok();
+            }
         } else if self.copying.is_some() {
             ctx.request_repaint_after(soon);
         }
@@ -774,6 +817,13 @@ impl Launcher {
                     }
                 } else {
                     if ui
+                        .button(text::POINTS)
+                        .on_hover_text(text::POINTS_BUTTON_HINT)
+                        .clicked()
+                    {
+                        act = Some((name.clone(), Act::Points));
+                    }
+                    if ui
                         .add_enabled(self.copying.is_none(), egui::Button::new(text::DUPLICATE))
                         .on_hover_text(text::DUPLICATE_HINT)
                         .clicked()
@@ -900,6 +950,8 @@ impl Launcher {
                 self.status = stop(name);
                 self.listed_at = None;
             }
+            // Its options are being copied or put back.
+            Act::Settings if self.held(name) => {}
             Act::Settings => match Form::open(name) {
                 Ok(form) => self.form = Some(form),
                 Err(why) => self.status = why,
@@ -928,6 +980,16 @@ impl Launcher {
                 self.adding_google = Some((name.to_owned(), job));
             }
             Act::PlayProtect => self.ask_play_protect(name, Ask::DeviceId),
+            Act::Points => {
+                self.status.clear();
+                let view = instance::root()
+                    .map_err(|err| err.to_string())
+                    .and_then(|root| PointsView::read(root, name));
+                match view {
+                    Ok(view) => self.points = Some(view),
+                    Err(why) => self.status = why,
+                }
+            }
         }
     }
 
@@ -979,6 +1041,9 @@ impl Launcher {
         };
         let (sure, dismissed) = style::dialog(ctx, copy::DELETE_ID, text::DELETE_SURE, |ui| {
             style::hint(ui, &name);
+            if instance::root().is_ok_and(|root| instance::point_count(&root, &name) > 0) {
+                style::hint(ui, text::DELETE_POINTS_TOO);
+            }
             ui.add_space(tune::GAP);
             let mut sure = None;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1002,9 +1067,160 @@ impl Launcher {
 
     /// Whether `name` is being copied, so it cannot start.
     fn held(&self, name: &str) -> bool {
-        self.copying
-            .as_ref()
-            .is_some_and(|(from, _, _)| from == name)
+        self.copying.as_ref().is_some_and(|job| job.holds == name)
+    }
+
+    /// An instance's restore points: save one, go back to one, delete one.
+    fn points_dialog(&mut self, ctx: &egui::Context) {
+        enum Do {
+            Save,
+            Back(u64),
+            Drop(u64),
+            Close,
+        }
+        let idle = self.copying.is_none();
+        let Some(view) = &mut self.points else {
+            return;
+        };
+        let status = &self.status;
+        let saying = self.copying.as_ref().map(|job| job.saying.as_str());
+        let (todo, dismissed) = style::dialog(ctx, copy::POINTS_ID, text::POINTS, |ui| {
+            let mut todo = None;
+            style::hint(ui, &view.name);
+            let asked = view.ask.and_then(|(number, delete)| {
+                let point = view.list.iter().find(|point| point.number == number)?;
+                Some((point, delete))
+            });
+            if let Some((point, delete)) = asked {
+                let (number, age) = (point.number, age(point));
+                if delete {
+                    ui.label(text::point_ask_delete(&age));
+                } else {
+                    ui.label(text::point_ask_back(&age));
+                    style::hint(ui, copy::POINT_SERVERS);
+                    if let Some(bytes) = view.cost {
+                        style::hint(ui, &copy::point_copies(bytes));
+                    }
+                }
+                ui.add_space(tune::GAP);
+                style::end_row(ui, |ui| {
+                    if delete && style::danger(ui, text::DELETE) {
+                        todo = Some(Do::Drop(number));
+                    }
+                    if !delete && style::primary(ui, text::POINT_GO_BACK) {
+                        todo = Some(Do::Back(number));
+                    }
+                    if ui.button(text::CANCEL_NEW).clicked() {
+                        view.ask = None;
+                    }
+                });
+                return todo;
+            }
+            style::hint(ui, text::POINTS_HINT);
+            style::hint(ui, copy::POINT_SERVERS);
+            ui.add_space(tune::GAP);
+            if view.list.is_empty() {
+                ui.label(text::POINTS_NONE);
+            }
+            egui::ScrollArea::vertical()
+                .max_height(tune::POINT_LIST_HEIGHT)
+                .show(ui, |ui| {
+                    for point in &view.list {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(age(point));
+                                let mut about = copy::point_size(point.bytes);
+                                if point.before_back {
+                                    about = format!("{about}, {}", copy::POINT_BEFORE_BACK_MARK);
+                                }
+                                style::hint(ui, &about);
+                            });
+                            let right = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(right, |ui| {
+                                ui.add_enabled_ui(idle, |ui| {
+                                    if style::danger_quiet(ui, text::DELETE) {
+                                        view.ask = Some((point.number, true));
+                                    }
+                                    if ui.button(text::POINT_GO_BACK).clicked() {
+                                        view.ask = Some((point.number, false));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+            ui.add_space(tune::GAP);
+            match view.cost {
+                Some(bytes) => style::hint(ui, &copy::point_copies(bytes)),
+                None => style::hint(ui, text::POINTS_SHARE),
+            }
+            if let Some(saying) = saying {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(saying);
+                });
+            } else if !status.is_empty() {
+                ui.label(status);
+            }
+            ui.add_space(tune::GAP);
+            style::end_row(ui, |ui| {
+                ui.add_enabled_ui(idle, |ui| {
+                    if style::primary(ui, text::POINT_SAVE) {
+                        todo = Some(Do::Save);
+                    }
+                });
+                if ui.button(text::CLOSE).clicked() {
+                    todo = Some(Do::Close);
+                }
+            });
+            todo
+        });
+        let (root, name) = (view.root.clone(), view.name.clone());
+        match todo {
+            Some(Do::Save) if idle => {
+                let saying = text::saving_point(&name);
+                let thread = std::thread::spawn({
+                    let name = name.clone();
+                    move || {
+                        instance::save_point(&root, &name)
+                            .map(copy::point_saved)
+                            .map_err(|err| err.to_string())
+                    }
+                });
+                self.copying = Some(Job {
+                    holds: name,
+                    saying,
+                    select: None,
+                    thread,
+                });
+            }
+            Some(Do::Back(number)) if idle => {
+                let saying = text::going_back(&name);
+                let thread = std::thread::spawn({
+                    let name = name.clone();
+                    move || {
+                        instance::go_back(&root, &name, number)
+                            .map(|()| copy::point_gone_back(&name))
+                            .map_err(|err| err.to_string())
+                    }
+                });
+                self.copying = Some(Job {
+                    holds: name,
+                    saying,
+                    select: None,
+                    thread,
+                });
+                self.points = None;
+            }
+            Some(Do::Drop(number)) => {
+                let dropped = instance::drop_point(&root, &name, number);
+                self.status = dropped.err().map(|err| err.to_string()).unwrap_or_default();
+                self.points = PointsView::read(root, &name).ok();
+            }
+            Some(Do::Close) => self.points = None,
+            _ if dismissed => self.points = None,
+            _ => {}
+        }
     }
 
     /// Asks the copy's name, then makes the copy on a thread of its own.
@@ -1036,15 +1252,22 @@ impl Launcher {
             && let Some((from, to)) = self.naming_copy.take()
         {
             let to = to.trim().to_owned();
-            let job = std::thread::spawn({
+            let saying = text::duplicating(&from, &to);
+            let thread = std::thread::spawn({
                 let (from, to) = (from.clone(), to.clone());
                 move || {
                     instance::root()
                         .and_then(|root| instance::clone(&root, &from, &to))
+                        .map(|()| copy::instance_cloned(&from, &to))
                         .map_err(|err| err.to_string())
                 }
             });
-            self.copying = Some((from, to, job));
+            self.copying = Some(Job {
+                holds: from,
+                saying,
+                select: Some(to),
+                thread,
+            });
         } else if sure == Some(false) || dismissed {
             self.naming_copy = None;
         }
@@ -1169,6 +1392,7 @@ enum Act {
     Duplicate,
     AddGoogle,
     PlayProtect,
+    Points,
 }
 
 /// The left column's pages, under their headings.
@@ -1332,6 +1556,9 @@ fn card(ui: &mut Ui, entry: &Entry, lit: bool, starting: bool) -> Option<(String
                             act = Some((name.clone(), Act::PlayProtect));
                         }
                     } else {
+                        if ui.button(text::POINTS).clicked() {
+                            act = Some((name.clone(), Act::Points));
+                        }
                         if ui
                             .button(text::DUPLICATE)
                             .on_hover_text(text::DUPLICATE_HINT)
@@ -1539,6 +1766,7 @@ pub fn run() -> Result<(), String> {
         confirm_delete: None,
         naming_copy: None,
         copying: None,
+        points: None,
         creating: false,
         status: String::new(),
         failed: None,
@@ -1580,6 +1808,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1629,6 +1858,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1666,6 +1896,77 @@ mod tests {
             harness.step();
         }
         assert_eq!(harness.state().status, copy::INSTANCE_BAD_NAME);
+    }
+
+    #[test]
+    fn a_restore_point_is_saved_gone_back_to_and_deleted_from_the_dialog() {
+        let root =
+            std::env::temp_dir().join(format!("proteus-launch-point-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        instance::create(&root, "phone", &[], std::path::Path::new("/")).unwrap();
+        let launcher = Launcher {
+            window: None,
+            entries: vec![Entry {
+                name: "phone".to_owned(),
+                ..Entry::default()
+            }],
+            listed_at: Some(Instant::now() + Duration::from_secs(3600)),
+            new: NewInstance::default(),
+            creating: false,
+            form: None,
+            confirm_delete: None,
+            naming_copy: None,
+            copying: None,
+            points: Some(PointsView::read(root.clone(), "phone").unwrap()),
+            status: String::new(),
+            failed: None,
+            updating: None,
+            downloading: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
+            started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
+            page: Page::Instances,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(720.0, 900.0))
+            .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        // One frame at a time while a job runs, as its spinner never rests.
+        let finish = |harness: &mut egui_kittest::Harness<'_, Launcher>| {
+            harness.step();
+            while harness.state().copying.is_some() {
+                harness.step();
+            }
+            harness.run();
+        };
+        harness.get_by_label(text::POINT_SAVE).click();
+        finish(&mut harness);
+        assert_eq!(harness.state().status, copy::point_saved(1));
+        harness.get_by_label(text::POINT_GO_BACK).click();
+        harness.run();
+        harness.get_by_label(text::POINT_GO_BACK).click();
+        finish(&mut harness);
+        assert_eq!(harness.state().status, copy::point_gone_back("phone"));
+        assert_eq!(instance::point_count(&root, "phone"), 2);
+        harness.state_mut().points = Some(PointsView::read(root.clone(), "phone").unwrap());
+        harness.run();
+        harness
+            .get_all_by_label(text::DELETE)
+            .last()
+            .unwrap()
+            .click();
+        harness.run();
+        harness
+            .get_all_by_label(text::DELETE)
+            .last()
+            .unwrap()
+            .click();
+        harness.run();
+        assert_eq!(instance::point_count(&root, "phone"), 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1708,6 +2009,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1751,11 +2053,16 @@ mod tests {
         crate::style::review(&mut harness, "launcher-duplicate");
         harness.state_mut().naming_copy = None;
         harness.state_mut().selected = Some("phone".to_owned());
-        let job = std::thread::spawn(|| {
+        let thread = std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(5));
-            Ok(())
+            Ok(String::new())
         });
-        harness.state_mut().copying = Some(("phone".to_owned(), "phone-2".to_owned(), job));
+        harness.state_mut().copying = Some(Job {
+            holds: "phone".to_owned(),
+            saying: text::duplicating("phone", "phone-2"),
+            select: None,
+            thread,
+        });
         crate::style::review(&mut harness, "launcher-copying");
         harness.state_mut().copying = None;
         let root =
@@ -1766,6 +2073,21 @@ mod tests {
         harness.state_mut().form = Some(Form::open_in(root.clone(), "phone").unwrap());
         crate::style::review(&mut harness, "launcher-settings");
         harness.state_mut().form = None;
+        let open = || PointsView::read(root.clone(), "phone").unwrap();
+        harness.state_mut().points = Some(open());
+        crate::style::review(&mut harness, "launcher-points-none");
+        instance::save_point(&root, "phone").unwrap();
+        instance::go_back(&root, "phone", 1).unwrap();
+        harness.state_mut().points = Some(open());
+        crate::style::review(&mut harness, "launcher-points");
+        for (delete, name) in [
+            (false, "launcher-points-back"),
+            (true, "launcher-points-drop"),
+        ] {
+            harness.state_mut().points.as_mut().unwrap().ask = Some((1, delete));
+            crate::style::review(&mut harness, name);
+        }
+        harness.state_mut().points = None;
         std::fs::remove_dir_all(&root).unwrap();
         harness.state_mut().entries.clear();
         crate::style::review(&mut harness, "launcher-empty");
@@ -1793,6 +2115,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             status: String::new(),
             failed: None,
             updating: None,
@@ -1840,6 +2163,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             status: String::new(),
             failed: None,
             updating: None,
@@ -1934,6 +2258,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             creating: false,
             status: String::new(),
             failed: None,
@@ -1981,6 +2306,7 @@ mod tests {
             confirm_delete: None,
             naming_copy: None,
             copying: None,
+            points: None,
             creating: false,
             status: String::new(),
             failed: None,

@@ -161,6 +161,21 @@ pub fn points(root: &Path, name: &str) -> io::Result<Vec<Point>> {
     read(&folder(root, name)?)
 }
 
+/// How many points an instance has, without reading what they hold.
+pub fn point_count(root: &Path, name: &str) -> usize {
+    let Ok(dir) = folder(root, name) else {
+        return 0;
+    };
+    let entries = std::fs::read_dir(dir.join(POINTS_DIR));
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join(INFO_FILE).is_file())
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .count()
+}
+
 /// `None` where a point shares the disk's blocks and so takes next to nothing when taken;
 /// otherwise the bytes it takes.
 pub fn point_cost(root: &Path, name: &str) -> Option<u64> {
