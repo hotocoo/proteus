@@ -181,10 +181,12 @@ would work under MoltenVK only, the fallback driver.
 
 What ships instead: the frame is read straight into a shared-storage Metal buffer that wgpu
 samples as a linear texture (`crates/vmm/src/shared.rs`), so the window's per-frame upload (about
-1.2 ms for 1080x2400) is gone. gfxstream still copies twice inside itself (colour buffer to its
+1.2 ms for 1080x2400) is gone. gfxstream as shipped then copied twice inside itself (colour buffer to its
 own linear buffer, then to the buffer given); it ignores the transfer's stride and writes rows
 tightly packed, which is why the buffer-backed texture, and not an IOSurface (rows padded to 64
-bytes), is used.
+bytes), is used. Since
+`zzzzzz-readback-direct.patch` a whole-frame read skips the linear buffer: one GPU copy to the
+staging buffer and one CPU copy from there (see `docs/bug-hunt-ram-perf.md`).
 
 ## Linux (2026-12-22, CI's virtual machine, no graphics card)
 

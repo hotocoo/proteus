@@ -5,6 +5,22 @@ the VMM core and HVF backend, the NAT, every virtio device, and the window/GUI. 
 what was fixed, and what is left as observations, below. Verified with `cargo test --workspace`
 and `cargo clippy` after the fixes.
 
+## Seventeenth pass: one copy less per frame (2026-12-24)
+
+- **Fixed: every frame shown was copied twice by the CPU.** gfxstream read the colour buffer into
+  its staging buffer, copied that into the resource's linear buffer, then copied that to the
+  buffer Proteus gave. `zzzzzz-readback-direct.patch` copies from staging to Proteus's buffer;
+  other reads (part of a resource, the guest's own pages, YUV) go as before. 10.4 MB less to
+  copy per 1080x2400 frame. Read-back time while Settings scrolled, 1080x2400 at 60 Hz, scratch
+  VM, A and B booted in turn: median 0.58 ms before, 0.43 ms after (15 and 16 five-second
+  averages, ranges 0.50-1.09 and 0.37-1.01; other builds ran on the Mac, so take the size of
+  the gain as rough). A test library read every frame both ways: no byte differed in 1161 frames
+  at 720x1280 (boot, Settings, home, ten app switches) or 1361 at 1080x2400. Not checked: a
+  game, the window, Linux, Windows.
+- **Counted, left.** Per shown frame while Settings scrolled (800 frames): 35 control commands,
+  24 queue kicks (each a vCPU exit), 16 worker wake-ups and 16 interrupts; no fences after boot.
+  The one CPU copy left would need the window's buffer imported into Vulkan as host memory.
+
 ## Sixteenth pass: the heap limit and GPU stalls (2026-12-22)
 
 - **"128 MB graphics heap per app" is not an app memory limit.** It is KosmicKrisp's geometry

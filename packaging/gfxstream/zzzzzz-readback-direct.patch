@@ -1,0 +1,29 @@
+diff --git a/host/virtio_gpu_resource.cpp b/host/virtio_gpu_resource.cpp
+index 726438b..4fb3e1a 100644
+--- a/host/virtio_gpu_resource.cpp
++++ b/host/virtio_gpu_resource.cpp
+@@ -555,6 +555,24 @@ int VirtioGpuResource::TransferRead(uint64_t offset, stream_renderer_box* box,
+         return -EINVAL;
+     }
+ 
++    // Proteus: a whole frame read into one buffer of the caller's goes there straight from the
++    // staging buffer. A stop in mLinear is one more copy of every frame the window shows.
++    if (mResourceType == VirtioGpuResourceType::COLOR_BUFFER && mCreateArgs && iovs &&
++        iovs->size() == 1 && box->x == 0 && box->y == 0 && box->w == mCreateArgs->width &&
++        box->h == mCreateArgs->height) {
++        const auto format = ToGfxstreamFormat(mCreateArgs->format);
++        const size_t size = GetTransferSize(mCreateArgs->format, mCreateArgs->width,
++                                            mCreateArgs->height, 0, 0, mCreateArgs->width,
++                                            mCreateArgs->height);
++        const struct iovec& into = (*iovs)[0];
++        if (format && !IsYuvFormat(*format) && size != 0 && into.iov_len >= size) {
++            FrameBuffer::getFB()->readColorBuffer(mCreateArgs->handle, 0, 0, mCreateArgs->width,
++                                                  mCreateArgs->height, *format, into.iov_base,
++                                                  size);
++            return 0;
++        }
++    }
++
+     // First, copy from the underlying backend resource to this resource's linear buffer:
+     int ret = 0;
+     if (mResourceType == VirtioGpuResourceType::BLOB) {
