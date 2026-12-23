@@ -480,14 +480,22 @@ pub mod tests {
 
     /// A zip holding a `super.img` of `bytes` bytes, made with the system's own tools.
     pub fn stand_in(dir: &Path, bytes: usize) -> Vec<u8> {
-        std::fs::write(dir.join(config::SYSTEM_IMAGE), vec![7; bytes]).unwrap();
+        // Noise: the tools compress, and the package must stay about as long as what it holds.
+        let mut noise = 1u32;
+        let image: Vec<u8> = std::iter::repeat_with(|| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (noise >> 24) as u8
+        })
+        .take(bytes)
+        .collect();
+        std::fs::write(dir.join(config::SYSTEM_IMAGE), image).unwrap();
         let mut zip = if cfg!(windows) {
             let mut tar = Command::new("tar");
             tar.args(["-a", "-cf", "made.zip", config::SYSTEM_IMAGE]);
             tar
         } else {
             let mut zip = Command::new("zip");
-            zip.args(["-q", "-0", "made.zip", config::SYSTEM_IMAGE]);
+            zip.args(["-q", "made.zip", config::SYSTEM_IMAGE]);
             zip
         };
         assert!(zip.current_dir(dir).status().unwrap().success());
