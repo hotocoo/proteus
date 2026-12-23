@@ -547,7 +547,7 @@ pub(crate) fn claim_data(data: &Path) -> Result<Option<File>, VmmError> {
         .truncate(false)
         .open(&path)
         .map_err(file_error(&path))?;
-    if file.try_lock().is_err() {
+    if crate::try_lock(&file).is_err() {
         return Err(VmmError::Config(copy::DATA_DIR_LOCKED));
     }
     Ok(Some(file))

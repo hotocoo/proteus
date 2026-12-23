@@ -151,6 +151,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
                 !config.window,
                 Some(android.data.clone()),
                 Some(android.userdata_bytes),
+                config.microphone && config.sound,
             )
             .map_err(VmmError::Thread)?,
         ),
@@ -582,6 +583,18 @@ fn instance_main(command: config::InstanceCommand) -> Result<Option<config::Conf
         }
     }
     Ok(None)
+}
+
+/// Takes the lock on `file`, asking again for a moment: a program this one is just starting holds
+/// a copy of every open lock until it runs its own code, and that must not look like someone else.
+pub(crate) fn try_lock(file: &std::fs::File) -> Result<(), std::fs::TryLockError> {
+    for _ in 1..config::LOCK_TRIES {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(config::LOCK_RETRY),
+            taken => return taken,
+        }
+    }
+    file.try_lock()
 }
 
 /// Keeps a program this one starts from opening a console window of its own when this one has

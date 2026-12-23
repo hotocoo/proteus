@@ -186,7 +186,7 @@ pub(crate) fn lock(dir: &Path, busy: &str) -> Result<std::fs::File, String> {
         .write(true)
         .open(dir.join(LOCK_FILE))
         .map_err(|err| err.to_string())?;
-    match file.try_lock() {
+    match crate::try_lock(&file) {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(busy.to_owned()),
         Err(std::fs::TryLockError::Error(err)) => Err(err.to_string()),

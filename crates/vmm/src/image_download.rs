@@ -434,6 +434,12 @@ pub mod tests {
                     let _ = stream.write_all((head + &body).as_bytes());
                     continue;
                 }
+                // Programs that look at every new local port ask for other things.
+                if !request.contains("/files/") {
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                }
                 let (from, to) = range.map_or((0, package.len() - 1), |range| {
                     let (from, to) = range.split_once('-').unwrap();
                     (

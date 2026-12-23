@@ -15,8 +15,9 @@ use std::thread::JoinHandle;
 use crate::adb;
 use crate::android::{GROW_BOOT, GROW_HELD, GROW_HOOK_CHECKED};
 use crate::config::{
-    ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
-    GROW_BOOT_DIR, GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
+    ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, AUDIO_HAL_FIX_TIMEOUT, AUDIO_HAL_RESTART,
+    AUDIO_HAL_SETTLE, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE, GROW_BOOT_DIR,
+    GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
     GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
     GROW_TOOL_GUEST, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES,
     SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
@@ -289,11 +290,19 @@ const VULKAN_EXPORT_PATCH: [(u32, u32); 11] = [
 
 /// Writes `VULKAN_FENCE_PATCH` and `VULKAN_BIND_PATCH` into `file` in place.
 fn vulkan_patch_writes(file: &str) -> String {
-    VULKAN_FENCE_PATCH
-        .iter()
-        .chain(&VULKAN_BIND_PATCH)
-        .chain(&VULKAN_SUBMIT_PATCH)
-        .chain(&VULKAN_EXPORT_PATCH)
+    patch_writes(
+        file,
+        VULKAN_FENCE_PATCH
+            .iter()
+            .chain(&VULKAN_BIND_PATCH)
+            .chain(&VULKAN_SUBMIT_PATCH)
+            .chain(&VULKAN_EXPORT_PATCH),
+    )
+}
+
+/// Writes instruction words into `file` in place.
+fn patch_writes<'a>(file: &str, words: impl Iterator<Item = &'a (u32, u32)>) -> String {
+    words
         .map(|(offset, word)| {
             let bytes: String = word
                 .to_le_bytes()
@@ -340,6 +349,57 @@ fn vulkan_fence_fix() -> String {
         writes = vulkan_patch_writes(&tmp),
     )
 }
+/// The image's audio HAL, and the one build of it `AUDIO_HAL_PATCH` is made for (arm64).
+const AUDIO_HAL: &str =
+    "/apex/com.android.hardware.audio/bin/hw/android.hardware.audio.service-aidl.example";
+const AUDIO_HAL_SHA256: &str = "fd219b1058eccc701de685cf59d6578e887c11182d877bb4e6c3a78bfd73e279";
+const AUDIO_HAL_SERVICE: &str = "vendor.audio-hal-aidl";
+const AUDIO_HAL_LABEL: &str = "u:object_r:hal_audio_default_exec:s0";
+/// Where the patched copy is kept: a memory filesystem of its own, because SELinux will not let
+/// init start a service from /data, which is mounted nosuid.
+const AUDIO_HAL_DIR: &str = "/mnt/proteus-audio";
+const AUDIO_HAL_OTHER: &str = "proteus-other-audio-hal";
+const AUDIO_HAL_FIX_FAILED: &str = "proteus-audio-hal-fix-failed";
+/// Instruction words (file offset, little-endian word) that make `AUDIO_HAL`'s recording pipe
+/// hold two reads instead of one. Its reader thread puts one whole buffer at a time into a
+/// `MonoPipe` asked for exactly that many frames, which paces its writer by how full it is
+/// against 11/16 of that size: one write always overfilled it, so the writer slept 15% longer than
+/// the sound lasted, and 13% of every recording was silence. Twice the size, it keeps up. Playback
+/// goes through the same code, so the size is doubled only for input (`w24`, 1 then, else 0).
+const AUDIO_HAL_PATCH: [(u32, u32); 6] = [
+    (0xd477c, 0x1401_17dd), // b    0x11a6f0        (was ldr x1, [x19, #0x70])
+    // Spare bytes (zero in the file) after the code segment's end.
+    (0x11a6f0, 0xf940_3a61), // ldr  x1, [x19, #0x70]  frames per read
+    (0x11a6f4, 0x9ad8_2021), // lsl  x1, x1, x24       doubled for input
+    (0x11a6f8, 0x17fe_e822), // b    0xd4780           back
+    (0x0108, 0x000e_26fc),   // code segment's size in the file (was 0xe26f0)
+    (0x0110, 0x000e_26fc),   // and in memory
+];
+
+/// Runs a fixed copy of the image's audio HAL, for recording, and restarts the HAL to do it: the
+/// HAL shares init's mount namespace. Once a boot; another build is left alone, and if the fixed
+/// one does not stay up the original is put back.
+fn audio_hal_fix() -> String {
+    let (dir, hal, service) = (AUDIO_HAL_DIR, AUDIO_HAL, AUDIO_HAL_SERVICE);
+    let copy = format!("{dir}/audio-hal");
+    let name = hal.rsplit_once('/').map_or(hal, |(_, name)| name);
+    let (restart, settle) = (AUDIO_HAL_RESTART.as_secs(), AUDIO_HAL_SETTLE.as_secs());
+    format!(
+        "su 0 sh -c 'grep -q \" {hal} \" /proc/self/mountinfo && exit 0; \
+         set -- $(sha256sum {hal}); \
+         [ \"$1\" = {AUDIO_HAL_SHA256} ] || {{ echo {AUDIO_HAL_OTHER}; exit 0; }}; \
+         old=$(pidof {name}); \
+         mkdir -p {dir} && mount -t tmpfs -o nodev,mode=755 tmpfs {dir} && cp {hal} {copy} && \
+         {writes}chown root:shell {copy} && chmod 755 {copy} && chcon {AUDIO_HAL_LABEL} {copy} && \
+         mount -o remount,ro {dir} && mount -o bind {copy} {hal} && \
+         setprop ctl.restart {service} && sleep {restart} && new=$(pidof {name}) && \
+         [ \"$new\" != \"$old\" ] && sleep {settle} && [ \"$(pidof {name})\" = \"$new\" ] && exit 0; \
+         umount -l {hal} && setprop ctl.restart {service}; umount -l {dir}; \
+         echo {AUDIO_HAL_FIX_FAILED}'",
+        writes = patch_writes(&copy, AUDIO_HAL_PATCH.iter()),
+    )
+}
+
 /// Makes apps share memory through memfd. The guest kernel has no `/dev/ashmem`, and without this
 /// Android still tries it: every shared bitmap (a notification's icon, say) and database cursor
 /// fails, and apps that post notifications crash in `Bitmap_copyAshmem`. Read once per process,
@@ -436,6 +496,7 @@ pub fn spawn(
     reset_shape: bool,
     data: Option<PathBuf>,
     wanted_data: Option<u64>,
+    microphone: bool,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(copy::SETUP_THREAD.into())
@@ -452,6 +513,7 @@ pub fn spawn(
                     reset_shape,
                     data.as_deref(),
                     wanted_data,
+                    microphone,
                 );
                 // Until this boot is over; `done` is looked at now and then meanwhile.
                 // Booting reads gigabytes the cache keeps; dropped now, not a minute later.
@@ -803,6 +865,7 @@ fn set_up(
     reset_shape: bool,
     data: Option<&Path>,
     wanted_data: Option<u64>,
+    microphone: bool,
 ) {
     // A filesystem shrunk inside its partition waits for the next start to have the partition
     // cut down; growing it back meanwhile would undo the shrink.
@@ -847,6 +910,18 @@ fn set_up(
             }
             Ok(printed) if printed.contains(VULKAN_FIX_FAILED) => {
                 log::warn!("{}", copy::DRIVER_FIX_FAILED);
+            }
+            Ok(_) => {}
+            Err(err) => log::warn!("{}", copy::setup_failed(&err)),
+        }
+    }
+    if microphone {
+        match adb::output_within(port, &audio_hal_fix(), AUDIO_HAL_FIX_TIMEOUT) {
+            Ok(printed) if printed.contains(AUDIO_HAL_OTHER) => {
+                log::warn!("{}", copy::AUDIO_HAL_NOT_FIXED);
+            }
+            Ok(printed) if printed.contains(AUDIO_HAL_FIX_FAILED) => {
+                log::warn!("{}", copy::AUDIO_HAL_NOT_REPLACED);
             }
             Ok(_) => {}
             Err(err) => log::warn!("{}", copy::setup_failed(&err)),
@@ -1020,6 +1095,22 @@ mod tests {
             assert_eq!(patched[at..at + 4], word.to_le_bytes(), "at {offset:#x}");
         }
         assert_eq!(patched[0], 0xaa);
+    }
+
+    #[test]
+    fn audio_hal_fix_checks_the_build_and_puts_the_original_back_if_the_copy_fails() {
+        let fix = audio_hal_fix();
+        assert!(fix.contains(&format!(
+            "[ \"$1\" = {AUDIO_HAL_SHA256} ] || {{ echo {AUDIO_HAL_OTHER}; exit 0; }}"
+        )));
+        assert!(fix.contains(&format!(
+            "grep -q \" {AUDIO_HAL} \" /proc/self/mountinfo && exit 0"
+        )));
+        assert!(fix.ends_with(&format!(
+            "umount -l {AUDIO_HAL} && setprop ctl.restart {AUDIO_HAL_SERVICE}; \
+             umount -l {AUDIO_HAL_DIR}; echo {AUDIO_HAL_FIX_FAILED}'"
+        )));
+        assert!(!fix[fix.find('\'').unwrap() + 1..fix.len() - 1].contains('\''));
     }
 
     #[test]

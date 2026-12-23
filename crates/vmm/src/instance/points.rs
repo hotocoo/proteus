@@ -53,8 +53,7 @@ fn lock(dir: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(dir.join(LOCK_FILE))?;
-    file.try_lock()
-        .map_err(|_| io::Error::other(copy::INSTANCE_BUSY))?;
+    crate::try_lock(&file).map_err(|_| io::Error::other(copy::INSTANCE_BUSY))?;
     Ok(file)
 }
 
