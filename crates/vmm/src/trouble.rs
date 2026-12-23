@@ -571,6 +571,9 @@ pub fn show(ui: &mut Ui, problems: &[Problem]) -> Option<Fix> {
     for problem in problems {
         style::well_card(ui, |ui| {
             ui.add(egui::Label::new(problem.sentence).wrap());
+            if problem.fix.is_none() && !problem.report {
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 if let Some(fix) = problem.fix
                     && style::primary(ui, fix.label())
