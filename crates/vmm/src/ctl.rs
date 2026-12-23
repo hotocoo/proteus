@@ -102,7 +102,9 @@ const WORD_SHAKE: &str = "shake";
 pub const WORD_STOP: &str = "stop";
 pub const WORD_SHUTDOWN: &str = "shutdown";
 /// Asks Android to power off, as its power menu does.
-const SHUTDOWN_COMMAND: &str = "reboot -p";
+/// (`reboot -p` alone goes straight to init: apps are not told, and what they or Android had not
+/// written yet is lost). That stays for an Android too stuck to answer within `SHUTDOWN_ASK`.
+const SHUTDOWN_COMMAND: &str = "timeout 3 svc power shutdown || reboot -p";
 /// Writes everything the guest still holds to its disks.
 const SYNC_COMMAND: &str = "sync";
 const WORD_WAIT: &str = "wait";

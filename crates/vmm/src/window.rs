@@ -1761,6 +1761,10 @@ impl ApplicationHandler<Notice> for App {
     /// A loop the window ended itself (the machine stopped) is an ordinary end, not a quit.
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         if !event_loop.exiting() {
+            // Android takes a few seconds to shut down, and nothing is drawn meanwhile.
+            if let Some(shown) = &self.shown {
+                shown.window.set_visible(false);
+            }
             quit_guarded();
         }
     }
