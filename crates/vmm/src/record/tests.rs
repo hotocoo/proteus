@@ -129,7 +129,8 @@ fn a_video_a_clip_and_a_change_of_shape_give_files_that_play() {
     assert!(recorder.record(&video).is_err(), "nothing shown yet");
     recorder.set_replay(true).unwrap();
     assert!(mark.exists());
-    play(&screen, &mut sound, (320, 240), 1);
+    // Long enough that the video and the clip below begin well into the encoder's time.
+    play(&screen, &mut sound, (320, 240), 4);
     recorder.record(&video).unwrap();
     play(&screen, &mut sound, (320, 240), 4);
     recorder.save_clip(&clip).unwrap();
@@ -140,11 +141,13 @@ fn a_video_a_clip_and_a_change_of_shape_give_files_that_play() {
     assert!(!mark.exists());
     recorder.shutdown();
 
-    for (path, at_least) in [(&video, 3.0), (&clip, 4.0), (&dir.join("video-2.mp4"), 1.5)] {
+    for (path, at_least) in [(&video, 3.0), (&clip, 6.0), (&dir.join("video-2.mp4"), 1.5)] {
         let Some(duration) = probe(path, "format=duration") else {
             return;
         };
         let duration: f64 = duration.parse().unwrap();
+        let start: f64 = probe(path, "format=start_time").unwrap().parse().unwrap();
+        assert!(start < 0.5, "{path:?} begins at {start}");
         assert!(
             duration >= at_least && duration < 10.0,
             "{path:?} {duration}"
@@ -167,5 +170,39 @@ fn a_file_that_cannot_grow_keeps_the_whole_pieces_it_has() {
     out.file = File::open(&path).unwrap();
     assert!(out.append(b"torn").is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A box of `kind` around `body`.
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let size = (body.len() as u32 + 8).to_be_bytes();
+    [&size[..], kind, body].concat()
+}
+
+#[test]
+fn a_file_cut_from_later_in_a_run_begins_at_zero_with_its_tracks_still_in_step() {
+    let number = |n: u32| n.to_be_bytes();
+    let trak = |id, scale| {
+        let tkhd = mp4_box(b"tkhd", &[[0; 4], [0; 4], [0; 4], number(id)].concat());
+        let mdhd = mp4_box(b"mdhd", &[[0; 4], [0; 4], [0; 4], number(scale)].concat());
+        mp4_box(b"trak", &[tkhd, mp4_box(b"mdia", &mdhd)].concat())
+    };
+    let header = mp4_box(b"moov", &[trak(1, 600), trak(2, 48_000)].concat());
+    let traf = |id, time: u64| {
+        let tfhd = mp4_box(b"tfhd", &[number(0), number(id)].concat());
+        let tfdt = mp4_box(b"tfdt", &[&[1, 0, 0, 0][..], &time.to_be_bytes()].concat());
+        mp4_box(b"traf", &[tfhd, tfdt].concat())
+    };
+    let piece = |video, sound| mp4_box(b"moof", &[traf(1, video), traf(2, sound)].concat());
+    assert_eq!(mp4::timescales(&header), [(1, 600), (2, 48_000)]);
+
+    let path = std::env::temp_dir().join(format!("proteus-origin-{}", std::process::id()));
+    let mut out = Output::create(&path).unwrap();
+    // The picture begins a tenth of a second after the sound.
+    for part in [&header, &piece(2460, 192_000), &piece(3060, 240_000)] {
+        out.append(part).unwrap();
+    }
+    let wanted = [header, piece(60, 0), piece(660, 48_000)].concat();
+    assert_eq!(std::fs::read(&path).unwrap(), wanted);
     std::fs::remove_file(path).unwrap();
 }

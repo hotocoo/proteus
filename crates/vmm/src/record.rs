@@ -9,6 +9,7 @@
 //!
 //! Only the guest's output is ever handed to this module: it has no way to the microphone.
 
+mod mp4;
 mod writer;
 
 use std::collections::VecDeque;
@@ -229,6 +230,9 @@ impl Ring {
 struct Output {
     file: File,
     length: u64,
+    /// The first fragment is at time zero, whenever in the encoder's run it was cut.
+    scales: Vec<mp4::Timescale>,
+    from: Option<f64>,
 }
 
 impl Output {
@@ -236,11 +240,22 @@ impl Output {
         Ok(Self {
             file: File::create(path)?,
             length: 0,
+            scales: Vec::new(),
+            from: None,
         })
     }
 
     fn append(&mut self, piece: &[u8]) -> std::io::Result<()> {
-        if let Err(err) = self.file.write_all(piece) {
+        let mut moved = std::borrow::Cow::Borrowed(piece);
+        if let Some(start) = mp4::start(piece, &self.scales) {
+            let from = *self.from.get_or_insert(start);
+            if from > 0.0 {
+                mp4::move_back(moved.to_mut(), &self.scales, from);
+            }
+        } else if self.scales.is_empty() {
+            self.scales = mp4::timescales(piece);
+        }
+        if let Err(err) = self.file.write_all(&moved) {
             let _ = self.file.set_len(self.length);
             return Err(err);
         }
@@ -254,8 +269,8 @@ struct Recording {
     /// Which file of this recording: a new shape starts the next.
     part: u32,
     out: Output,
-    /// Who waits for the end, and the count of seconds that completes it.
-    stopping: Option<(u64, Answer)>,
+    /// Who waits for the end, and the moment of the encoder's time the file must reach.
+    stopping: Option<(f64, Answer)>,
 }
 
 /// `path` for the given part of a recording: itself, then `name-2.mp4` and so on.
@@ -278,8 +293,8 @@ struct Encoder {
     start: Instant,
     /// The MP4 header, once the writer has given it.
     header: Option<Arc<Vec<u8>>>,
-    /// Seconds received.
-    seconds: u64,
+    /// How far the pieces received reach, in seconds since `start`.
+    reached: f64,
     /// When the last picture was appended.
     pictured: Instant,
     /// The end of the sound track, in samples.
@@ -379,57 +394,60 @@ struct Worker {
     encoder: Option<Encoder>,
     recording: Option<Recording>,
     ring: Ring,
-    /// Clips waiting for the second under way, with the count of seconds that completes them.
-    clips: Vec<(u64, PathBuf, Answer)>,
+    /// Clips waiting for the second under way, with the moment the pieces must reach.
+    clips: Vec<(f64, PathBuf, Answer)>,
     /// A new picture size, and since when it has been that.
     resize: Option<((u32, u32), Instant)>,
 }
 
 impl Worker {
     fn run(mut self, receive: &Receiver<Message>) {
-        loop {
-            let message = if self.flags.feeding.load(Ordering::SeqCst) {
-                receive.recv_timeout(config::RECORD_TICK)
-            } else {
-                receive.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            };
-            match message {
-                Ok(Message::Frame) | Err(RecvTimeoutError::Timeout) => {}
-                Ok(Message::Audio(frames, handed)) => {
-                    self.flags.queued.fetch_sub(1, Ordering::Relaxed);
-                    if let Some(encoder) = &mut self.encoder {
-                        encoder.hear(&frames, handed);
-                    }
-                }
-                Ok(Message::Record(path, answer)) => {
-                    let _ = answer.send(self.record(path));
-                }
-                Ok(Message::Stop(answer)) => self.stop(answer),
-                Ok(Message::Replay(on, answer)) => {
-                    let _ = answer.send(self.set_replay(on));
-                }
-                Ok(Message::Clip(path, answer)) => {
-                    if self.flags.replay.load(Ordering::SeqCst) {
-                        let until = self.under_way();
-                        self.clips.push((until, path, answer));
-                    } else {
-                        let _ = answer.send(Err(copy::RECORD_NO_REPLAY.to_owned()));
-                    }
-                }
-                Ok(Message::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            }
-            self.feed();
-            self.collect();
-        }
+        // The frameworks leave objects behind for a pool to free, and this thread has no other.
+        while objc2::rc::autoreleasepool(|_| self.turn(receive)) {}
         self.finish();
     }
 
-    /// The count of seconds there will be once the one under way has come.
-    fn under_way(&self) -> u64 {
-        self.encoder.as_ref().map_or(1, |encoder| {
-            let elapsed = encoder.start.elapsed().as_secs_f64();
-            (elapsed / config::RECORD_PIECE.as_secs_f64()) as u64 + 1
-        })
+    /// Takes one message, or wakes by itself; false to end.
+    fn turn(&mut self, receive: &Receiver<Message>) -> bool {
+        let message = if self.flags.feeding.load(Ordering::SeqCst) {
+            receive.recv_timeout(config::RECORD_TICK)
+        } else {
+            receive.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match message {
+            Ok(Message::Frame) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Message::Audio(frames, handed)) => {
+                self.flags.queued.fetch_sub(1, Ordering::Relaxed);
+                if let Some(encoder) = &mut self.encoder {
+                    encoder.hear(&frames, handed);
+                }
+            }
+            Ok(Message::Record(path, answer)) => {
+                let _ = answer.send(self.record(path));
+            }
+            Ok(Message::Stop(answer)) => self.stop(answer),
+            Ok(Message::Replay(on, answer)) => {
+                let _ = answer.send(self.set_replay(on));
+            }
+            Ok(Message::Clip(path, answer)) => {
+                if self.flags.replay.load(Ordering::SeqCst) {
+                    let until = self.so_far();
+                    self.clips.push((until, path, answer));
+                } else {
+                    let _ = answer.send(Err(copy::RECORD_NO_REPLAY.to_owned()));
+                }
+            }
+            Ok(Message::Quit) | Err(RecvTimeoutError::Disconnected) => return false,
+        }
+        self.feed();
+        self.collect();
+        true
+    }
+
+    /// Now, in the encoder's time: pieces that reach it hold all that has happened.
+    fn so_far(&self) -> f64 {
+        let encoder = self.encoder.as_ref();
+        encoder.map_or(0.0, |encoder| encoder.start.elapsed().as_secs_f64())
     }
 
     fn record(&mut self, path: PathBuf) -> Result<(), String> {
@@ -455,7 +473,7 @@ impl Worker {
     }
 
     fn stop(&mut self, answer: Answer) {
-        let until = self.under_way();
+        let until = self.so_far();
         match &mut self.recording {
             Some(recording) => recording.stopping = Some((until, answer)),
             None => {
@@ -530,7 +548,7 @@ impl Worker {
                         size,
                         start: now,
                         header: None,
-                        seconds: 0,
+                        reached: 0.0,
                         // Due at once.
                         pictured: now - config::RECORD_STILL_FRAME,
                         sound: 0,
@@ -568,7 +586,7 @@ impl Worker {
     /// Writes and keeps the seconds the writer has finished.
     fn collect(&mut self) {
         let Some(encoder) = &mut self.encoder else {
-            return self.settle(u64::MAX);
+            return self.settle(f64::INFINITY);
         };
         let mut failed = None;
         for segment in encoder.writer.take() {
@@ -579,7 +597,11 @@ impl Worker {
             if header {
                 encoder.header = Some(Arc::clone(&piece));
             } else {
-                encoder.seconds += 1;
+                // A piece runs for about `RECORD_PIECE` from where it says it begins.
+                let scales = encoder.header.as_deref().map(|h| mp4::timescales(h));
+                if let Some(start) = mp4::start(&piece, &scales.unwrap_or_default()) {
+                    encoder.reached = start + config::RECORD_PIECE.as_secs_f64();
+                }
                 if self.flags.replay.load(Ordering::SeqCst) {
                     self.ring.push(
                         Arc::clone(&piece),
@@ -599,26 +621,26 @@ impl Worker {
                 ));
             }
         }
-        let seconds = encoder.seconds;
+        let reached = encoder.reached;
         if let Some(why) = failed {
             self.end_recording(Some(why));
         }
-        self.settle(seconds);
+        self.settle(reached);
     }
 
-    /// Answers whoever waited for `seconds` seconds to have come.
-    fn settle(&mut self, seconds: u64) {
+    /// Answers whoever waited for the pieces to reach a moment, now that they reach `reached`.
+    fn settle(&mut self, reached: f64) {
         if self
             .recording
             .as_ref()
             .and_then(|r| r.stopping.as_ref())
-            .is_some_and(|(until, _)| *until <= seconds)
+            .is_some_and(|(until, _)| *until <= reached)
         {
             self.end_recording(None);
         }
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clips)
             .into_iter()
-            .partition(|(until, ..)| *until <= seconds);
+            .partition(|(until, ..)| *until <= reached);
         self.clips = waiting;
         for (_, path, answer) in due {
             let _ = answer.send(self.save(&path));
@@ -695,7 +717,7 @@ impl Worker {
         }
         self.collect();
         self.encoder = None;
-        self.settle(u64::MAX);
+        self.settle(f64::INFINITY);
         if !self.flags.replay.load(Ordering::SeqCst) {
             self.end_recording(None);
             self.flags.feeding.store(false, Ordering::SeqCst);
@@ -711,7 +733,7 @@ impl Worker {
         }
         self.collect();
         self.encoder = None;
-        self.settle(u64::MAX);
+        self.settle(f64::INFINITY);
         self.ring.clear();
         if let Some(recording) = &mut self.recording {
             recording.part += 1;
