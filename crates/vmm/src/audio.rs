@@ -238,6 +238,24 @@ fn opened((ring, owned): (rtrb::Producer<i16>, Arc<Owned>)) -> Output {
     Output::Open(ring, owned)
 }
 
+/// A sink that takes nothing while the guest is paused. Taken then, the guest's whole buffer would
+/// come back while it stands still, and its driver stops for good (`CATCH_UP` in
+/// `devices::virtio::snd`).
+pub struct Pausing(pub Box<dyn AudioSink>);
+
+impl AudioSink for Pausing {
+    fn start(&mut self) {
+        self.0.start();
+    }
+
+    fn play(&mut self, frames: &[u8]) {
+        PAUSE.wait();
+        self.0.play(frames);
+        // Paused meanwhile: these are not handed back either.
+        PAUSE.wait();
+    }
+}
+
 impl AudioSink for Speaker {
     fn start(&mut self) {
         match &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {

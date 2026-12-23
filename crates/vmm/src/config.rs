@@ -852,6 +852,41 @@ pub const GUEST_SHARED_STORAGE: &str = "/sdcard";
 pub const GUEST_RECORDING: &str = "/data/local/tmp/proteus-screenrecord.mp4";
 /// Longest recording the guest's `screenrecord` makes, and the default length.
 pub const SCREENRECORD_MAX: Duration = Duration::from_secs(180);
+/// Recordings made on the Mac (see `record`). The thread that makes them.
+pub const RECORD_THREAD: &str = "record";
+/// The file in an instance's folder that says its replay buffer is on.
+pub const RECORD_REPLAY_MARK: &str = "replay";
+/// How long each piece of a recording is: what a crash can lose, and the space between key frames.
+pub const RECORD_PIECE: Duration = Duration::from_secs(1);
+/// Pieces the replay buffer keeps: the "last 30 seconds", and the most memory they may take.
+pub const RECORD_REPLAY_SECONDS: usize = 30;
+pub const RECORD_REPLAY_MAX_BYTES: usize = 128 << 20;
+/// The most pictures a second a recording takes, and the least time between two (a little under
+/// one sixtieth, so that a 60 Hz guest's uneven frames are all taken).
+pub const RECORD_MAX_FPS: u32 = 60;
+pub const RECORD_FRAME_SPACING: Duration = Duration::from_millis(14);
+/// How often a still screen is written again, and how often the recorder wakes by itself.
+pub const RECORD_STILL_FRAME: Duration = Duration::from_millis(100);
+pub const RECORD_TICK: Duration = Duration::from_millis(50);
+/// Video bits per second: so many per pixel per second, within bounds. AAC bits per second.
+pub fn record_video_bits((width, height): (u32, u32)) -> u32 {
+    const BITS_PER_PIXEL: u64 = 6;
+    const LEAST: u64 = 2_000_000;
+    const MOST: u64 = 20_000_000;
+    (u64::from(width) * u64::from(height) * BITS_PER_PIXEL).clamp(LEAST, MOST) as u32
+}
+pub const RECORD_AUDIO_BITS: u32 = 160_000;
+/// How long after the guest hands sound over it is heard: what the host's ring holds.
+pub const RECORD_AUDIO_LEAD: Duration = Duration::from_millis(50);
+/// How far the sound may stray from the clock before silence is added or sound left out.
+pub const RECORD_AUDIO_SLACK: Duration = Duration::from_millis(80);
+/// Most sound messages waiting for the recorder before more are dropped.
+pub const RECORD_AUDIO_QUEUE: usize = 256;
+/// A new picture size must last this long before a new file is started for it.
+pub const RECORD_RESIZE_SETTLE: Duration = Duration::from_millis(700);
+/// How long the encoder may take to finish a file, and a command to be answered.
+pub const RECORD_FINISH_TIMEOUT: Duration = Duration::from_secs(10);
+pub const RECORD_ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the serial input pump checks whether its machine has stopped.
 pub const SERIAL_INPUT_POLL: Duration = Duration::from_millis(100);
 /// A guest that resets this soon after starting did not boot; this many in a row and the VMM gives up.

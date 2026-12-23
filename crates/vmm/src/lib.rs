@@ -45,6 +45,8 @@ mod pause;
 #[cfg(host_board)]
 mod picture;
 pub mod profiles;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod record;
 #[cfg(all(host_board, target_os = "macos"))]
 mod refresh;
 pub mod sensors;

@@ -120,6 +120,16 @@ impl Session {
                 if let Some(path) = &config.frame_dump {
                     frames::spawn_dump(&screen, path.clone()).map_err(VmmError::Thread)?;
                 }
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    let remember = config.instance.as_deref().and_then(|name| {
+                        let dir =
+                            crate::instance::dir(&crate::instance::root().ok()?, name).ok()?;
+                        Some(dir.join(crate::config::RECORD_REPLAY_MARK))
+                    });
+                    let recorder = crate::record::Recorder::new(&screen, remember);
+                    controller.recorder = Some(recorder.map_err(VmmError::Thread)?);
+                }
                 controller.screen = Some(screen);
             }
         }
@@ -187,6 +197,16 @@ impl Session {
             speaker: crate::audio::Speaker::default(),
             _ctl: ctl,
         })
+    }
+}
+
+impl Drop for Session {
+    /// A video under way is closed properly before the program ends.
+    fn drop(&mut self) {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(recorder) = &self.controller.recorder {
+            recorder.shutdown();
+        }
     }
 }
 

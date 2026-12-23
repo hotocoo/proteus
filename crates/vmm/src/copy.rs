@@ -88,6 +88,9 @@ Usage: proteus --kernel <file> [options]
                                          (-1 to 1), triggers lt rt (0 to 1), hatx haty (-1 0 1)
   screenshot <file>                      Save what the display shows as a PNG
   screenrecord <file> [<seconds>]        Record the screen as MP4, up to 180 seconds
+  video <file> | video stop              Record the screen with sound (Mac only)
+  replay on|off                          Keep the last 30 seconds (Mac only)
+  clip <file>                            Save the last 30 seconds (Mac only)
   install <file or folder>               Install an APK, a folder of split APKs, or an
                                          .apks/.xapk archive with its OBB files
   push <file> <guest path>               Copy a file into Android, such as /data/local/tmp/x
@@ -562,6 +565,47 @@ pub const ADB_NOT_ANSWERING: &str =
     "Android's adb is not answering; wait until Android has started";
 pub const INSTALL_BAD_ARCHIVE: &str = "not an APK, a directory of APKs or an archive of them";
 pub const INSTALL_NOTHING: &str = "there is no APK there to install";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_STOPPED_WORKING: &str = "the Mac's video encoder stopped working";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_NO_SCREEN: &str = "this emulator has no screen to record";
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+pub const RECORD_MAC_ONLY: &str =
+    "videos with sound need a Mac; use screenrecord (no sound, 3 minutes at most)";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_ALREADY: &str = "already recording";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_NOT_RECORDING: &str = "not recording";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_NOTHING_SHOWN: &str = "Android has not shown anything yet";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_NO_REPLAY: &str = "keeping the last 30 seconds is off (replay on)";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_NOTHING_YET: &str = "nothing has been kept yet; try again in a moment";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn record_failed(why: &str) -> String {
+    format!("Recording stopped: {why}")
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn record_status(status: i32) -> String {
+    format!("the sound could not be encoded (error {status})")
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn record_write_failed(path: &Path, err: &dyn Display) -> String {
+    format!(
+        "Recording stopped, what was saved is kept. {}: {err}",
+        path.display()
+    )
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn clip_write_failed(path: &Path, err: &dyn Display) -> String {
+    format!("The video could not be saved. {}: {err}", path.display())
+}
+
 pub fn ctl_record_too_long(max: Duration) -> String {
     format!("a screen recording lasts at most {} seconds", max.as_secs())
 }
@@ -1508,7 +1552,22 @@ pub mod gui {
 
     pub const SECONDS: &str = "seconds";
     pub const RECORD_SCREEN: &str = "Record the screen";
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub const RECORD_GAME: &str = "Record";
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub const RECORD_UNDERWAY: &str = "Recording…";
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub const RECORD_STOP: &str = "Stop recording";
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub const RECORD_REPLAY: &str = "Keep the last 30 seconds";
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub const RECORD_CLIP: &str = "Save last 30 seconds";
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub const RECORD_GAME_HINT: &str = "Videos with the game's sound are saved on the Desktop. \
+        Your microphone is never recorded.";
     pub const RECORD_HINT: &str = "Recordings are saved on the Desktop, without sound.";
+    pub const RECORD_NEEDS_MAC: &str = "Videos with sound, and saving the last 30 seconds, \
+        work only on a Mac so far.";
 
     pub const NOT_AN_INSTANCE: &str = "This emulator was started with options on the command line. \
         Save them as an instance to change them here; the instance starts with new Android data.";
