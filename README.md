@@ -224,10 +224,26 @@ proteus ctl /tmp/proteus.sock window-click 745 584         # click the window, a
 proteus ctl /tmp/proteus.sock window-scroll 860 700 -10    # turn the mouse wheel there
 proteus ctl /tmp/proteus.sock window-resize 1280 720       # resize the window; Android takes its shape
 proteus ctl /tmp/proteus.sock shutdown                     # shut Android down, then switch off
+proteus ctl /tmp/proteus.sock pause                        # freeze Android; `resume` continues (Mac)
 proteus ctl /tmp/proteus.sock stop                         # switch off at once, like pulling the plug
 ```
 
 The socket is created for your user only. Anyone who can connect to it controls the guest.
+
+### Pause (Mac)
+
+The pause button on the toolbar, **Pause** in the launcher, or `proteus ctl <socket> pause`
+freezes Android where it is: it uses no processor until you click the dimmed picture,
+**Resume**, or `ctl ... resume`. Android's own clock for timers stands still meanwhile, and the
+time of day is set from the computer's afterwards. Online games lose their connection on a long
+pause. While paused, `ctl` commands that need Android (shell, taps, install) are refused; closing
+the window or `shutdown` continues Android first and shuts it down properly. Android must have
+finished starting. Linux and Windows have no pause yet.
+
+Tried headless on a Mac: a 15-minute pause (no processor time, a counter in Android carried on,
+no ANR, tombstone or stall in the logs, the clock right and the network up a minute later), 100
+quick pauses and resumes, and shutting down while paused. Not tried: the window and launcher
+buttons by hand, sound and the microphone, a game.
 
 ### Playing with keyboard and mouse
 

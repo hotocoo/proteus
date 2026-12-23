@@ -78,6 +78,10 @@ unsafe extern "C" {
     pub fn hv_vcpu_run(vcpu: hv_vcpu_t) -> hv_return_t;
     pub fn hv_vcpus_exit(vcpus: *mut hv_vcpu_t, vcpu_count: u32) -> hv_return_t;
 
+    pub fn hv_vcpu_set_vtimer_offset(vcpu: hv_vcpu_t, vtimer_offset: u64) -> hv_return_t;
+    /// The unit the vtimer offset is in: `CNTVCT_EL0` is this minus the offset.
+    pub fn mach_absolute_time() -> u64;
+
     pub fn hv_gic_config_create() -> os_object_t;
     pub fn hv_gic_config_set_distributor_base(config: os_object_t, base: hv_ipa_t) -> hv_return_t;
     pub fn hv_gic_config_set_redistributor_base(config: os_object_t, base: hv_ipa_t)

@@ -1084,6 +1084,22 @@ impl Launcher {
                 self.status = stop(&self.env.instances, name);
                 self.listed_at = None;
             }
+            Act::Pause => {
+                self.status = ask(
+                    &self.env.instances,
+                    name,
+                    crate::ctl::WORD_PAUSE,
+                    text::pausing(name),
+                );
+            }
+            Act::Resume => {
+                self.status = ask(
+                    &self.env.instances,
+                    name,
+                    crate::ctl::WORD_RESUME,
+                    text::resuming(name),
+                );
+            }
             // Its options are being copied or put back.
             Act::Settings if self.held(name) => {}
             Act::Settings => match Form::open_in(self.env.instances.clone(), name) {
@@ -1529,6 +1545,8 @@ enum Act {
     Select,
     Start,
     Stop,
+    Pause,
+    Resume,
     Settings,
     Delete,
     Duplicate,
@@ -1618,9 +1636,17 @@ fn state_word(running: bool) -> &'static str {
 /// Start (Stop once it runs; off while one this launcher started comes up) for `name`.
 fn start_stop(ui: &mut Ui, name: &str, running: bool, starting: bool) -> Option<(String, Act)> {
     if running {
-        ui.button(text::STOP)
-            .clicked()
-            .then(|| (name.to_owned(), Act::Stop))
+        let stop = ui.button(text::STOP).clicked().then_some(Act::Stop);
+        let paused = instance::root()
+            .and_then(|root| instance::socket(&root, name))
+            .is_ok_and(|socket| crate::ctl::paused_marker(&socket).exists());
+        let (label, act) = if paused {
+            (text::RESUME, Act::Resume)
+        } else {
+            (text::PAUSE, Act::Pause)
+        };
+        let pause = (hv::CAN_PAUSE && ui.button(label).clicked()).then_some(act);
+        stop.or(pause).map(|act| (name.to_owned(), act))
     } else if starting {
         ui.add_enabled(false, egui::Button::new(text::START));
         None
@@ -1776,8 +1802,13 @@ fn list(ui: &mut Ui, shown: &[&Entry], selected: Option<&str>) -> Option<(String
     act
 }
 
-/// that waits on a thread of its own and not in the window; a failure goes to the log.
+/// Asks instance `name` to shut Android down.
 fn stop(root: &std::path::Path, name: &str) -> String {
+    ask(root, name, crate::ctl::WORD_SHUTDOWN, text::stopping(name))
+}
+
+/// that waits on a thread of its own and not in the window; a failure goes to the log.
+fn ask(root: &std::path::Path, name: &str, word: &'static str, said: String) -> String {
     let socket = instance::socket(root, name);
     let socket = match socket {
         Ok(socket) => socket,
@@ -1785,15 +1816,15 @@ fn stop(root: &std::path::Path, name: &str) -> String {
     };
     let stopping = std::thread::Builder::new()
         .name(copy::SHUTDOWN_REQUEST_THREAD.into())
-        .spawn(move || {
-            let stopped =
-                crate::ctl::request(&socket, crate::ctl::WORD_SHUTDOWN, &mut std::io::sink());
-            if let Err(err) = stopped {
-                log::warn!("{}", copy::file(&socket, &err));
-            }
-        });
+        .spawn(
+            move || match crate::ctl::request(&socket, word, &mut std::io::sink()) {
+                Err(err) => log::warn!("{}", copy::file(&socket, &err)),
+                Ok(reply) if reply != copy::CTL_OK => log::warn!("{reply}"),
+                Ok(_) => {}
+            },
+        );
     match stopping {
-        Ok(_) => text::stopping(name),
+        Ok(_) => said,
         Err(err) => copy::thread(&err),
     }
 }

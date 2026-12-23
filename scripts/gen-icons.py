@@ -30,6 +30,7 @@ SVG = {
     'pin': '<path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
     'gyroscope': '<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="8.5" ry="3.5"/><path d="M12 3.5v17"/>',
     'play': '<path d="M7.5 5v14l11-7z"/>',
+    'pause': '<path d="M8.5 5v14M15.5 5v14"/>',
     'key': '<circle cx="7.5" cy="12" r="4"/><path d="M11.5 12h9M17 12v3.5M20.5 12v2.5"/>',
     'image': '<path d="M3.5 4.5h17v15h-17zM3.5 16l5-5 4 4 2.5-2.5 5.5 5.5"/><circle cx="15.5" cy="9" r="1.5"/>',
     'sliders': '<path d="M3.5 7h9.5M17 7h3.5M3.5 17h3.5M11 17h9.5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',

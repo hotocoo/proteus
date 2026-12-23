@@ -29,6 +29,7 @@ use crate::input::button_code;
 use crate::keyedit::Editor;
 use crate::keymap::{self, Mapper, Scroll, Touch};
 use crate::painter::Painter;
+use crate::pause::PAUSE;
 use crate::picture::Picture;
 use crate::shared::SharedPool;
 use crate::{VmmError, copy, orientation, profiles};
@@ -636,7 +637,9 @@ impl App {
     /// Only while the window has focus: a lock kept after switching apps would hold the
     /// pointer in other apps, and one macOS dropped on the switch would never come back.
     fn sync_pointer(&mut self) {
-        let wanted = self.focused && self.mapper.as_ref().is_some_and(Mapper::wants_pointer);
+        let wanted = self.focused
+            && !PAUSE.paused()
+            && self.mapper.as_ref().is_some_and(Mapper::wants_pointer);
         let Some(shown) = self.shown.as_ref().filter(|_| wanted != self.grabbed) else {
             return;
         };
@@ -981,6 +984,12 @@ impl App {
                     }
                 }
             });
+            if PAUSE.paused()
+                && let Some(space) = seen_space
+                && crate::style::paused(ui, space).clicked()
+            {
+                effects.push(Effect::Resume);
+            }
         });
         // The GPU reads a shared frame buffer as it is: it is not written again before it is done.
         if let Some(buffer) = self.picture_texture.sampled() {
@@ -1122,6 +1131,9 @@ impl App {
             }
             Effect::Turn(clockwise) => self.shortcut(Shortcut::Turn(clockwise)),
             Effect::Paste => self.shortcut(Shortcut::Paste),
+            Effect::Resume => {
+                self.controller.resume();
+            }
         }
         if let Some(shown) = &self.shown {
             shown.window.request_redraw();
@@ -1272,6 +1284,23 @@ impl App {
     fn request(&mut self, event_loop: &ActiveEventLoop, request: crate::ctl::WindowRequest) {
         use crate::ctl::WindowRequest;
         match request {
+            WindowRequest::PauseChanged => {
+                if PAUSE.paused() {
+                    self.let_go();
+                    // The display link would wake this loop at every refresh, with nothing new.
+                    self.stop_pacing();
+                    self.frame_waiting = true;
+                } else if self.pacer.is_none()
+                    && let Some(shown) = self.shown.take()
+                {
+                    self.start_pacing(&shown);
+                    self.shown = Some(shown);
+                }
+                self.sync_pointer();
+                if let Some(shown) = &self.shown {
+                    shown.window.request_redraw();
+                }
+            }
             WindowRequest::Shot(path, reply) => match self.shown.as_mut() {
                 Some(shown) => {
                     shown.painter.capture(move |image| {
@@ -1553,8 +1582,17 @@ impl App {
         }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn stop_pacing(&mut self) {
+        self.clock = None;
+        self.pacer = None;
+    }
+
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     fn start_pacing(&mut self, _shown: &Shown) {}
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn stop_pacing(&mut self) {}
 
     /// The display refreshes: draws the newest guest frame if the pacer says it is time, and
     /// takes note of frames that reached the screen.
@@ -2498,6 +2536,21 @@ mod tests {
         egui_kittest::kittest::Queryable::get_by_label(&harness, copy::gui::TOOLBAR_HANDLE).click();
         harness.run();
         assert!(harness.state().1, "the click opens the toolbar");
+    }
+
+    #[test]
+    fn a_click_anywhere_on_a_paused_picture_continues() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, clicked: &mut bool| {
+                *clicked |= crate::style::paused(ui, ui.max_rect()).clicked();
+            },
+            false,
+        );
+        harness.run();
+        harness.get_by_label(crate::copy::gui::CONTINUE).click();
+        harness.run();
+        assert!(*harness.state());
     }
 
     #[test]

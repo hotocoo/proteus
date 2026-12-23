@@ -19,6 +19,7 @@ use crate::frames::Screen;
 use crate::input::{
     KEY_APPSELECT, KEY_BACK, KEY_HOMEPAGE, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
 };
+use crate::pause::PAUSE;
 use crate::settings_ui::{Action, Form};
 use crate::style::{self, icons, icons::Icon};
 use crate::window::Notice;
@@ -43,6 +44,8 @@ pub enum Effect {
     Turn(bool),
     /// Type the host's clipboard into Android.
     Paste,
+    /// Let the paused guest go on.
+    Resume,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +77,8 @@ enum Tool {
     Screenshot,
     Paste,
     Keyboard,
+    /// Pause, or Continue once paused.
+    Pause,
 }
 
 /// The toolbar's device keys, in their groups: icon, name, hint and what each does.
@@ -117,6 +122,7 @@ const TOOLS: [&[(Icon, &str, &str, Tool)]; 4] = [
             text::VOLUME_DOWN_HINT,
             Tool::Key(KEY_VOLUMEDOWN),
         ),
+        (icons::PAUSE, text::PAUSE, text::PAUSE_HINT, Tool::Pause),
     ],
     &[
         (
@@ -568,6 +574,13 @@ impl Gui {
                     ui.separator();
                 }
                 for &(icon, label, hint, tool) in group.iter() {
+                    let (icon, label, hint) = match tool {
+                        Tool::Pause if !hv::CAN_PAUSE => continue,
+                        Tool::Pause if PAUSE.paused() => {
+                            (icons::PLAY, text::CONTINUE, text::CONTINUE)
+                        }
+                        _ => (icon, label, hint),
+                    };
                     if style::tool(ui, size, icon, label, hint).clicked() {
                         pressed = Some(tool);
                     }
@@ -589,6 +602,14 @@ impl Gui {
                     .to_owned(),
                 )
             }),
+            Some(Tool::Pause) if PAUSE.paused() => {
+                self.controller.resume();
+            }
+            // Off this thread: it first asks Android whether it has started.
+            Some(Tool::Pause) => self.guest(
+                |controller| controller.pause().map(|()| String::new()),
+                Notice::Status,
+            ),
             None => {}
         }
     }

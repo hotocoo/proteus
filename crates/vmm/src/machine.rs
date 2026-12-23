@@ -51,6 +51,7 @@ use crate::config::{
 };
 use crate::console::{Console, ConsoleInput, MarkerWatch};
 use crate::input::{self, Touch};
+use crate::pause::PAUSE;
 use crate::session::{PowerSwitch, Session};
 use crate::shared::lock;
 use crate::{VmmError, android, copy, location, sensors};
@@ -190,7 +191,7 @@ struct Machine {
     vcpus: u32,
     progress: Mutex<Progress>,
     progressed: Condvar,
-    kickers: Mutex<Vec<HostKick>>,
+    kickers: Arc<Mutex<Vec<HostKick>>>,
     /// Per CPU: the way to start it, until the first `CPU_ON` that names it takes it.
     #[cfg(target_arch = "aarch64")]
     starters: Vec<Mutex<Option<Sender<Start>>>>,
@@ -221,7 +222,7 @@ impl Machine {
                 stop: None,
             }),
             progressed: Condvar::new(),
-            kickers: Mutex::new(Vec::new()),
+            kickers: Arc::default(),
             #[cfg(target_arch = "aarch64")]
             starters: (0..vcpus).map(|_| Mutex::new(None)).collect(),
             #[cfg(target_arch = "aarch64")]
@@ -248,6 +249,9 @@ impl Machine {
 
     fn request_stop(&self, outcome: Result<Stop, VmmError>) {
         lock(&self.progress).stop.get_or_insert(outcome);
+        // Parked vCPUs have to see the stop, and no later pause may park them again.
+        PAUSE.machine(None);
+        PAUSE.resume(hv::ticks);
         self.progressed.notify_all();
         // Secondaries that were never started are waiting on their channel; dropping the sender wakes them.
         #[cfg(target_arch = "aarch64")]
@@ -340,9 +344,18 @@ impl Machine {
         }
 
         let io = BusIo(self);
+        let _inside = PAUSE.enter();
+        #[cfg(target_arch = "aarch64")]
+        let mut skipped = 0;
         loop {
+            PAUSE.park();
             if self.stopping() {
                 return Ok(());
+            }
+            #[cfg(target_arch = "aarch64")]
+            if PAUSE.skipped() != skipped {
+                skipped = PAUSE.skipped();
+                vcpu.skip_time(skipped)?;
             }
             match vcpu.run(&io)? {
                 Exit::Kicked if self.stopping() => return Ok(()),
@@ -443,6 +456,10 @@ impl Machine {
     /// turned the machine off.
     fn run(&self, primary: Regs, power: &PowerSwitch) -> Result<Stop, VmmError> {
         let _awake = stay_unthrottled();
+        let kickers = Arc::clone(&self.kickers);
+        PAUSE.machine(Some(Arc::new(move || {
+            lock(&kickers).iter().for_each(Kick::kick);
+        })));
         thread::scope(|scope| {
             let boot = power.boot();
             let switched_off = thread::Builder::new()
@@ -505,6 +522,7 @@ impl Machine {
                 progress = woken;
             }
             drop(progress);
+            PAUSE.machine(None);
             // Lets the thread that watches the power switch go.
             power.boot_ended();
         });

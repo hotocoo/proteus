@@ -59,8 +59,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 // Windows has AF_UNIX sockets too (since 10 1803), but the standard library does not wrap them.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
@@ -69,6 +69,7 @@ use uds_windows::{UnixListener, UnixStream};
 use devices::virtio::input::{InputEvent, InputHandle};
 
 use crate::config::MAX_GAMEPADS;
+use crate::config::{CLOCK_SET_WAIT, PAUSE_BOOTED_ASK};
 use crate::config::{CTL_ACCEPT_RETRY, CTL_REPLY_TIMEOUT, SYNC_IO_TIMEOUT, SYNC_QUEUE};
 use crate::config::{
     DEFAULT_SWIPE, MACRO_CANCEL_POLL, MACRO_MAX_BYTES, SWIPE_MAX, SWIPE_STEP, TAP_HOLD,
@@ -78,8 +79,10 @@ use crate::copy;
 use crate::frames::Screen;
 use crate::input::{self, PadControl, PadKind, TOUCH_SLOTS, Touch};
 use crate::location::{self, Fix, Location};
+use crate::pause::PAUSE;
 use crate::sensors::Motion;
 use crate::session::PowerSwitch;
+use crate::shared::lock;
 
 /// A shell that reads its script from what is sent to it, without `sh`'s prompt and echo.
 const SCRIPT_FROM_INPUT: &str = "sh /proc/self/fd/0";
@@ -101,12 +104,20 @@ const WORD_ROTATE: &str = "rotate";
 const WORD_SHAKE: &str = "shake";
 pub const WORD_STOP: &str = "stop";
 pub const WORD_SHUTDOWN: &str = "shutdown";
+pub const WORD_PAUSE: &str = "pause";
+pub const WORD_RESUME: &str = "resume";
 /// Asks Android to power off, as its power menu does.
 /// (`reboot -p` alone goes straight to init: apps are not told, and what they or Android had not
 /// written yet is lost). That stays for an Android too stuck to answer within `SHUTDOWN_ASK`.
 const SHUTDOWN_COMMAND: &str = "timeout 3 svc power shutdown || reboot -p";
 /// Writes everything the guest still holds to its disks.
 const SYNC_COMMAND: &str = "sync";
+/// Takes milliseconds since 1970; `adb`'s shell is allowed it, `date` is not.
+const CLOCK_COMMAND: &str = "cmd alarm set-time";
+/// The marker beside the control socket while paused.
+const PAUSED_EXTENSION: &str = "paused";
+const BOOTED_QUERY: &str = "getprop sys.boot_completed";
+const BOOTED_ANSWER: &str = "1";
 const WORD_WAIT: &str = "wait";
 const WORD_RUN: &str = "run";
 const WORD_RECORD: &str = "record";
@@ -230,6 +241,9 @@ pub enum Command {
     Stop,
     /// Shut Android down, then turn the machine off.
     Shutdown,
+    /// Freeze the guest until `Resume`.
+    Pause,
+    Resume,
     Wait(Duration),
     /// Play the macro in a file this many times.
     Run {
@@ -265,6 +279,30 @@ impl Command {
             Self::Pad { value, .. } => value == 0.0,
             _ => false,
         }
+    }
+
+    /// Whether this can be done with the guest frozen: it does not touch it, ends the pause, or
+    /// only lets go of something, which the guest takes in when it goes on.
+    fn works_paused(&self) -> bool {
+        self.is_release()
+            || matches!(
+                self,
+                Self::Pause
+                    | Self::Resume
+                    | Self::Stop
+                    | Self::Shutdown
+                    | Self::Cancel
+                    | Self::Wait(_)
+                    | Self::Record(_)
+                    | Self::RecordStop
+                    | Self::Screenshot(_)
+                    | Self::WindowShot(_)
+                    | Self::WindowClick { .. }
+                    | Self::WindowScroll { .. }
+                    | Self::WindowResize { .. }
+                    | Self::WindowFullscreen
+                    | Self::WindowQuit
+            )
     }
 
     /// What lets go of the finger, key or gamepad control this command puts down, moves or
@@ -356,6 +394,8 @@ impl std::fmt::Display for Command {
             Self::WindowQuit => f.write_str(WORD_WINDOW_QUIT),
             Self::Stop => f.write_str(WORD_STOP),
             Self::Shutdown => f.write_str(WORD_SHUTDOWN),
+            Self::Pause => f.write_str(WORD_PAUSE),
+            Self::Resume => f.write_str(WORD_RESUME),
             Self::Wait(duration) => write!(f, "{WORD_WAIT} {}", duration.as_millis()),
             Self::Run { path, times } => write!(f, "{WORD_RUN} {} {times}", path.display()),
             Self::Record(path) => write!(f, "{WORD_RECORD} {}", path.display()),
@@ -420,6 +460,8 @@ pub fn parse(line: &str) -> Option<Command> {
         (WORD_WINDOW_QUIT, Some(&[])) => return Some(Command::WindowQuit),
         (WORD_STOP, Some(&[])) => return Some(Command::Stop),
         (WORD_SHUTDOWN, Some(&[])) => return Some(Command::Shutdown),
+        (WORD_PAUSE, Some(&[])) => return Some(Command::Pause),
+        (WORD_RESUME, Some(&[])) => return Some(Command::Resume),
         (WORD_WALK, None) if rest == WORD_STOP => return Some(Command::Walk(None)),
         (WORD_ROUTE, _) if !rest.is_empty() => {
             let speed = rest
@@ -772,6 +814,8 @@ fn follow(target: &Path, lines: &mpsc::Receiver<String>, waiting: &AtomicUsize) 
 /// Something only the window can do, and where to say how it went.
 #[derive(Clone, Debug)]
 pub enum WindowRequest {
+    /// The guest was paused or resumed.
+    PauseChanged,
     Shot(PathBuf, mpsc::Sender<Result<(), String>>),
     Click {
         x: f64,
@@ -825,6 +869,14 @@ pub struct Controller {
     pub followers: Followers,
     /// Held for the length of a tap or swipe, so that two of them do not share the gesture finger.
     pub gesture: Mutex<()>,
+    /// Set once a shutdown has begun; held while pausing, so that the two do not cross.
+    pub(crate) closing: Mutex<bool>,
+    /// The boot (plus one) in which Android has said that it started: not asked again.
+    pub(crate) booted: AtomicU64,
+    /// Whether a thread is already waiting to set Android's clock.
+    pub(crate) clock_due: Arc<AtomicBool>,
+    /// The file that is there while paused, for the launcher to see.
+    pub(crate) marker: OnceLock<PathBuf>,
     /// Where requests for the window go, while there is one.
     pub window: Mutex<Option<WindowLink>>,
     /// Whether the window is minimized or behind everything: macOS then stops waking its loop
@@ -889,10 +941,75 @@ impl Controller {
         }
     }
 
+    /// Has the window, if there is one, show whether the guest is paused.
+    fn window_told(&self) {
+        if let Some(window) = lock(&self.window).as_ref() {
+            window(WindowRequest::PauseChanged);
+        }
+    }
+
+    /// Freezes the guest where it is, until `resume`.
+    pub fn pause(&self) -> Result<(), String> {
+        if !hv::CAN_PAUSE {
+            return Err(copy::PAUSE_UNSUPPORTED.to_owned());
+        }
+        let closing = lock(&self.closing);
+        if *closing {
+            return Err(copy::PAUSE_SHUTTING_DOWN.to_owned());
+        }
+        if PAUSE.paused() {
+            return Ok(());
+        }
+        // A guest that is starting up has host-side time limits running, which would misfire.
+        let port = self.adb_port.load(Ordering::SeqCst);
+        let boot = self.power.boot() + 1;
+        if port != 0 && self.booted.load(Ordering::SeqCst) != boot {
+            if !crate::adb::output_within(port, BOOTED_QUERY, PAUSE_BOOTED_ASK)
+                .is_ok_and(|said| said.trim() == BOOTED_ANSWER)
+            {
+                return Err(copy::PAUSE_BOOTING.to_owned());
+            }
+            self.booted.store(boot, Ordering::SeqCst);
+        }
+        if PAUSE.pause(hv::ticks) {
+            if let Some(marker) = self.marker.get()
+                && let Err(err) = std::fs::write(marker, [])
+            {
+                log::warn!("{}", copy::file(marker, &err));
+            }
+            self.window_told();
+            Ok(())
+        } else {
+            Err(copy::PAUSE_FAILED.to_owned())
+        }
+    }
+
+    /// Lets a paused guest go on, and puts its clock right. True if it was paused.
+    pub fn resume(&self) -> bool {
+        let was = PAUSE.resume(hv::ticks);
+        if was {
+            if let Some(marker) = self.marker.get() {
+                let _ = std::fs::remove_file(marker);
+            }
+            self.window_told();
+            let port = self.adb_port.load(Ordering::SeqCst);
+            if port != 0 {
+                set_clock(port, &self.clock_due);
+            }
+        }
+        was
+    }
+
     /// Shuts Android down the way its power menu does, so everything is written to disk, then
     /// switches the machine off. If Android cannot be asked, or has not finished within
     /// `SHUTDOWN_TIMEOUT`, the power is cut anyway. Blocks until then.
     pub fn shut_down(&self) {
+        {
+            // Android can only shut down while it runs, and no pause may follow.
+            let mut closing = lock(&self.closing);
+            *closing = true;
+            self.resume();
+        }
         let boot = self.power.boot();
         let port = self.adb_port.load(Ordering::SeqCst);
         // Written out first, so that nothing is lost if Android then takes too long to stop.
@@ -969,6 +1086,9 @@ impl Controller {
 
     /// Runs `command` in the guest's shell and gives back what it printed.
     pub fn shell(&self, command: &str) -> Result<String, String> {
+        if PAUSE.paused() {
+            return Err(copy::CTL_PAUSED.to_owned());
+        }
         let port = self.adb_port.load(Ordering::SeqCst);
         if port == 0 {
             return Err(copy::CTL_NO_ADB.to_owned());
@@ -993,6 +1113,9 @@ impl Controller {
     /// As `shell`, with `script` read by the shell from its input, so that no log of the guest's
     /// holds it: `adbd` logs the command line of what it is asked to run.
     pub fn shell_script(&self, script: &str) -> Result<String, String> {
+        if PAUSE.paused() {
+            return Err(copy::CTL_PAUSED.to_owned());
+        }
         let port = self.adb_port.load(Ordering::SeqCst);
         if port == 0 {
             return Err(copy::CTL_NO_ADB.to_owned());
@@ -1110,7 +1233,15 @@ impl Controller {
     }
 
     fn perform(&self, command: &Command) -> Result<(), String> {
+        if PAUSE.paused() && !command.works_paused() {
+            return Err(copy::CTL_PAUSED.to_owned());
+        }
         match *command {
+            Command::Pause => self.pause(),
+            Command::Resume => {
+                self.resume();
+                Ok(())
+            }
             Command::Touch { finger, x, y } => self.place(finger, x, y),
             Command::Lift { finger } => self.touch(|touch| touch.lift(finger)),
             Command::Tap { x, y } => {
@@ -1258,6 +1389,8 @@ impl Controller {
                 let mut held: Vec<Command> = Vec::new();
                 let played = (0..times).try_for_each(|_| {
                     commands.iter().try_for_each(|(made, command)| {
+                        // A macro holds still with the guest.
+                        PAUSE.wait();
                         if self.cancel.load(Ordering::SeqCst) {
                             return Err(copy::CTL_MACRO_CANCELLED.to_owned());
                         }
@@ -1405,6 +1538,46 @@ fn skip_line_end(reader: &mut impl BufRead) {
     }
 }
 
+/// Android's clock stood still with the guest. It is set from the host's, on a thread of its own
+/// so that the one that resumed (the window's) does not wait for the guest.
+fn set_clock(port: u16, due: &Arc<AtomicBool>) {
+    // One thread is enough however often the guest is paused again before it has run.
+    if due.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let due = Arc::clone(due);
+    let set = move || {
+        loop {
+            // Paused again already: the time is read when the guest can take it.
+            PAUSE.wait();
+            let pauses = PAUSE.count();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let command = format!("{CLOCK_COMMAND} {}", now.as_millis());
+            if let Err(err) = crate::adb::output_within(port, &command, CLOCK_SET_WAIT) {
+                log::warn!("{}", copy::clock_not_set(&err));
+            }
+            // A pause in between may have held the time back: it is old then, so send it again.
+            due.store(false, Ordering::SeqCst);
+            if PAUSE.count() == pauses || due.swap(true, Ordering::SeqCst) {
+                break;
+            }
+        }
+    };
+    if let Err(err) = thread::Builder::new()
+        .name(copy::CLOCK_THREAD.into())
+        .spawn(set)
+    {
+        log::warn!("{}", copy::thread(&err));
+    }
+}
+
+/// Beside the control socket `socket`, there while its machine is paused.
+pub fn paused_marker(socket: &Path) -> PathBuf {
+    socket.with_extension(PAUSED_EXTENSION)
+}
+
 fn bind(path: &Path) -> std::io::Result<UnixListener> {
     match std::fs::symlink_metadata(path) {
         Err(err) if err.kind() == ErrorKind::NotFound => {}
@@ -1462,6 +1635,10 @@ pub struct Server {
 impl Server {
     pub fn start(path: &Path, controller: Arc<Controller>) -> std::io::Result<Self> {
         let listener = bind(path)?;
+        // One left by a run that died.
+        let marker = paused_marker(path);
+        let _ = std::fs::remove_file(&marker);
+        let _ = controller.marker.set(marker);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let accept = move || {
@@ -1510,6 +1687,7 @@ impl Drop for Server {
             let _ = accepting.join();
         }
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(paused_marker(&self.path));
     }
 }
 
@@ -1562,6 +1740,16 @@ mod tests {
         serve(controller, commands.as_bytes(), &mut output);
         let text = String::from_utf8(output).unwrap();
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_paused_guest_takes_only_what_leaves_it_alone_or_lets_go() {
+        for line in ["resume", "shutdown", "stop", "pause", "lift 1"] {
+            assert!(parse(line).unwrap().works_paused(), "{line}");
+        }
+        for line in ["tap 1 1", "shell id", "touch 1 1 1", "shake"] {
+            assert!(!parse(line).unwrap().works_paused(), "{line}");
+        }
     }
 
     #[test]

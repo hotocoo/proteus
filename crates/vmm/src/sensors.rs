@@ -223,6 +223,7 @@ pub fn spawn_readings(motion: &Arc<Motion>) -> std::io::Result<()> {
         let mut sent: Option<([Vector; 3], Instant)> = None;
         loop {
             std::thread::sleep(SENSOR_INTERVAL);
+            crate::pause::PAUSE.wait();
             let Some(motion) = motion.upgrade() else {
                 break;
             };

@@ -182,6 +182,12 @@ pub const SPARE_NIC_MACS: [[u8; 6]; 2] = [
 ];
 /// While the machine is stopping, how often vCPUs that are still running are told again.
 pub const STOP_KICK_INTERVAL: Duration = Duration::from_millis(5);
+/// How long `pause` waits for every vCPU to leave the guest before it gives up.
+pub const PAUSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long `pause` waits for Android to say that it has started.
+pub const PAUSE_BOOTED_ASK: Duration = Duration::from_secs(5);
+/// How long setting Android's clock after a pause may take.
+pub const CLOCK_SET_WAIT: Duration = Duration::from_secs(15);
 /// How often an x86_64 guest's vCPUs are interrupted to see whether it has halted the machine,
 /// which is all it can do to switch itself off.
 #[cfg(target_arch = "x86_64")]
@@ -1908,6 +1914,8 @@ pub mod style {
     pub const STARTING_LOGO_SIZE: f32 = 96.0;
     pub const SPINNER_SIZE: f32 = 28.0;
     pub const STARTING_HEIGHT: f32 = 190.0;
+    /// How dark the last picture goes while paused, out of 255.
+    pub const PAUSED_DIM: u8 = 170;
     /// An empty list: the size of the drawing in its niche.
     pub const EMPTY_ICON_SIZE: f32 = 40.0;
     /// The column of section names beside an instance's settings in the launcher.

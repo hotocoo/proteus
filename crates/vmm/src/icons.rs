@@ -343,6 +343,11 @@ pub const PLAY: Icon = &[Part::Line(&[
     [7.5, 5.0],
 ])];
 
+pub const PAUSE: Icon = &[
+    Part::Line(&[[8.5, 5.0], [8.5, 19.0]]),
+    Part::Line(&[[15.5, 5.0], [15.5, 19.0]]),
+];
+
 pub const KEY: Icon = &[
     Part::Ring {
         center: [7.5, 12.0],
