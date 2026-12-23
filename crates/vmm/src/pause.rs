@@ -65,6 +65,7 @@ impl Pause {
     }
 
     /// Ticks to hide from the guest's counter.
+    #[cfg(any(test, target_arch = "aarch64"))]
     pub fn skipped(&self) -> u64 {
         lock(&self.state).skipped
     }
@@ -161,6 +162,22 @@ pub static PAUSE: std::sync::LazyLock<Pause> = std::sync::LazyLock::new(Pause::d
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn a_watching_thread_is_woken_by_pausing_and_by_resuming() {
+        let pause = Pause::default();
+        pause.machine(Some(Arc::new(|| {})));
+        pause.watch();
+        let woken = || {
+            let began = Instant::now();
+            thread::park_timeout(PAUSE_TIMEOUT);
+            began.elapsed() < PAUSE_TIMEOUT
+        };
+        assert!(pause.pause(|| 0));
+        assert!(woken(), "by the pause");
+        assert!(pause.resume(|| 0));
+        assert!(woken(), "by the resume");
+    }
 
     #[test]
     fn parks_every_vcpu_and_skips_only_the_time_they_were_parked() {

@@ -2510,6 +2510,21 @@ mod tests {
     }
 
     #[test]
+    fn a_click_anywhere_on_a_paused_picture_continues() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, clicked: &mut bool| {
+                *clicked |= crate::style::paused(ui, ui.max_rect()).clicked();
+            },
+            false,
+        );
+        harness.run();
+        harness.get_by_label(crate::copy::gui::CONTINUE).click();
+        harness.run();
+        assert!(*harness.state());
+    }
+
+    #[test]
     fn the_toolbar_sits_at_the_right_and_every_button_fits_inside_it() {
         const WINDOW: [f32; 2] = [800.0, 900.0];
         let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
