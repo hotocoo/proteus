@@ -151,6 +151,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
                 !config.window,
                 Some(android.data.clone()),
                 Some(android.userdata_bytes),
+                config.microphone && config.sound,
             )
             .map_err(VmmError::Thread)?,
         ),

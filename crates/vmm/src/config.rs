@@ -743,6 +743,11 @@ pub const WINDOW_GPU_PRIORITY: usize = 0;
 /// never throttles it.
 pub const VM_ACTIVITY_OPTIONS: u64 = 0x00EF_FFFF | 0xFF_0000_0000;
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the restarted audio service is given to start (init waits about 5 s), how much longer
+/// it must stay up to count, and how long the whole of that step may take.
+pub const AUDIO_HAL_RESTART: Duration = Duration::from_secs(8);
+pub const AUDIO_HAL_SETTLE: Duration = Duration::from_secs(4);
+pub const AUDIO_HAL_FIX_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ORIENTATION_POLL: Duration = Duration::from_millis(500);
 pub const ORIENTATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait for the `adb` forward to accept a connection.

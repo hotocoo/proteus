@@ -306,6 +306,10 @@ pub const KEYMAP_THEN_THREAD: &str = "key map menu taps";
 pub const VM_ACTIVITY_REASON: &std::ffi::CStr = c"Running an Android guest";
 pub const ORIENTATION_THREAD: &str = "orientation";
 pub const SETUP_THREAD: &str = "android setup";
+pub const AUDIO_HAL_NOT_FIXED: &str = "this Android image has another audio service than the one \
+    the recording fix is made for: recordings will have gaps";
+pub const AUDIO_HAL_NOT_REPLACED: &str = "the recording fix did not take, so Android's own audio \
+    service is kept: recordings will have gaps";
 
 pub fn setup_failed(err: &dyn Display) -> String {
     format!("could not finish setting Android up: {err}")
