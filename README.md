@@ -16,11 +16,12 @@ No QEMU, PCI, UEFI or ACPI: the guest sees a virtio-mmio board and is booted dir
 
 That one press downloads the image Proteus is tested with from Google (about 1.1 GB; this project may
 not redistribute it), makes an instance with the Gaming settings fitted to this computer (on an 8 GB
-MacBook Air, 6 CPUs and 4 GB) and starts it. It wants about 6 GB of free disk. If something fails, the
+MacBook Air, 6 CPUs and 4 GB) and starts it. It asks for 7 GB of free disk before it downloads. If something fails, the
 window says what to do, and pressing again carries on without downloading what already arrived.
 
 Tried: the download, resuming and each failure against a stand-in server on this computer, and setting
-up and booting a real instance, headless, from an image already there. Not tried: the one-press
+up and booting a real instance, headless, from an image already there, and asking Google for one byte
+of the package (it answers with its length, so a cut download can carry on). Not tried: the one-press
 download from Google itself, the button in a real window, and Windows or Linux.
 
 **Set it up myself** gives the usual pages: **Download Android**, or by hand: open
