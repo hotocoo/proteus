@@ -12,6 +12,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
+mod first_run;
+
 use crate::config::{self, style as tune};
 use crate::copy::gui as text;
 use crate::painter::Painter;
@@ -77,6 +79,11 @@ struct Launcher {
     updating: Option<std::thread::JoinHandle<Result<update::Outcome, String>>>,
     /// The Download Android button's download, while it runs.
     downloading: Option<std::thread::JoinHandle<Result<std::path::PathBuf, String>>>,
+    /// Stops that download when the window closes.
+    download_progress: Arc<image_download::Progress>,
+    /// The one-press setup, and what it touches.
+    setup: first_run::Setup,
+    env: first_run::Env,
     /// The instance the Add Google button is installing into, while it runs.
     adding_google: Option<(String, std::thread::JoinHandle<Result<(), String>>)>,
     /// The instance a Play Protect button asked, what it asked, and the answer, while it runs.
@@ -293,6 +300,36 @@ fn start(name: &str) -> Result<std::process::Child, String> {
 }
 
 impl Launcher {
+    fn new(env: first_run::Env) -> Self {
+        Self {
+            window: None,
+            entries: Vec::new(),
+            listed_at: None,
+            new: NewInstance::default(),
+            form: None,
+            confirm_delete: None,
+            naming_copy: None,
+            copying: None,
+            points: None,
+            creating: false,
+            status: String::new(),
+            failed: None,
+            updating: None,
+            downloading: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
+            started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
+            page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env,
+        }
+    }
+
     fn refresh(&mut self) {
         let fresh = self
             .listed_at
@@ -304,9 +341,8 @@ impl Launcher {
         // Waiting on an ended program also lets the system forget it.
         self.started
             .retain(|_, child| matches!(child.try_wait(), Ok(None)));
-        let Ok(root) = instance::root() else {
-            return;
-        };
+        self.look_for_image();
+        let root = self.env.instances.clone();
         let listed = instance::list(&root).unwrap_or_default();
         self.entries = listed
             .into_iter()
@@ -338,6 +374,7 @@ impl Launcher {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        self.advance_setup(ui.ctx());
         self.refresh();
         self.finish_jobs(ui.ctx());
         egui::Panel::top(copy::LAUNCHER_HEADER_ID).show(ui, |ui| self.header(ui));
@@ -360,6 +397,8 @@ impl Launcher {
         }
         if self.form.is_some() {
             self.settings_page(ui);
+        } else if self.page == Page::Instances && self.setting_up() {
+            self.setup_page(ui);
         } else {
             self.library(ui);
         }
@@ -469,7 +508,10 @@ impl Launcher {
 
     fn start_download(&mut self, asked: bool) {
         if asked && self.downloading.is_none() {
-            self.downloading = Some(std::thread::spawn(image_download::download));
+            self.download_progress = Arc::default();
+            let progress = Arc::clone(&self.download_progress);
+            let job = std::thread::spawn(move || image_download::download(&progress));
+            self.downloading = Some(job);
         }
     }
 
@@ -553,7 +595,9 @@ impl Launcher {
             });
         });
         match action {
-            Some(Action::FactoryReset) => self.status = factory_reset(&name, running),
+            Some(Action::FactoryReset) => {
+                self.status = factory_reset(&self.env.instances, &name, running)
+            }
             Some(Action::Restart) => self.status = text::RESTART_FROM_WINDOW.to_owned(),
             None => {}
         }
@@ -664,6 +708,12 @@ impl Launcher {
                     ui.add_space(tune::GAP);
                     if style::primary(ui, text::NEW_INSTANCE) {
                         self.open_new();
+                    }
+                    if self.setup.by_hand {
+                        ui.add_space(tune::GAP);
+                        if ui.link(text::SETUP_BACK).clicked() {
+                            self.setup.by_hand = false;
+                        }
                     }
                 });
             });
@@ -922,9 +972,7 @@ impl Launcher {
     /// Each instance's recorded macros.
     fn macros_page(&mut self, ui: &mut Ui) {
         Self::page_title(ui, text::TOOLS, text::MACROS, text::MACROS_PAGE_HINT);
-        let Ok(root) = instance::root() else {
-            return;
-        };
+        let root = self.env.instances.clone();
         for entry in &self.entries {
             let dir = instance::dir(&root, &entry.name)
                 .map(|dir| dir.join(config::MACROS_DIR))
@@ -947,12 +995,12 @@ impl Launcher {
                 self.listed_at = None;
             }
             Act::Stop => {
-                self.status = stop(name);
+                self.status = stop(&self.env.instances, name);
                 self.listed_at = None;
             }
             // Its options are being copied or put back.
             Act::Settings if self.held(name) => {}
-            Act::Settings => match Form::open(name) {
+            Act::Settings => match Form::open_in(self.env.instances.clone(), name) {
                 Ok(form) => self.form = Some(form),
                 Err(why) => self.status = why,
             },
@@ -982,10 +1030,7 @@ impl Launcher {
             Act::PlayProtect => self.ask_play_protect(name, Ask::DeviceId),
             Act::Points => {
                 self.status.clear();
-                let view = instance::root()
-                    .map_err(|err| err.to_string())
-                    .and_then(|root| PointsView::read(root, name));
-                match view {
+                match PointsView::read(self.env.instances.clone(), name) {
                     Ok(view) => self.points = Some(view),
                     Err(why) => self.status = why,
                 }
@@ -1041,7 +1086,7 @@ impl Launcher {
         };
         let (sure, dismissed) = style::dialog(ctx, copy::DELETE_ID, text::DELETE_SURE, |ui| {
             style::hint(ui, &name);
-            if instance::root().is_ok_and(|root| instance::point_count(&root, &name) > 0) {
+            if instance::point_count(&self.env.instances, &name) > 0 {
                 style::hint(ui, text::DELETE_POINTS_TOO);
             }
             ui.add_space(tune::GAP);
@@ -1057,7 +1102,7 @@ impl Launcher {
             sure
         });
         if sure == Some(true) {
-            self.status = delete(&name);
+            self.status = delete(&self.env.instances, &name);
             self.listed_at = None;
         }
         if sure.is_some() || dismissed {
@@ -1254,10 +1299,9 @@ impl Launcher {
             let to = to.trim().to_owned();
             let saying = text::duplicating(&from, &to);
             let thread = std::thread::spawn({
-                let (from, to) = (from.clone(), to.clone());
+                let (root, from, to) = (self.env.instances.clone(), from.clone(), to.clone());
                 move || {
-                    instance::root()
-                        .and_then(|root| instance::clone(&root, &from, &to))
+                    instance::clone(&root, &from, &to)
                         .map(|()| copy::instance_cloned(&from, &to))
                         .map_err(|err| err.to_string())
                 }
@@ -1353,8 +1397,8 @@ impl Launcher {
         if let Err(err) = config::parse(check) {
             return Err(err.to_string());
         }
-        let made = instance::root().and_then(|root| {
-            let cwd = std::env::current_dir()?;
+        let root = self.env.instances.clone();
+        let made = std::env::current_dir().and_then(|cwd| {
             // The maps that come with Proteus are copied there, so a game with one works at once.
             let keymaps = instance::dir(&root, &name)?.join(config::INSTANCE_KEYMAPS_DIR);
             args.extend([
@@ -1370,7 +1414,7 @@ impl Launcher {
 
     /// Starts `name` and keeps hold of its program; gives the status line.
     fn start(&mut self, name: &str) -> String {
-        match start(name) {
+        match (self.env.start)(name) {
             Ok(child) => {
                 self.started.insert(name.to_owned(), child);
                 text::starting(name)
@@ -1634,8 +1678,8 @@ fn list(ui: &mut Ui, shown: &[&Entry], selected: Option<&str>) -> Option<(String
 }
 
 /// that waits on a thread of its own and not in the window; a failure goes to the log.
-fn stop(name: &str) -> String {
-    let socket = instance::root().and_then(|root| instance::socket(&root, name));
+fn stop(root: &std::path::Path, name: &str) -> String {
+    let socket = instance::socket(root, name);
     let socket = match socket {
         Ok(socket) => socket,
         Err(err) => return err.to_string(),
@@ -1655,16 +1699,14 @@ fn stop(name: &str) -> String {
     }
 }
 
-fn delete(name: &str) -> String {
-    let removed = instance::root().and_then(|root| {
-        instance::remove(
-            &root,
-            name,
-            true,
-            &mut std::io::sink(),
-            &mut std::io::empty(),
-        )
-    });
+fn delete(root: &std::path::Path, name: &str) -> String {
+    let removed = instance::remove(
+        root,
+        name,
+        true,
+        &mut std::io::sink(),
+        &mut std::io::empty(),
+    );
     match removed {
         Ok(_) => text::deleted(name),
         Err(err) => err.to_string(),
@@ -1672,11 +1714,11 @@ fn delete(name: &str) -> String {
 }
 
 /// Deletes the Android data of a stopped instance, so it starts as a new phone.
-fn factory_reset(name: &str, running: bool) -> String {
+fn factory_reset(root: &std::path::Path, name: &str, running: bool) -> String {
     if running {
         return text::STOP_FIRST.to_owned();
     }
-    let wiped = instance::root().and_then(|root| instance::wipe_data(&root, name));
+    let wiped = instance::wipe_data(root, name);
     match wiped {
         Ok(()) => text::reset_done(name),
         Err(err) => err.to_string(),
@@ -1731,6 +1773,17 @@ impl ApplicationHandler for Launcher {
         event_loop.set_control_flow(ControlFlow::WaitUntil(at.max(Instant::now() + MIN_WAIT)));
     }
 
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.stop_setup();
+        // What was downloaded is kept, and no downloader is left behind.
+        if let Some(job) = self.downloading.take() {
+            self.download_progress
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = job.join();
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some((window, painter)) = self.window.as_mut() else {
             return;
@@ -1757,30 +1810,7 @@ const MIN_WAIT: Duration = Duration::from_millis(16);
 /// Shows the launcher until it is closed.
 pub fn run() -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|err| err.to_string())?;
-    let mut launcher = Launcher {
-        window: None,
-        entries: Vec::new(),
-        listed_at: None,
-        new: NewInstance::default(),
-        form: None,
-        confirm_delete: None,
-        naming_copy: None,
-        copying: None,
-        points: None,
-        creating: false,
-        status: String::new(),
-        failed: None,
-        updating: None,
-        downloading: None,
-        adding_google: None,
-        play_protect_job: None,
-        play_protect: None,
-        started: std::collections::HashMap::new(),
-        selected: None,
-        search: String::new(),
-        view: 0,
-        page: Page::Instances,
-    };
+    let mut launcher = Launcher::new(first_run::Env::real());
     let ran = event_loop.run_app(&mut launcher);
     launcher.window = None;
     match (launcher.failed, ran) {
@@ -1822,10 +1852,15 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
             .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        harness.get_by_label(text::SETUP_BY_HAND).click();
+        harness.run();
         harness.get_by_label(text::NEW_INSTANCE).click();
         harness.run();
         harness.get_by_label(text::CREATE_AND_START).click();
@@ -1872,6 +1907,9 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(
@@ -1905,31 +1943,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         instance::create(&root, "phone", &[], std::path::Path::new("/")).unwrap();
         let launcher = Launcher {
-            window: None,
             entries: vec![Entry {
                 name: "phone".to_owned(),
                 ..Entry::default()
             }],
             listed_at: Some(Instant::now() + Duration::from_secs(3600)),
-            new: NewInstance::default(),
-            creating: false,
-            form: None,
-            confirm_delete: None,
-            naming_copy: None,
-            copying: None,
             points: Some(PointsView::read(root.clone(), "phone").unwrap()),
-            status: String::new(),
-            failed: None,
-            updating: None,
-            downloading: None,
-            adding_google: None,
-            play_protect_job: None,
-            play_protect: None,
-            started: std::collections::HashMap::new(),
-            selected: None,
-            search: String::new(),
-            view: 0,
-            page: Page::Instances,
+            ..Launcher::new(first_run::Env {
+                instances: root.clone(),
+                ..first_run::tests::env(&root)
+            })
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -2023,6 +2046,9 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(
@@ -2090,6 +2116,7 @@ mod tests {
         harness.state_mut().points = None;
         std::fs::remove_dir_all(&root).unwrap();
         harness.state_mut().entries.clear();
+        harness.state_mut().setup.by_hand = true;
         crate::style::review(&mut harness, "launcher-empty");
     }
 
@@ -2128,6 +2155,9 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 2400.0))
@@ -2176,6 +2206,9 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         const HEIGHT: f32 = 900.0;
         let mut harness = egui_kittest::Harness::builder()
@@ -2272,6 +2305,9 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -2320,6 +2356,9 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            download_progress: Arc::default(),
+            setup: first_run::Setup::default(),
+            env: first_run::tests::env(&std::env::temp_dir().join("proteus-launch-none")),
         };
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
