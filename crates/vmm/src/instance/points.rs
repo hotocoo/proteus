@@ -237,9 +237,12 @@ pub fn go_back(root: &Path, name: &str, number: u64) -> io::Result<()> {
     args(root, name)?;
     let dir = folder(root, name)?;
     go_back_steps(&dir, number, &mut || Ok(())).inspect_err(|_| {
-        // Not committed yet if it is still here: the room it takes is given back.
-        let _ = remove_if_there(&dir.join(STAGING));
-        let _ = remove_if_there(&dir.join(POINTS_DIR).join(NEW_POINT));
+        // Not committed yet if it is still here: the room it takes is given back. Not while
+        // someone else holds the lock, as what is there is then theirs.
+        if let Ok(_held) = lock(&dir) {
+            let _ = remove_if_there(&dir.join(STAGING));
+            let _ = remove_if_there(&dir.join(POINTS_DIR).join(NEW_POINT));
+        }
     })
 }
 
@@ -389,6 +392,17 @@ mod tests {
         // Committed and not yet moved into place, by someone still at it: no start meanwhile.
         std::fs::create_dir_all(dir.join(READY)).unwrap();
         let going = lock(&dir).unwrap();
+        // What the other one is in the middle of making is not ours to clean up.
+        let halves = [
+            dir.join(STAGING).join("half"),
+            dir.join(POINTS_DIR).join(NEW_POINT).join("half"),
+        ];
+        for half in &halves {
+            std::fs::create_dir_all(half).unwrap();
+        }
+        busy(go_back(&root, "a", point).unwrap_err());
+        busy(save_point(&root, "a").unwrap_err());
+        assert!(halves.iter().all(|half| half.exists()));
         busy(super::super::start_args(&root, "a", &[]).unwrap_err());
         drop(going);
         super::super::start_args(&root, "a", &[]).unwrap();
