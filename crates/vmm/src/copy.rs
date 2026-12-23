@@ -579,6 +579,11 @@ pub fn record_write_failed(path: &Path, err: &dyn Display) -> String {
     )
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn clip_write_failed(path: &Path, err: &dyn Display) -> String {
+    format!("The video could not be saved. {}: {err}", path.display())
+}
+
 pub fn ctl_record_too_long(max: Duration) -> String {
     format!("a screen recording lasts at most {} seconds", max.as_secs())
 }

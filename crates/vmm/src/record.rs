@@ -665,7 +665,7 @@ impl Worker {
             .and_then(|()| std::fs::rename(&partial, path));
         written.map_err(|err| {
             let _ = std::fs::remove_file(&partial);
-            copy::record_write_failed(path, &err)
+            copy::clip_write_failed(path, &err)
         })
     }
 
