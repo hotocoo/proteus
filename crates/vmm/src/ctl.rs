@@ -108,13 +108,14 @@ pub const WORD_PAUSE: &str = "pause";
 pub const WORD_RESUME: &str = "resume";
 /// Asks Android to power off, as its power menu does.
 const SHUTDOWN_COMMAND: &str = "reboot -p";
-const PAUSED_EXTENSION: &str = "paused";
-const BOOTED_QUERY: &str = "getprop sys.boot_completed";
-const BOOTED_ANSWER: &str = "1";
 /// Writes everything the guest still holds to its disks.
 const SYNC_COMMAND: &str = "sync";
 /// Takes milliseconds since 1970; `adb`'s shell is allowed it, `date` is not.
 const CLOCK_COMMAND: &str = "cmd alarm set-time";
+/// The marker beside the control socket while paused.
+const PAUSED_EXTENSION: &str = "paused";
+const BOOTED_QUERY: &str = "getprop sys.boot_completed";
+const BOOTED_ANSWER: &str = "1";
 const WORD_WAIT: &str = "wait";
 const WORD_RUN: &str = "run";
 const WORD_RECORD: &str = "record";
@@ -928,9 +929,7 @@ impl Controller {
     }
 
     /// Writes everything the guest still holds to its disks, if Android is up.
-    pub fn sync_guest(&self) {
-        // A frozen guest cannot write anything out.
-        self.resume();
+    fn sync_guest(&self) {
         let port = self.adb_port.load(Ordering::SeqCst);
         if port != 0
             && let Err(err) =
