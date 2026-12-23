@@ -575,6 +575,17 @@ pub const CTL_NOT_RECORDING: &str = "no macro is being recorded";
 /// First line of a recorded macro file.
 pub const MACRO_HEADER: &str = "# Recorded by proteus. One command per line; see `proteus --help`.";
 
+pub const CTL_MACRO_TURNED: &str =
+    "the macro was recorded with the screen held the other way (landscape or portrait)";
+pub const CTL_MACRO_OFF_SCREEN: &str = "the macro has a position that is off this screen";
+
+pub fn ctl_bad_macro_size(path: &Path, line: usize) -> String {
+    format!(
+        "{}: line {line} does not say a screen size; it takes a width and a height",
+        path.display()
+    )
+}
+
 pub fn ctl_bad_macro_line(path: &Path, line: usize) -> String {
     format!(
         "{}: line {line} is not a command a macro can contain",

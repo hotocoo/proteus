@@ -279,6 +279,10 @@ impl Screen {
         *lock(&self.logical) = logical;
     }
 
+    pub fn logical(&self) -> Option<(u32, u32)> {
+        *lock(&self.logical)
+    }
+
     /// Lets `look` see the newest frame, as the panel holds it (not turned upright), and the buffer
     /// it lies in when it was read into shared memory. `None` if the guest has not shown anything yet.
     pub fn with_latest_buffer<R>(
