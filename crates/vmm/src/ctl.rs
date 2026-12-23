@@ -125,6 +125,8 @@ const MAX_LINE_BYTES: u64 = 64 * 1024;
 const MACRO_COMMENT: char = '#';
 /// Starts the comment that says which screen the macro positions after it are on.
 const MACRO_SIZE: &str = "# proteus-size:";
+/// A comment that starts with this word is meant as that line, and refused if it is not one.
+const MACRO_SIZE_WORD: &str = "proteus-size";
 /// Starts a line a follower is sent: the command has already been synced once, so it is carried out
 /// and not passed on, which keeps two instances that follow each other from echoing forever.
 const SYNC_PREFIX: &str = "sync ";
@@ -599,7 +601,10 @@ impl Shown {
         if self == now {
             return Ok(command);
         }
-        if (self.full.0 > self.full.1) != (now.full.0 > now.full.1) {
+        // A square screen is held neither way.
+        let square = |(width, height): (u32, u32)| width == height;
+        let landscape = |(width, height): (u32, u32)| width > height;
+        if !square(self.full) && !square(now.full) && landscape(self.full) != landscape(now.full) {
             return Err(copy::CTL_MACRO_TURNED.to_owned());
         }
         let pair = |a: u32, b: u32| toml::Value::from(vec![i64::from(a), i64::from(b)]);
@@ -612,7 +617,9 @@ impl Shown {
             })
             .collect();
         let mut map = toml::Table::new();
-        map.insert("size".to_owned(), pair(self.full.0, self.full.1));
+        // A pixel wider is how `fit` is told that a square screen is held landscape.
+        let marked = u32::from(square(self.full) && landscape(now.full));
+        map.insert("size".to_owned(), pair(self.full.0 + marked, self.full.1));
         map.insert("tap".to_owned(), taps.into());
         crate::keymap::unfit(&mut map, self.full, self.logical);
         crate::keymap::fit(&mut map, now.full, now.logical)
@@ -650,8 +657,11 @@ fn read_macro(path: &Path) -> Result<Vec<(Option<Shown>, Command)>, String> {
     let mut commands = Vec::new();
     let mut shown = None;
     for (number, line) in (1..).zip(text.lines()) {
-        if let Some(sizes) = line.trim_start().strip_prefix(MACRO_SIZE) {
-            let read = Shown::parse(sizes);
+        let comment = line.trim_start().strip_prefix(MACRO_COMMENT);
+        let words = comment.map(|rest| rest.trim_start_matches([MACRO_COMMENT, ' ', '\t']));
+        if words.is_some_and(|words| words.starts_with(MACRO_SIZE_WORD)) {
+            let sizes = line.trim_start().strip_prefix(MACRO_SIZE);
+            let read = sizes.and_then(Shown::parse);
             shown = Some(read.ok_or_else(|| copy::ctl_bad_macro_size(path, number))?);
             continue;
         }
@@ -2190,12 +2200,28 @@ mod tests {
         assert_eq!(answer, copy::ctl_error(&copy::CTL_MACRO_OFF_SCREEN));
         assert!(sent.is_empty());
         // A size line that cannot be read refuses the file before anything plays.
-        for bad in ["", "48", "48 0", "48 64 48", "a b", "70000 64"] {
-            let text = format!("tap 1 1\n# proteus-size: {bad}\n");
+        for bad in [
+            ": ",
+            ": 48",
+            ": 48 0",
+            ": 48 64 48",
+            ": a b",
+            ": 70000 64",
+            " 48 64",
+        ] {
+            let text = format!("tap 1 1\n# proteus-size{bad}\n");
             let (answer, sent) = played(&text, None, 0);
             assert!(answer.contains("line 2"), "{bad}: {answer}");
             assert!(sent.is_empty());
         }
+        assert!(
+            played("#proteus-size: 48 64\n", None, 0)
+                .0
+                .contains("line 1")
+        );
+        // Made on a square screen, played on a landscape one.
+        let square = "# proteus-size: 48 48\ntap 4 4\n";
+        assert_eq!(played(square, None, 0).1, ["sync tap 4 4"]);
     }
 
     #[test]

@@ -48,7 +48,10 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   whole panel, bars included. A key map that names its `size` follows the window's shape (the editor
   records it), and so does a recorded macro, also on an instance with another screen size. Both place
   positions as games place their controls (by the nearest edge or the middle), so a macro recorded
-  over scrolling lists or other app layouts may still miss. A macro
+  over scrolling lists or other app layouts may still miss. A recorded drag is converted point by
+  point, so it can jump where it crosses from one third of the screen to the next. To have a
+  hand-written macro follow too, put `# proteus-size: <width> <height>` (the screen its positions
+  are on) above them. A macro
   converts each tap or swipe as it starts, and stops, lifting what it holds, if the screen is held
   the other way (landscape for portrait). Macros and maps without a size (hand-written ones, older
   recordings) hold fixed screen positions, so they miss after the window changes shape.
