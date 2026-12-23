@@ -504,6 +504,10 @@ pub const PRESET_LOW_END: Preset = Preset {
 pub const PRESET_HOST_CPUS_KEPT: u32 = 2;
 /// A preset uses at most this share of the Mac's memory.
 pub const PRESET_HOST_MEMORY_SHARE: u64 = 2;
+/// The least a preset gives Android, however small this computer is: 2 GB still boots it, and a
+/// single CPU makes it crawl.
+pub const PRESET_MIN_RAM_MIB: u64 = 2048;
+pub const PRESET_MIN_VCPUS: u32 = 2;
 /// The key map editor's markers: radius and outline in points, label size, colour (RGBA), and a
 /// new stick's radius in guest pixels and the range its slider allows.
 pub const EDITOR_MARKER_RADIUS: f32 = 18.0;
@@ -541,6 +545,27 @@ pub const IMAGES_DIR: &str = "images";
 pub const IMAGE_WORK_DIR: &str = ".download";
 pub const IMAGE_PACKAGE: &str = "image.zip";
 pub const IMAGE_UNPACK_DIR: &str = "unpacked";
+/// What setting Android up takes on this computer's disk, in bytes, asked for before anything is
+/// downloaded: the package (its real size is asked of the server once there), the image unpacked
+/// from it, and what Android writes to its own data at its first start.
+pub const IMAGE_PACKAGE_BYTES: u64 = 1_200_000_000;
+pub const IMAGE_UNPACKED_BYTES: u64 = 2_000_000_000;
+pub const FIRST_BOOT_BYTES: u64 = 3_000_000_000;
+/// Storage sizes, in GB, the one-press setup gives Android: the largest that fits on this disk.
+/// The data disk only takes what is written to it, and games are big.
+pub const FIRST_RUN_STORAGE_GB: [u64; 3] = [64, 32, 16];
+/// How often a download or unpacking is looked at, to show how far it is and to stop it.
+pub const SETUP_JOB_POLL: Duration = Duration::from_millis(100);
+/// The time left is shown once a step has run this long; before that the rate says nothing.
+pub const SETUP_RATE_SETTLE: Duration = Duration::from_secs(3);
+/// How often the one-press setup asks Android whether it has started, and how long a first start
+/// may take before it says something is wrong.
+pub const SETUP_BOOT_POLL: Duration = Duration::from_secs(2);
+pub const SETUP_BOOT_TIMEOUT: Duration = Duration::from_secs(600);
+/// How often the window is redrawn while the setup works.
+pub const SETUP_REPAINT: Duration = Duration::from_millis(250);
+/// What a guest shell is asked to learn whether Android has booted (prints 1).
+pub const BOOT_COMPLETED_QUERY: &str = "getprop sys.boot_completed";
 /// The file every usable image folder has.
 pub const SYSTEM_IMAGE: &str = "super.img";
 /// Options the launcher and settings write, by name.
@@ -1801,6 +1826,9 @@ pub mod style {
     pub const ICON_BUTTON: f32 = 30.0;
     /// The launcher's header: the coin's size and the search field's width.
     pub const MARK_SIZE: f32 = 30.0;
+    /// The one-press setup: how wide its card is at most, and its one button.
+    pub const SETUP_WIDTH: f32 = 520.0;
+    pub const SETUP_BUTTON: [f32; 2] = [240.0, 48.0];
     pub const SEARCH_WIDTH: f32 = 320.0;
     /// The launcher's page: room around it, its large heading, and the aside's width.
     pub const PAGE_PAD: f32 = 28.0;

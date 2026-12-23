@@ -308,7 +308,7 @@ fn held_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
 const STAT_BLOCK: u64 = 512;
 
 /// Free bytes an unprivileged user can write on the disk holding `dir`.
-fn free_bytes(dir: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

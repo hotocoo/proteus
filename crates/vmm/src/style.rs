@@ -1128,6 +1128,17 @@ pub fn primary(ui: &mut Ui, label: &str) -> bool {
     filled(ui, label, p.action, p.action_hover, p.action, p.on_action)
 }
 
+/// The one thing to do on a page: `primary`, at least `size`.
+pub fn big(ui: &mut Ui, label: &str, size: egui::Vec2) -> bool {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size = size;
+        ui.spacing_mut().button_padding.y =
+            (size.y - ui.text_style_height(&egui::TextStyle::Button)) / 2.0;
+        primary(ui, label)
+    })
+    .inner
+}
+
 /// The step that confirms a removal: cinnabar fill.
 pub fn danger(ui: &mut Ui, label: &str) -> bool {
     let p = palette(ui.visuals());

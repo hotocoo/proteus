@@ -30,13 +30,13 @@ const GITHUB_API: &str = "https://api.github.com";
 const GITHUB_JSON: &str = "Accept: application/vnd.github+json";
 /// `curl`; on Windows the built-in `curl.exe`, not PowerShell's alias of the same name.
 #[cfg(windows)]
-const CURL: &str = "curl.exe";
+pub(crate) const CURL: &str = "curl.exe";
 #[cfg(not(windows))]
-const CURL: &str = "curl";
+pub(crate) const CURL: &str = "curl";
 /// Quiet but for errors, fail on HTTP errors, follow redirects (assets live on another host) but
 /// only over HTTPS, retry brief failures, give up on a connection that does not open or stalls
 /// (under 1 KB/s for 30 s), and name no one in the User-Agent.
-const CURL_ARGS: [&str; 17] = [
+pub(crate) const CURL_ARGS: [&str; 17] = [
     "-sS",
     "-f",
     "-L",

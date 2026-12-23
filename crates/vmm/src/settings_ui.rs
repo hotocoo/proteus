@@ -642,22 +642,29 @@ impl Form {
 }
 
 /// Puts `preset`'s values in `settings`, keeping CPUs and memory to what this computer can spare.
-fn apply_preset(settings: &mut Settings, preset: &config::Preset) {
+pub(crate) fn apply_preset(settings: &mut Settings, preset: &config::Preset) {
     let cpus = u32::try_from(host_cpus()).unwrap_or(u32::MAX);
-    let spare_cpus = cpus.saturating_sub(config::PRESET_HOST_CPUS_KEPT).max(1);
-    let memory = host_memory_mib() / config::PRESET_HOST_MEMORY_SHARE;
+    fit_preset(settings, preset, cpus, host_memory_mib());
+}
+
+/// `apply_preset` on a computer with `cpus` CPUs and `memory_mib` of memory; zero means unknown.
+fn fit_preset(settings: &mut Settings, preset: &config::Preset, cpus: u32, memory_mib: u64) {
+    // A few are left to the computer, but Android never gets one alone where there are two.
+    let spare_cpus = cpus
+        .saturating_sub(config::PRESET_HOST_CPUS_KEPT)
+        .max(config::PRESET_MIN_VCPUS.min(cpus));
+    // In the memory slider's steps: firmware holds some back, so hosts report odd amounts.
+    let step = config::RAM_MIB_STEP as u64;
+    let memory = memory_mib / config::PRESET_HOST_MEMORY_SHARE / step * step;
     settings.vcpus = if cpus == 0 {
         preset.vcpus
     } else {
         preset.vcpus.min(spare_cpus)
     };
-    settings.ram_mib = if memory == 0 {
+    settings.ram_mib = if memory_mib == 0 {
         preset.ram_mib
     } else {
-        preset
-            .ram_mib
-            .min(memory)
-            .max(*config::RAM_MIB_RANGE.start())
+        preset.ram_mib.min(memory.max(config::PRESET_MIN_RAM_MIB))
     };
     settings.refresh_hz = preset.refresh_hz;
     settings.gpu = preset.gpu;
@@ -790,6 +797,32 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    #[test]
+    fn gaming_is_fitted_to_the_machine() {
+        // CPUs and MiB as hosts report them, then what Gaming gives Android there.
+        for (cpus, memory, vcpus, ram) in [
+            (8, 8192, 6, 4096),   // 8 GB MacBook Air
+            (8, 16384, 6, 8192),  // 16 GB laptop
+            (16, 65536, 8, 8192), // large desktop
+            (32, 131_072, 8, 8192),
+            (8, 7_900, 6, 3904), // "8 GB" with some held by firmware
+            (4, 4096, 2, 2048),  // small laptop
+            (4, 3_000, 2, 2048),
+            (2, 8192, 2, 4096),
+            (1, 2048, 1, 2048),
+            (0, 0, 8, 8192), // nothing known
+        ] {
+            let mut settings = Settings::from_args(&[]);
+            fit_preset(&mut settings, &config::PRESET_GAMING, cpus, memory);
+            assert_eq!(
+                (settings.vcpus, settings.ram_mib),
+                (vcpus, ram),
+                "{cpus} CPUs, {memory} MiB"
+            );
+            assert!(settings.gpu);
+        }
+    }
 
     #[test]
     fn the_storage_slider_reaches_what_the_host_can_hold_and_never_below_the_size_now() {

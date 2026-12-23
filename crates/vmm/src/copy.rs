@@ -699,10 +699,43 @@ pub const UPDATE_NEEDS_CURL: &str =
 pub const UPDATE_STOPPED: &str = "the update stopped unexpectedly";
 pub const UPDATE_BUSY: &str =
     "another update of this copy of Proteus is running; try again when it is done";
-pub const IMAGE_BUSY: &str = "an Android image is already being downloaded";
+pub const IMAGE_BUSY: &str =
+    "an Android image is already being downloaded: wait a moment, then press again";
 pub const IMAGE_NOT_LISTED: &str =
     "Google's build site offers no Android image right now; try again later, or get one by hand";
 pub const IMAGE_INCOMPLETE: &str = "the downloaded package holds no Android system image";
+
+pub const DOWNLOAD_OFFLINE: &str =
+    "There is no connection to Google: connect to the internet, then press the button again.";
+pub const DOWNLOAD_STOPPED: &str =
+    "The download stopped: check the internet connection, then press again to carry on.";
+pub const DOWNLOAD_REFUSED: &str =
+    "Google's build site did not hand out Android just now: press the button again later.";
+pub const DOWNLOAD_INSECURE: &str = "No secure connection to Google could be made: check this \
+    computer's date and time and your network, then press again.";
+pub const DOWNLOAD_BROKEN: &str =
+    "The download was damaged and has been removed: press the button to get it again.";
+pub const UNPACKER_MISSING: &str =
+    "Install the `unzip` program, then press the button again; the download is kept.";
+
+pub fn no_room_for_android(needed: u64) -> String {
+    let gigabytes = needed.div_ceil(crate::config::DISK_GB);
+    format!("Free up disk space ({gigabytes} GB is needed), then press the button again.")
+}
+
+/// Why this computer cannot run Android, and what to do about it.
+pub fn no_hypervisor(why: &str) -> String {
+    let fix = if cfg!(windows) {
+        "Turn on \"Windows Hypervisor Platform\" in \"Turn Windows features on or off\" (and \
+         virtualization in the BIOS), restart, then press the button again."
+    } else if cfg!(target_os = "linux") {
+        "Turn on virtualization in the BIOS and allow your user to use it (`sudo usermod -aG kvm \
+         $USER`, then sign out and in), then press the button again."
+    } else {
+        "This Mac did not let Proteus run Android: restart the Mac, then press the button again."
+    };
+    format!("{fix} ({why})")
+}
 
 pub fn image_unpack_failed(why: &str) -> String {
     format!("the Android image could not be unpacked: {why}")
@@ -890,6 +923,48 @@ pub mod gui {
     pub const DOWNLOAD_ANDROID: &str = "Download Android";
     pub const DOWNLOAD_ANDROID_HINT: &str = "Fetches the prebuilt Android image Proteus is tested with from \
         Google (about 1.1 GB) and unpacks it for you.";
+    pub const SETUP_TITLE: &str = "Play Android games here";
+    pub const SETUP_BUTTON: &str = "Set up Android";
+    pub const SETUP_CARRY_ON: &str = "Carry on setting up";
+    pub const SETUP_DOWNLOADS: &str = "Downloads Android from Google (about 1.1 GB), sets it up for \
+        games on this computer and starts it. Nothing is downloaded until you press.";
+    pub const SETUP_NO_DOWNLOAD: &str = "Android is already downloaded. This sets it up for games \
+        on this computer and starts it.";
+    pub const SETUP_BY_HAND: &str = "Set it up myself";
+    pub const SETUP_BACK: &str = "Back to one-press setup";
+    pub const SETUP_TO_LIST: &str = "Show my instances";
+    pub const SETUP_CHECKING: &str = "Checking this computer…";
+    pub const SETUP_DOWNLOADING: &str = "Downloading Android from Google…";
+    pub const SETUP_UNPACKING: &str = "Unpacking Android…";
+    pub const SETUP_STARTING: &str = "Starting Android in its own window…";
+    pub const SETUP_FIRST_START: &str = "The first start takes a few minutes at most.";
+    pub const SETUP_MAY_CLOSE: &str = "You can close this window: the download carries on from \
+        here next time.";
+    pub const SETUP_DONE: &str = "Android is ready, in its own window. Swipe up to unlock it.";
+    pub const SETUP_CLOSED: &str =
+        "Android was closed before it finished starting. Press the button to start it again.";
+    pub const SETUP_SLOW: &str = "Android is taking too long to start: close its window, then \
+        press the button again.";
+    pub const SETUP_NO_KERNEL: &str =
+        "This copy of Proteus is incomplete: download Proteus again, then press the button.";
+
+    pub fn setup_did_not_start(why: &str) -> String {
+        format!("Android did not start. Press the button to try again. ({why})")
+    }
+
+    pub fn setup_amount(done: u64, total: u64) -> String {
+        const MB: u64 = 1_000_000;
+        format!("{} of {} MB", done / MB, total / MB)
+    }
+
+    pub fn setup_time_left(seconds: u64) -> String {
+        if seconds < 60 {
+            "less than a minute left".to_owned()
+        } else {
+            format!("about {} min left", seconds.div_ceil(60))
+        }
+    }
+
     pub const BY_HAND: &str = "Or by hand:";
 
     pub fn downloading_android(bytes: u64) -> String {
