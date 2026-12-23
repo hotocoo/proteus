@@ -935,11 +935,38 @@ pub enum GamepadMode {
 /// What `proteus instance ...` asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InstanceCommand {
-    Clone { from: String, to: String },
-    Create { name: String, args: Vec<String> },
-    Start { name: String, extra: Vec<OsString> },
+    Clone {
+        from: String,
+        to: String,
+    },
+    Create {
+        name: String,
+        args: Vec<String>,
+    },
+    Start {
+        name: String,
+        extra: Vec<OsString>,
+    },
     List,
-    Remove { name: String, confirmed: bool },
+    Remove {
+        name: String,
+        confirmed: bool,
+    },
+    Save {
+        name: String,
+    },
+    Points {
+        name: String,
+    },
+    Back {
+        name: String,
+        point: u64,
+    },
+    Drop {
+        name: String,
+        point: u64,
+        confirmed: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1007,6 +1034,31 @@ fn instance_command(args: Vec<OsString>) -> Result<InstanceCommand, ConfigError>
             extra: rest.to_vec(),
         }),
         ["list"] if rest.is_empty() => Ok(InstanceCommand::List),
+        ["save", name] if rest.is_empty() => Ok(InstanceCommand::Save {
+            name: name.to_owned(),
+        }),
+        ["points", name] if rest.is_empty() => Ok(InstanceCommand::Points {
+            name: name.to_owned(),
+        }),
+        [word @ ("back" | "drop"), name] => {
+            let point = rest.first().and_then(|point| text(point).parse().ok());
+            let point = point.ok_or_else(usage)?;
+            let name = name.to_owned();
+            match (word, &rest[1..]) {
+                ("back", []) => Ok(InstanceCommand::Back { name, point }),
+                ("drop", []) => Ok(InstanceCommand::Drop {
+                    name,
+                    point,
+                    confirmed: false,
+                }),
+                ("drop", [yes]) if yes == "--yes" => Ok(InstanceCommand::Drop {
+                    name,
+                    point,
+                    confirmed: true,
+                }),
+                _ => Err(usage()),
+            }
+        }
         ["clone", from] if rest.len() == 1 => Ok(InstanceCommand::Clone {
             from: (*from).to_owned(),
             to: rest[0].to_string_lossy().into_owned(),

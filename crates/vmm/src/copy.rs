@@ -17,6 +17,10 @@ Usage: proteus --kernel <file> [options]
        proteus instance list                      Name each instance, and say which are running
        proteus instance rm <name> [--yes]         Delete an instance and its Android data, for good
        proteus instance clone <from> <to>         Copy a stopped instance: apps, logins and settings
+       proteus instance save <name>               Save a restore point of a stopped instance
+       proteus instance points <name>             Name its restore points
+       proteus instance back <name> <point>       Go back to one; how it is now is saved first
+       proteus instance drop <name> <point> [--yes]  Delete one, for good
 
   --kernel <file>         Uncompressed kernel image (required)
   --initrd <file>         Ramdisk (uncompressed or kernel-supported cpio)
@@ -615,7 +619,8 @@ pub const CTL_NO_REPLY: &str = "the instance closed the connection without answe
 pub const CTL_NEEDS_ARGUMENTS: &str =
     "`proteus ctl` needs a socket path or instance name, and a command";
 pub const INSTANCE_USAGE: &str = "use `proteus instance create <name> <options>`, `start <name>`, `list`, \
-    `rm <name>` or `clone <from> <to>`";
+    `rm <name>`, `clone <from> <to>`, `save <name>`, `points <name>`, `back <name> <point>` or \
+    `drop <name> <point>`";
 pub const INSTANCE_NO_HOME: &str = "no home folder for instances; set PROTEUS_HOME";
 pub const INSTANCE_BAD_NAME: &str = "an instance name is 1 to 32 letters, digits, '-' or '_'";
 pub const INSTANCE_OWN_OPTIONS: &str =
@@ -676,6 +681,49 @@ pub fn system_copy_replaced(path: &std::path::Path) -> String {
 pub const INSTANCE_UNKNOWN: &str = "there is no instance with that name";
 pub const INSTANCE_RUNNING: &str = "that instance is running; stop it first";
 pub const INSTANCE_KEPT: &str = "nothing was deleted";
+pub const POINT_UNKNOWN: &str = "there is no restore point with that number";
+pub const POINT_BEFORE_BACK_MARK: &str = "saved before going back";
+pub const POINT_SERVERS: &str = "Online games keep your progress on their own servers, so going back \
+    does not undo that.";
+
+pub fn point_saved(number: u64) -> String {
+    format!("Restore point {number} saved.")
+}
+
+pub fn point_copies(bytes: u64) -> String {
+    use crate::config::DISK_GB as GB;
+    format!(
+        "This disk cannot share space, so a restore point takes {} GB, and so does the one \
+         kept when you go back.",
+        bytes.div_ceil(GB)
+    )
+}
+
+pub fn point_gone_back(name: &str) -> String {
+    format!("{name} is as it was. How it was before is in its restore points.")
+}
+
+pub fn point_size(bytes: u64) -> String {
+    use crate::config::DISK_GB as GB;
+    format!("holds up to {} GB", bytes.div_ceil(GB))
+}
+
+/// How long ago `seconds` is, in the largest unit that has one whole.
+pub fn age(seconds: u64) -> String {
+    const UNITS: [(u64, &str); 3] = [(24 * 60 * 60, "day"), (60 * 60, "hour"), (60, "minute")];
+    match UNITS.iter().find(|(unit, _)| seconds >= *unit) {
+        Some((unit, word)) => {
+            let count = seconds / unit;
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{count} {word}{plural} ago")
+        }
+        None => "just now".to_owned(),
+    }
+}
+
+pub fn point_confirm_delete(number: u64) -> String {
+    format!("Delete restore point {number} for good? Type y to delete: ")
+}
 pub const INSTANCE_BUSY: &str = "that instance is running or being copied";
 pub const INSTANCE_SAME_DEVICE: &str = "A copy is the same Android device with the same accounts, \
     so a game or Google may sign one of them out if both play at once.";
@@ -740,7 +788,9 @@ pub fn updated(tag: &str) -> String {
 pub const INSTANCE_RUNNING_MARK: &str = "running";
 
 pub fn instance_confirm_delete(name: &str) -> String {
-    format!("Delete instance {name} and all of its Android data, for good? Type y to delete: ")
+    format!(
+        "Delete instance {name} with all of its Android data and restore points, for good? Type y to delete: "
+    )
 }
 
 pub fn sync_failed(target: &Path, why: &dyn Display) -> String {

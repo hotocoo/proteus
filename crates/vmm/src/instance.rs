@@ -18,6 +18,9 @@ use crate::config::{
 };
 use crate::copy;
 
+mod points;
+pub use points::{Point, drop_point, go_back, point_cost, points, save_point};
+
 const ARGS_FILE: &str = "args";
 const DATA_DIR: &str = "data";
 /// Follows `data` in the name a wiped data folder is moved to, then the process's number.
@@ -215,13 +218,13 @@ pub fn dir(root: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// The options an instance was created with, or last saved with.
 pub fn args(root: &Path, name: &str) -> io::Result<Vec<String>> {
-    let text =
-        std::fs::read_to_string(folder(root, name)?.join(ARGS_FILE)).map_err(|err| {
-            match err.kind() {
-                io::ErrorKind::NotFound => io::Error::new(err.kind(), copy::INSTANCE_UNKNOWN),
-                _ => err,
-            }
-        })?;
+    let dir = folder(root, name)?;
+    // While someone else is finishing it, what is there is read.
+    let _ = points::settle(&dir);
+    let text = std::fs::read_to_string(dir.join(ARGS_FILE)).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => io::Error::new(err.kind(), copy::INSTANCE_UNKNOWN),
+        _ => err,
+    })?;
     Ok(text.lines().map(str::to_owned).collect())
 }
 
@@ -235,6 +238,7 @@ pub fn set_args(root: &Path, name: &str, args: &[String]) -> io::Result<()> {
         ));
     }
     check_args(args)?;
+    points::settle(&dir)?;
     let mut text = args.join("\n");
     text.push('\n');
     write_atomic(&dir.join(ARGS_FILE), text)
@@ -372,6 +376,7 @@ pub fn wipe_data(root: &Path, name: &str) -> io::Result<()> {
 /// socket, then `extra`.
 pub fn start_args(root: &Path, name: &str, extra: &[OsString]) -> io::Result<Vec<OsString>> {
     let dir = folder(root, name)?;
+    points::settle(&dir)?;
     let text = std::fs::read_to_string(dir.join(ARGS_FILE)).map_err(|err| match err.kind() {
         io::ErrorKind::NotFound => io::Error::new(err.kind(), copy::INSTANCE_UNKNOWN),
         _ => err,
@@ -407,6 +412,11 @@ pub fn list(root: &Path) -> io::Result<Vec<(String, bool)>> {
     Ok(found)
 }
 
+/// Whether a typed answer confirms a deletion.
+pub(crate) fn says_yes(reply: &str) -> bool {
+    reply.trim().eq_ignore_ascii_case(YES)
+}
+
 /// Deletes an instance and its Android data, for good. Asks on `ask`/`answer` first unless
 /// `confirmed`. A running instance is not deleted.
 pub fn remove(
@@ -429,7 +439,7 @@ pub fn remove(
         ask.flush()?;
         let mut reply = String::new();
         answer.read_line(&mut reply)?;
-        if !reply.trim().eq_ignore_ascii_case(YES) {
+        if !says_yes(&reply) {
             return Ok(false);
         }
     }
@@ -444,6 +454,7 @@ fn check_idle(dir: &Path) -> io::Result<()> {
     if running(&dir.join(SOCKET_FILE)) {
         return Err(io::Error::other(copy::INSTANCE_RUNNING));
     }
+    points::settle(dir)?;
     let data = dir.join(DATA_DIR);
     if data.is_dir() {
         // Only asked, not kept: Windows cannot rename or delete around an open file.
@@ -465,6 +476,7 @@ fn claim(data: &Path) -> io::Result<Option<File>> {
 pub fn clone(root: &Path, from: &str, to: &str) -> io::Result<()> {
     let (source, target) = (folder(root, from)?, folder(root, to)?);
     check_socket_length(root, to)?;
+    points::settle(&source)?;
     let saved = args(root, from)?;
     let exists = || io::Error::new(io::ErrorKind::AlreadyExists, copy::INSTANCE_EXISTS);
     if target.exists() {
@@ -517,9 +529,20 @@ fn copy_instance(
 ) -> io::Result<()> {
     let mut files = Vec::new();
     files_to_copy(source, Path::new(""), &mut files)?;
+    copy_files(source, staging, &files)?;
+    let args = copied_args(saved, source, target, to);
+    check_args(&args)?;
+    let mut text = args.join("\n");
+    text.push('\n');
+    // Last: a folder with no options is not an instance.
+    write_atomic(&staging.join(ARGS_FILE), text)
+}
+
+/// Copies `files` of the folder `source` into `staging`, sharing blocks where the disk can.
+fn copy_files(source: &Path, staging: &Path, files: &[PathBuf]) -> io::Result<()> {
     let mut unshared = Vec::new();
     for file in files {
-        let (from, into) = (source.join(&file), staging.join(&file));
+        let (from, into) = (source.join(file), staging.join(file));
         if let Some(parent) = into.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -544,13 +567,7 @@ fn copy_instance(
     devices::disk::guard::recover(
         &data.join(crate::android::USERDATA_FILE),
         &data.join(GROW_SIDE_FILE),
-    )?;
-    let args = copied_args(saved, source, target, to);
-    check_args(&args)?;
-    let mut text = args.join("\n");
-    text.push('\n');
-    // Last: a folder with no options is not an instance.
-    write_atomic(&staging.join(ARGS_FILE), text)
+    )
 }
 
 fn check_room(needed: u64, free: Option<u64>) -> io::Result<()> {
@@ -574,7 +591,9 @@ fn files_to_copy(source: &Path, inside: &Path, found: &mut Vec<PathBuf>) -> io::
         let data = Path::new(DATA_DIR);
         let skipped = name.ends_with(PARTIAL_SUFFIX)
             || (inside.as_os_str().is_empty()
-                && ([ARGS_FILE, SOCKET_FILE, LOG_FILE].contains(&name.as_str())
+                && ([ARGS_FILE, SOCKET_FILE, LOG_FILE, points::POINTS_DIR].contains(&name.as_str())
+                    // Restore point locks and a going back's folders.
+                    || name.starts_with('.')
                     || name.starts_with(&format!("{DATA_DIR}{TRASH_SUFFIX}"))))
             || (inside == data
                 && [
