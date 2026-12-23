@@ -103,6 +103,8 @@ Usage: proteus --kernel <file> [options]
   window-quit                            Quit as the system's own Quit does (Cmd+Q on a Mac)
   window-scroll <x> <y> <lines>          Turn the mouse wheel there (negative scrolls down)
   shutdown                               Shut Android down, then turn the machine off
+  pause                                  Freeze Android; it uses no processor until resumed
+  resume                                 Continue a paused Android where it was
   stop                                   Turn the machine off at once, like pulling the plug
   record <file>                          Record the touches and keys that follow as a macro
   record-stop                            End the recording and write the file
@@ -526,6 +528,17 @@ pub fn ctl_accept_failed(err: &dyn Display) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub const VIRTIO_MMIO_DEVICE_ARG: &str = "virtio_mmio.device=";
+
+pub const CTL_PAUSED: &str = "Android is paused; resume it first";
+pub const PAUSE_UNSUPPORTED: &str = "pausing works on a Mac only";
+pub const PAUSE_BOOTING: &str = "Android is still starting; try again in a moment";
+pub const PAUSE_SHUTTING_DOWN: &str = "Android is shutting down";
+pub const PAUSE_FAILED: &str = "Android could not be paused just now; try again";
+pub const CLOCK_THREAD: &str = "clock";
+
+pub fn clock_not_set(err: &std::io::Error) -> String {
+    format!("could not set Android's clock after the pause: {err}")
+}
 
 pub const CTL_USAGE: &str =
     "unknown command; see `proteus --help` for the commands and their arguments";
@@ -956,6 +969,22 @@ pub mod gui {
 
     pub fn starting(name: &str) -> String {
         format!("Starting {name}…")
+    }
+
+    pub const PAUSE: &str = "Pause";
+    pub const PAUSE_HINT: &str =
+        "Freeze Android until you continue; online games lose their connection on a long pause";
+    pub const CONTINUE: &str = "Continue";
+    pub const PAUSED: &str = "Paused";
+    pub const CLICK_TO_CONTINUE: &str = "Click to continue";
+    pub const RESUME: &str = "Resume";
+
+    pub fn pausing(name: &str) -> String {
+        format!("Pausing {name}.")
+    }
+
+    pub fn resuming(name: &str) -> String {
+        format!("Resuming {name}.")
     }
 
     pub fn stopping(name: &str) -> String {

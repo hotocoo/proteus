@@ -41,6 +41,7 @@ pub mod orientation;
 mod pacing;
 #[cfg(host_board)]
 mod painter;
+mod pause;
 #[cfg(host_board)]
 mod picture;
 pub mod profiles;

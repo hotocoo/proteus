@@ -34,6 +34,17 @@ pub type Host = kvm::Kvm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub type Host = whp::Whp;
 
+/// Whether a paused guest's counter can be stopped on this host, which is what pausing needs.
+pub const CAN_PAUSE: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// The host's counter that the guest's is derived from, where `CAN_PAUSE`.
+pub fn ticks() -> u64 {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return hvf::ticks();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    0
+}
+
 /// Guest physical address.
 pub type Gpa = u64;
 
@@ -165,6 +176,10 @@ pub trait Vcpu {
     #[cfg(target_arch = "x86_64")]
     fn set_system_regs(&mut self, regs: &SystemRegs) -> Result<(), HvError>;
     fn kicker(&self) -> Self::Kick;
+    /// Makes the guest's counter lag `ticks` behind the host's: time it was paused and never saw.
+    /// The total over all pauses, the same for every vCPU.
+    #[cfg(target_arch = "aarch64")]
+    fn skip_time(&mut self, ticks: u64) -> Result<(), HvError>;
     /// True if this vCPU is stopped for good as a guest leaves it when it halts the machine
     /// (without ACPI, that is how Linux powers off): never started, or in HLT with interrupts off
     /// and its local APIC disabled. Call it between runs.

@@ -29,6 +29,7 @@ use crate::input::button_code;
 use crate::keyedit::Editor;
 use crate::keymap::{self, Mapper, Scroll, Touch};
 use crate::painter::Painter;
+use crate::pause::PAUSE;
 use crate::picture::Picture;
 use crate::shared::SharedPool;
 use crate::{VmmError, copy, orientation, profiles};
@@ -636,7 +637,9 @@ impl App {
     /// Only while the window has focus: a lock kept after switching apps would hold the
     /// pointer in other apps, and one macOS dropped on the switch would never come back.
     fn sync_pointer(&mut self) {
-        let wanted = self.focused && self.mapper.as_ref().is_some_and(Mapper::wants_pointer);
+        let wanted = self.focused
+            && !PAUSE.paused()
+            && self.mapper.as_ref().is_some_and(Mapper::wants_pointer);
         let Some(shown) = self.shown.as_ref().filter(|_| wanted != self.grabbed) else {
             return;
         };
@@ -981,6 +984,12 @@ impl App {
                     }
                 }
             });
+            if PAUSE.paused()
+                && let Some(space) = seen_space
+                && crate::style::paused(ui, space).clicked()
+            {
+                effects.push(Effect::Resume);
+            }
         });
         // The GPU reads a shared frame buffer as it is: it is not written again before it is done.
         if let Some(buffer) = self.picture_texture.sampled() {
@@ -1122,6 +1131,9 @@ impl App {
             }
             Effect::Turn(clockwise) => self.shortcut(Shortcut::Turn(clockwise)),
             Effect::Paste => self.shortcut(Shortcut::Paste),
+            Effect::Resume => {
+                self.controller.resume();
+            }
         }
         if let Some(shown) = &self.shown {
             shown.window.request_redraw();
@@ -1272,6 +1284,15 @@ impl App {
     fn request(&mut self, event_loop: &ActiveEventLoop, request: crate::ctl::WindowRequest) {
         use crate::ctl::WindowRequest;
         match request {
+            WindowRequest::PauseChanged => {
+                if PAUSE.paused() {
+                    self.let_go();
+                }
+                self.sync_pointer();
+                if let Some(shown) = &self.shown {
+                    shown.window.request_redraw();
+                }
+            }
             WindowRequest::Shot(path, reply) => match self.shown.as_mut() {
                 Some(shown) => {
                     shown.painter.capture(move |image| {

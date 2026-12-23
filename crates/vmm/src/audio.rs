@@ -28,6 +28,7 @@ use crate::config::{
     MIC_RING,
 };
 use crate::copy;
+use crate::pause::PAUSE;
 
 const BYTES_PER_SAMPLE: usize = 2;
 /// One past the largest sample value, for scaling samples to the range -1.0 to 1.0.
@@ -152,8 +153,22 @@ fn own(
             Ok(stream) => {
                 let _ = opened.send(Ok(thread::current()));
                 // The stream runs for as long as it exists: until it fails, or the last holder
-                // of its `Owned` lets it go.
+                // of its `Owned` lets it go. It is stopped while the guest is paused, which also
+                // closes the microphone.
+                PAUSE.watch();
+                let mut playing = true;
                 while !failed.load(Ordering::SeqCst) {
+                    if PAUSE.paused() == playing {
+                        playing = !playing;
+                        let done = if playing {
+                            stream.play().map_err(|err| err.to_string())
+                        } else {
+                            stream.pause().map_err(|err| err.to_string())
+                        };
+                        if let Err(why) = done {
+                            log::warn!("{}", copy::audio_failed(&why));
+                        }
+                    }
                     thread::park();
                 }
                 drop(stream);

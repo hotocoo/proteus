@@ -9,6 +9,7 @@
 //! shortcut: no `AUTH`, so it only reaches an `adbd` that does not ask for a key, as on the
 //! debuggable images run today; signing with the project key comes with the project's own image.
 
+use crate::pause::{PAUSE, Pause};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
@@ -176,6 +177,44 @@ pub fn exec(
 }
 
 /// As `exec`, giving up if the guest is silent for `idle`.
+/// A stream whose time limits do not count a pause: the guest cannot answer while frozen.
+struct PauseAware<'a, S>(S, &'a Pause);
+
+impl<S> PauseAware<'_, S> {
+    fn patiently<T>(&mut self, mut io: impl FnMut(&mut S) -> io::Result<T>) -> io::Result<T> {
+        loop {
+            let pauses = self.1.count();
+            match io(&mut self.0) {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) && (self.1.paused() || self.1.count() != pauses) =>
+                {
+                    self.1.wait();
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
+impl<S: Read> Read for PauseAware<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.patiently(|stream| stream.read(buf))
+    }
+}
+
+impl<S: Write> Write for PauseAware<'_, S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.patiently(|stream| stream.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.patiently(Write::flush)
+    }
+}
+
 fn exec_within(
     port: u16,
     command: &str,
@@ -186,11 +225,13 @@ fn exec_within(
     if port == 0 {
         return Err(io::Error::new(io::ErrorKind::NotConnected, copy::ADB_NONE));
     }
+    PAUSE.wait();
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, ADB_CONNECT_TIMEOUT)?;
+    let stream = TcpStream::connect_timeout(&address, ADB_CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(idle))?;
     stream.set_write_timeout(Some(ADB_WRITE_TIMEOUT))?;
     stream.set_nodelay(true)?;
+    let mut stream = PauseAware(stream, &PAUSE);
     let ran = exec_on(&mut stream, command, input, output);
     // The forward accepts at once and only then reaches the guest, so a guest whose adbd is not up
     // yet shows as a connection closed before the handshake.
@@ -310,6 +351,26 @@ mod tests {
         let err = exec_on(&mut ours, "nope", None, &mut Vec::new()).unwrap_err();
         assert_eq!(err.to_string(), copy::ADB_COMMAND_REFUSED);
         guest.join().unwrap();
+    }
+
+    #[test]
+    fn a_time_limit_that_ran_out_over_a_pause_is_tried_again() {
+        struct Late<'a>(&'a Pause, u32);
+        impl Read for Late<'_> {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 1 {
+                    self.0.machine(Some(std::sync::Arc::new(|| {})));
+                    assert!(self.0.pause(|| 0));
+                    self.0.resume(|| 0);
+                }
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        }
+        let pause = Pause::default();
+        let mut stream = PauseAware(Late(&pause, 0), &pause);
+        assert!(stream.read(&mut [0]).is_err());
+        assert_eq!(stream.0.1, 2, "tried again once, for the one pause");
     }
 
     #[test]

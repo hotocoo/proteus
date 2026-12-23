@@ -922,6 +922,41 @@ pub fn starting(ui: &mut Ui, text: &str) {
     });
 }
 
+/// Over a paused machine's last picture at `rect`: dims it and says how to go on. All of it is
+/// one button.
+pub fn paused(ui: &mut Ui, rect: Rect) -> Response {
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(crate::copy::gui::PAUSED),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            crate::copy::gui::CONTINUE,
+        )
+    });
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(tune::PAUSED_DIM));
+    let title = FontId::new(tune::DISPLAY_SIZE, family(ui.ctx(), DISPLAY));
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_BOTTOM,
+        crate::copy::gui::PAUSED,
+        title,
+        color(OBSIDIAN.ink),
+    );
+    painter.text(
+        rect.center() + egui::vec2(0.0, tune::GAP),
+        egui::Align2::CENTER_TOP,
+        crate::copy::gui::CLICK_TO_CONTINUE,
+        egui::TextStyle::Body.resolve(ui.style()),
+        color(OBSIDIAN.ink),
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A quiet button back to where the page came from: the left arrow, then `label`.
 pub fn back(ui: &mut Ui, label: &str) -> Response {
     let p = palette(ui.visuals());

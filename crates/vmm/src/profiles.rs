@@ -187,6 +187,7 @@ pub fn watch(
             let mut last = String::new();
             let mut was_typing = false;
             while !done.load(Ordering::SeqCst) {
+                crate::pause::PAUSE.wait();
                 let port = adb_port.load(Ordering::SeqCst);
                 // Until Android is up there is no answer; that is not worth reporting.
                 if let Ok(printed) =

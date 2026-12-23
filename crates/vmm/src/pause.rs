@@ -1,0 +1,200 @@
+//! Freezing the guest and letting it go on. A process runs one machine, so this is process-wide:
+//! the vCPU threads park here, and so does every host thread that polls the guest.
+//!
+//! The guest's counter stands still meanwhile: each vCPU adds the time skipped to its timer offset
+//! before it enters the guest again. Android's clock is set afterwards, by `Controller::resume`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, Thread};
+use std::time::Instant;
+
+use crate::config::{PAUSE_TIMEOUT, STOP_KICK_INTERVAL};
+use crate::shared::lock;
+
+/// Makes every vCPU leave the guest.
+type Kick = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct State {
+    /// vCPU threads in their run loop, and how many of those are parked.
+    inside: u32,
+    parked: u32,
+    /// The host's tick count when the last vCPU parked.
+    frozen_at: Option<u64>,
+    /// Ticks the guest has not seen, over all pauses.
+    skipped: u64,
+    kick: Option<Kick>,
+    /// Pauses begun.
+    count: u64,
+    /// Threads that hold something to stop while paused: unparked at each change.
+    watchers: Vec<Thread>,
+}
+
+#[derive(Default)]
+pub struct Pause {
+    wanted: AtomicBool,
+    state: Mutex<State>,
+    changed: Condvar,
+    /// One pause at a time.
+    pausing: Mutex<()>,
+}
+
+/// Counts a vCPU thread in for as long as it is held.
+pub struct Inside<'a>(&'a Pause);
+
+impl Drop for Inside<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).inside -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+impl Pause {
+    pub fn paused(&self) -> bool {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    pub fn count(&self) -> u64 {
+        lock(&self.state).count
+    }
+
+    /// Has the calling thread unparked whenever the guest is paused or resumed.
+    pub fn watch(&self) {
+        lock(&self.state).watchers.push(thread::current());
+    }
+
+    /// Ticks to hide from the guest's counter.
+    pub fn skipped(&self) -> u64 {
+        lock(&self.state).skipped
+    }
+
+    /// The machine that runs now, or `None` as it ends.
+    pub fn machine(&self, kick: Option<Kick>) {
+        lock(&self.state).kick = kick;
+    }
+
+    pub fn enter(&self) -> Inside<'_> {
+        lock(&self.state).inside += 1;
+        Inside(self)
+    }
+
+    /// What a vCPU thread does between two entries into the guest: waits out a pause.
+    pub fn park(&self) {
+        if !self.paused() {
+            return;
+        }
+        let mut state = lock(&self.state);
+        state.parked += 1;
+        self.changed.notify_all();
+        state = self.wait_while_wanted(state);
+        state.parked -= 1;
+    }
+
+    /// Blocks while the guest is paused; for threads that would poll it.
+    pub fn wait(&self) {
+        if self.paused() {
+            drop(self.wait_while_wanted(lock(&self.state)));
+        }
+    }
+
+    fn wait_while_wanted<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.changed
+            .wait_while(state, |_| self.paused())
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Freezes the guest, and returns once no vCPU is in it. False if there is no machine, or a
+    /// vCPU did not come out in time; the guest then goes on.
+    pub fn pause(&self, ticks: impl Fn() -> u64) -> bool {
+        let _one = lock(&self.pausing);
+        let mut state = lock(&self.state);
+        let Some(kick) = state.kick.clone() else {
+            return false;
+        };
+        if self.paused() {
+            return true;
+        }
+        self.wanted.store(true, Ordering::SeqCst);
+        state.count += 1;
+        state.watchers.iter().for_each(Thread::unpark);
+        let give_up = Instant::now() + PAUSE_TIMEOUT;
+        // A kick only reaches a vCPU that is in the guest at that moment, so it is repeated.
+        while self.paused() && state.parked < state.inside && Instant::now() < give_up {
+            drop(state);
+            kick();
+            state = self
+                .changed
+                .wait_timeout(lock(&self.state), STOP_KICK_INTERVAL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if !self.paused() || state.parked < state.inside {
+            drop(state);
+            self.resume(ticks);
+            return false;
+        }
+        // Read only now: a later reading than any the guest has made, so its counter cannot
+        // step back.
+        state.frozen_at = Some(ticks());
+        true
+    }
+
+    /// Lets the guest go on. True if it was paused.
+    pub fn resume(&self, ticks: impl Fn() -> u64) -> bool {
+        let mut state = lock(&self.state);
+        if let Some(since) = state.frozen_at.take() {
+            state.skipped += ticks().saturating_sub(since);
+        }
+        let was = self.wanted.swap(false, Ordering::SeqCst);
+        state.watchers.iter().for_each(Thread::unpark);
+        drop(state);
+        self.changed.notify_all();
+        was
+    }
+}
+
+/// This process's.
+pub static PAUSE: std::sync::LazyLock<Pause> = std::sync::LazyLock::new(Pause::default);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn parks_every_vcpu_and_skips_only_the_time_they_were_parked() {
+        let pause = Pause::default();
+        let now = AtomicU64::new(100);
+        let ticks = || now.load(Ordering::SeqCst);
+        assert!(!pause.pause(ticks), "no machine to pause");
+        let done = AtomicBool::new(false);
+        let entered = AtomicU64::new(0);
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let _inside = pause.enter();
+                    entered.fetch_add(1, Ordering::SeqCst);
+                    while !done.load(Ordering::SeqCst) {
+                        pause.park();
+                        thread::yield_now();
+                    }
+                });
+            }
+            while entered.load(Ordering::SeqCst) < 2 {
+                thread::yield_now();
+            }
+            pause.machine(Some(Arc::new(|| {})));
+            for _ in 0..100 {
+                assert!(pause.pause(ticks));
+                assert!(pause.paused());
+                now.fetch_add(5, Ordering::SeqCst);
+                assert!(pause.resume(ticks));
+                now.fetch_add(7, Ordering::SeqCst);
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(pause.skipped(), 500);
+        assert!(!pause.resume(ticks), "it was not paused");
+    }
+}

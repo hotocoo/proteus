@@ -37,6 +37,11 @@ fn host_page_size() -> usize {
     usize::try_from(size).expect("page size is positive")
 }
 
+pub fn ticks() -> u64 {
+    // SAFETY: no arguments, no side effects.
+    unsafe { ffi::mach_absolute_time() }
+}
+
 pub struct Hvf;
 
 impl HypervisorBackend for Hvf {
@@ -408,6 +413,11 @@ impl Vcpu for HvfVcpu {
         self.set_reg(ffi::HV_REG_PC, regs.pc)?;
         self.set_reg(ffi::HV_REG_CPSR, regs.pstate)?;
         self.set_sys_reg(ffi::HV_SYS_REG_SP_EL1, regs.sp_el1)
+    }
+
+    fn skip_time(&mut self, ticks: u64) -> Result<(), HvError> {
+        // A new vCPU's offset is zero, so the total is the offset.
+        hv_call!(hv_vcpu_set_vtimer_offset(self.id, ticks))
     }
 
     fn kicker(&self) -> HvfKick {

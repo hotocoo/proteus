@@ -164,6 +164,7 @@ impl<V: Vm> HostRam<V> {
                 let mut delay = HOST_RAM_REFRESH_PERIOD;
                 loop {
                     std::thread::sleep(delay);
+                    crate::pause::PAUSE.wait();
                     let Some(ram) = weak.upgrade() else {
                         return;
                     };
