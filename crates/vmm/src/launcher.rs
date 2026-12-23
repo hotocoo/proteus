@@ -1615,6 +1615,60 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_asks_a_name_and_says_why_a_copy_failed() {
+        let launcher = Launcher {
+            window: None,
+            entries: vec![Entry {
+                name: "phone".to_owned(),
+                ..Entry::default()
+            }],
+            // Not due again while this runs, so this machine's instances are not listed.
+            listed_at: Some(Instant::now() + Duration::from_secs(3600)),
+            new: NewInstance::default(),
+            form: None,
+            confirm_delete: None,
+            naming_copy: None,
+            copying: None,
+            creating: false,
+            status: String::new(),
+            failed: None,
+            updating: None,
+            downloading: None,
+            adding_google: None,
+            play_protect_job: None,
+            play_protect: None,
+            started: std::collections::HashMap::new(),
+            selected: None,
+            search: String::new(),
+            view: 0,
+            page: Page::Instances,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(
+                config::LAUNCHER_SIZE.0 as f32,
+                config::LAUNCHER_SIZE.1 as f32,
+            ))
+            .build_ui_state(|ui, launcher: &mut Launcher| launcher.ui(ui), launcher);
+        harness.get_by_label(text::DUPLICATE).click();
+        harness.run();
+        let asked = harness.state_mut().naming_copy.as_mut().unwrap();
+        assert_eq!(asked.1, "phone-2");
+        // Refused by its name alone, before any file is looked at.
+        asked.1 = "not/allowed".to_owned();
+        harness
+            .get_all_by_label(text::DUPLICATE)
+            .last()
+            .unwrap()
+            .click();
+        // The spinner repaints for as long as the copy runs, so one frame at a time.
+        harness.step();
+        while harness.state().copying.is_some() {
+            harness.step();
+        }
+        assert_eq!(harness.state().status, copy::INSTANCE_BAD_NAME);
+    }
+
+    #[test]
     fn a_copy_is_offered_the_first_free_name_that_fits() {
         let entries = [Entry {
             name: "phone-2".to_owned(),

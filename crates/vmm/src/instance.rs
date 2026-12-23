@@ -554,8 +554,10 @@ fn copy_instance(
 }
 
 fn check_room(needed: u64, free: Option<u64>) -> io::Result<()> {
+    // The margin is part of what is asked for, so the message's two figures never look equal.
+    let needed = needed.saturating_add(INSTANCE_CLONE_MARGIN);
     match free {
-        Some(free) if free < needed.saturating_add(INSTANCE_CLONE_MARGIN) => Err(io::Error::new(
+        Some(free) if free < needed => Err(io::Error::new(
             io::ErrorKind::StorageFull,
             copy::instance_no_room(needed, free),
         )),

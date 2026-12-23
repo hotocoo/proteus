@@ -674,7 +674,7 @@ pub fn instance_cloned(from: &str, to: &str) -> String {
 }
 
 pub fn instance_no_room(needed: u64, free: u64) -> String {
-    const GB: u64 = 1_000_000_000;
+    use crate::config::DISK_GB as GB;
     format!(
         "not enough free space to copy the instance: it needs {} GB and the disk has {} GB free",
         needed.div_ceil(GB),

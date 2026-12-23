@@ -647,6 +647,16 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
 mod tests {
     use super::*;
 
+    // A factory reset from the window asks for the lock its own process holds.
+    #[test]
+    fn the_process_holding_a_data_folder_is_not_refused_it() {
+        let dir = std::env::temp_dir().join(format!("proteus-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        lock_data(&dir).unwrap();
+        assert!(claim_data(&dir).unwrap().is_none());
+        lock_data(&dir).unwrap();
+    }
+
     #[test]
     fn phone_properties_are_one_per_line() {
         assert_eq!(

@@ -280,6 +280,8 @@ pub const INSTANCE_NAME_MAX: usize = 32;
 pub const INSTANCE_CLONE_PREFIX: &str = ".clone-";
 /// Free space left over after a copy that cannot share the source's blocks, at the least.
 pub const INSTANCE_CLONE_MARGIN: u64 = 1 << 30;
+/// Bytes in the gigabyte the free space message counts in.
+pub const DISK_GB: u64 = 1_000_000_000;
 /// Bytes copied per step where the disk cannot share blocks.
 pub const INSTANCE_CLONE_CHUNK: usize = 1 << 20;
 /// Longest Unix socket path the system takes (macOS: 104 bytes with the terminating zero).
