@@ -558,6 +558,22 @@ fn sync(file: &File) -> io::Result<()> {
     file.sync_data()
 }
 
+/// Marks `file` so that what is never written takes no space. Only Windows needs telling.
+pub fn make_sparse(file: &File) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        control(
+            file,
+            windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE,
+            &[],
+        )
+        .or_else(unless_unsupported)?;
+    }
+    #[cfg(not(windows))]
+    let _ = file;
+    Ok(())
+}
+
 /// Frees `len` bytes of `file` at `offset` (both whole `PUNCH_BLOCK`s); they read as zeros after,
 /// and the file keeps its length.
 fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {

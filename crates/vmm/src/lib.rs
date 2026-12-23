@@ -523,6 +523,11 @@ fn instance_main(command: config::InstanceCommand) -> Result<Option<config::Conf
                 println!("{name}\t{mark}");
             }
         }
+        InstanceCommand::Clone { from, to } => {
+            instance::clone(&root, &from, &to).map_err(failed)?;
+            println!("{}", copy::instance_cloned(&from, &to));
+            println!("{}", copy::INSTANCE_SAME_DEVICE);
+        }
         InstanceCommand::Remove { name, confirmed } => {
             let mut answer = std::io::stdin().lock();
             let removed =

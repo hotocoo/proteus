@@ -24,7 +24,7 @@ use crate::{VmmError, copy};
 
 const MIB: u64 = 1 << 20;
 /// The file in the data folder that an emulator locks while it runs on that folder.
-const DATA_LOCK_FILE: &str = ".lock";
+pub(crate) const DATA_LOCK_FILE: &str = ".lock";
 
 /// Slot the images are presented as. The image set has one copy of everything, so there is only "a".
 const SLOT_SUFFIX: &str = "_a";
@@ -45,6 +45,9 @@ enum Contents {
     /// Where the grow hook asks for its writes to userdata to be all-or-nothing.
     GrowControl,
 }
+
+/// The swap partition's file, made empty at every start.
+pub(crate) const SWAP_FILE: &str = "swap.img";
 
 /// The disk layout, in order. Names are what Android's fstab and verified boot look up under
 /// `/dev/block/by-name/`.
@@ -139,7 +142,7 @@ const PARTITIONS: &[(&str, Contents)] = &[
     (
         crate::config::SWAP_PARTITION,
         Contents::Fresh {
-            file: "swap.img",
+            file: SWAP_FILE,
             bytes: crate::config::SWAP_PARTITION_BYTES,
         },
     ),
@@ -502,13 +505,13 @@ pub fn machine_bootconfig(serial: bool, ram_bytes: u64, gpu: bool) -> Vec<(Strin
 /// open until the process ends.
 static DATA_LOCKS: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 
-/// Takes the exclusive lock on `data`, so that two emulators never write the same disk images.
-fn lock_data(data: &Path) -> Result<(), VmmError> {
+/// Takes the lock on `data` that a running emulator holds, for as long as the returned file is
+/// open. `None` when this process already holds it.
+pub(crate) fn claim_data(data: &Path) -> Result<Option<File>, VmmError> {
     let path = data.join(DATA_LOCK_FILE);
-    let mut locks = DATA_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-    // A guest reboot assembles again in the same process, which already holds the lock.
+    let locks = DATA_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     if locks.iter().any(|(held, _)| *held == path) {
-        return Ok(());
+        return Ok(None);
     }
     let file = File::options()
         .write(true)
@@ -519,7 +522,16 @@ fn lock_data(data: &Path) -> Result<(), VmmError> {
     if file.try_lock().is_err() {
         return Err(VmmError::Config(copy::DATA_DIR_LOCKED));
     }
-    locks.push((path, file));
+    Ok(Some(file))
+}
+
+/// Takes the exclusive lock on `data`, so that two emulators never write the same disk images.
+fn lock_data(data: &Path) -> Result<(), VmmError> {
+    // A guest reboot assembles again in the same process, which already holds the lock.
+    if let Some(file) = claim_data(data)? {
+        let mut locks = DATA_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.push((data.join(DATA_LOCK_FILE), file));
+    }
     Ok(())
 }
 
@@ -634,6 +646,16 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A factory reset from the window asks for the lock its own process holds.
+    #[test]
+    fn the_process_holding_a_data_folder_is_not_refused_it() {
+        let dir = std::env::temp_dir().join(format!("proteus-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        lock_data(&dir).unwrap();
+        assert!(claim_data(&dir).unwrap().is_none());
+        lock_data(&dir).unwrap();
+    }
 
     #[test]
     fn phone_properties_are_one_per_line() {

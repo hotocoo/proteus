@@ -16,6 +16,7 @@ Usage: proteus --kernel <file> [options]
        proteus instance start <name> [<options>]  Start it, with its own data, socket and adb port
        proteus instance list                      Name each instance, and say which are running
        proteus instance rm <name> [--yes]         Delete an instance and its Android data, for good
+       proteus instance clone <from> <to>         Copy a stopped instance: apps, logins and settings
 
   --kernel <file>         Uncompressed kernel image (required)
   --initrd <file>         Ramdisk (uncompressed or kernel-supported cpio)
@@ -388,6 +389,8 @@ pub const TOOLBAR_HANDLE_ID: &str = "toolbar handle";
 pub const PANEL_ID: &str = "panel";
 pub const NEW_INSTANCE_ID: &str = "new instance";
 pub const DELETE_ID: &str = "delete instance";
+pub const DUPLICATE_ID: &str = "duplicate instance";
+pub const COPYING_ID: &str = "copying";
 pub const RESET_ID: &str = "factory reset";
 pub const SAVE_BAR_ID: &str = "save bar";
 pub const SECTIONS_ID: &str = "settings sections";
@@ -611,8 +614,8 @@ pub const CTL_NOT_A_SOCKET: &str = "the control socket path names a file that is
 pub const CTL_NO_REPLY: &str = "the instance closed the connection without answering";
 pub const CTL_NEEDS_ARGUMENTS: &str =
     "`proteus ctl` needs a socket path or instance name, and a command";
-pub const INSTANCE_USAGE: &str =
-    "use `proteus instance create <name> <options>`, `start <name>`, `list` or `rm <name>`";
+pub const INSTANCE_USAGE: &str = "use `proteus instance create <name> <options>`, `start <name>`, `list`, \
+    `rm <name>` or `clone <from> <to>`";
 pub const INSTANCE_NO_HOME: &str = "no home folder for instances; set PROTEUS_HOME";
 pub const INSTANCE_BAD_NAME: &str = "an instance name is 1 to 32 letters, digits, '-' or '_'";
 pub const INSTANCE_OWN_OPTIONS: &str =
@@ -673,6 +676,22 @@ pub fn system_copy_replaced(path: &std::path::Path) -> String {
 pub const INSTANCE_UNKNOWN: &str = "there is no instance with that name";
 pub const INSTANCE_RUNNING: &str = "that instance is running; stop it first";
 pub const INSTANCE_KEPT: &str = "nothing was deleted";
+pub const INSTANCE_BUSY: &str = "that instance is running or being copied";
+pub const INSTANCE_SAME_DEVICE: &str = "A copy is the same Android device with the same accounts, \
+    so a game or Google may sign one of them out if both play at once.";
+
+pub fn instance_cloned(from: &str, to: &str) -> String {
+    format!("Copied {from} to {to}.")
+}
+
+pub fn instance_no_room(needed: u64, free: u64) -> String {
+    use crate::config::DISK_GB as GB;
+    format!(
+        "not enough free space to copy the instance: it needs {} GB and the disk has {} GB free",
+        needed.div_ceil(GB),
+        free / GB
+    )
+}
 pub const UPDATE_UNSUPPORTED: &str =
     "this build cannot update itself; download the newest release instead";
 pub const UPDATE_NEEDS_CURL: &str =
@@ -846,6 +865,14 @@ pub mod gui {
     pub const STOP: &str = "Stop";
     pub const DELETE: &str = "Delete";
     pub const DELETE_SURE: &str = "Delete it and its apps?";
+    pub const DUPLICATE: &str = "Duplicate";
+    pub const DUPLICATE_HINT: &str = "Makes a new instance with the same apps, logins and settings";
+    pub const DUPLICATE_TITLE: &str = "Duplicate instance";
+    pub const DUPLICATE_NAME: &str = "New name";
+
+    pub fn duplicating(from: &str, to: &str) -> String {
+        format!("Copying {from} to {to}. Keep this window open.")
+    }
     pub const NEW_INSTANCE: &str = "New instance";
     pub const NAME: &str = "Name";
     pub const CREATE_AND_START: &str = "Create and start";

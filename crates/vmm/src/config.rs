@@ -275,6 +275,15 @@ pub const VULKAN_DRIVER_VARIABLES: [&str; 3] =
 pub const PROTEUS_HOME_VARIABLE: &str = "PROTEUS_HOME";
 pub const INSTANCES_DIR: &str = "instances";
 pub const INSTANCE_NAME_MAX: usize = 32;
+/// Starts the name of the folder a copy of an instance is made in, before it takes its own name.
+/// The dot keeps it from being an instance name.
+pub const INSTANCE_CLONE_PREFIX: &str = ".clone-";
+/// Free space left over after a copy that cannot share the source's blocks, at the least.
+pub const INSTANCE_CLONE_MARGIN: u64 = 1 << 30;
+/// Bytes in the gigabyte the free space message counts in.
+pub const DISK_GB: u64 = 1_000_000_000;
+/// Bytes copied per step where the disk cannot share blocks.
+pub const INSTANCE_CLONE_CHUNK: usize = 1 << 20;
 /// Longest Unix socket path the system takes (macOS: 104 bytes with the terminating zero).
 pub const SOCKET_PATH_MAX: usize = 103;
 
@@ -926,6 +935,7 @@ pub enum GamepadMode {
 /// What `proteus instance ...` asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InstanceCommand {
+    Clone { from: String, to: String },
     Create { name: String, args: Vec<String> },
     Start { name: String, extra: Vec<OsString> },
     List,
@@ -997,6 +1007,10 @@ fn instance_command(args: Vec<OsString>) -> Result<InstanceCommand, ConfigError>
             extra: rest.to_vec(),
         }),
         ["list"] if rest.is_empty() => Ok(InstanceCommand::List),
+        ["clone", from] if rest.len() == 1 => Ok(InstanceCommand::Clone {
+            from: (*from).to_owned(),
+            to: rest[0].to_string_lossy().into_owned(),
+        }),
         ["rm", name] => match rest {
             [] => Ok(InstanceCommand::Remove {
                 name: name.to_owned(),
@@ -1509,6 +1523,13 @@ mod tests {
             }
         );
         assert_eq!(instance(&["instance", "list"]), InstanceCommand::List);
+        assert_eq!(
+            instance(&["instance", "clone", "a", "b"]),
+            InstanceCommand::Clone {
+                from: "a".to_owned(),
+                to: "b".to_owned()
+            }
+        );
         assert_eq!(
             instance(&["instance", "rm", "a", "--yes"]),
             InstanceCommand::Remove {
