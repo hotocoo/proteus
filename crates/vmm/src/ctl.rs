@@ -12,6 +12,10 @@
 //! pad [<n>] <control> <value>
 //! screenshot <file>
 //! screenrecord <file> [<seconds>]
+//! video <file>
+//! video stop
+//! replay on|off
+//! clip <file>
 //! install <file or directory>
 //! location <latitude> <longitude> [<metres above sea level>]
 //! location <map link>
@@ -42,6 +46,10 @@
 //! `install` takes an APK, a directory of split APKs, or an `.apks` / `.xapk` archive (whose OBB
 //! files are copied too). `screenrecord` records the screen (no sound) for the given time, up to
 //! three minutes, and saves it as MP4. Both go through the guest's `adb`.
+//!
+//! `video` records the screen with the game's sound into an MP4, for as long as wanted, until
+//! `video stop`. With `replay on`, `clip` saves the last 30 seconds. The Mac does the encoding;
+//! Linux and Windows have only `screenrecord`.
 //!
 //! Gamepad controls are `a`, `b`, `x`, `y`, `l1`, `r1`, `l2`, `r2`, `select`, `start`, `mode`,
 //! `thumbl` and `thumbr` (value `down`, `up`, 1 or 0), the sticks `lx`, `ly`, `rx` and `ry` (-1 to 1,
@@ -92,6 +100,11 @@ const WORD_KEY: &str = "key";
 const WORD_PAD: &str = "pad";
 const WORD_SCREENSHOT: &str = "screenshot";
 const WORD_SCREENRECORD: &str = "screenrecord";
+const WORD_VIDEO: &str = "video";
+const WORD_REPLAY: &str = "replay";
+const WORD_CLIP: &str = "clip";
+const WORD_ON: &str = "on";
+const WORD_OFF: &str = "off";
 const WORD_INSTALL: &str = "install";
 const WORD_PUSH: &str = "push";
 pub const WORD_LOCATION: &str = "location";
@@ -173,6 +186,12 @@ pub enum Command {
         value: f64,
     },
     Screenshot(PathBuf),
+    /// Start a video with sound into the file, or end the one under way.
+    Video(Option<PathBuf>),
+    /// Keep the last seconds, or stop keeping them.
+    Replay(bool),
+    /// Save the last seconds.
+    Clip(PathBuf),
     /// Record the screen into an MP4 file for this long.
     Screenrecord {
         path: PathBuf,
@@ -328,6 +347,12 @@ impl std::fmt::Display for Command {
                     duration.as_secs()
                 )
             }
+            Self::Video(Some(path)) => write!(f, "{WORD_VIDEO} {}", path.display()),
+            Self::Video(None) => write!(f, "{WORD_VIDEO} {WORD_STOP}"),
+            Self::Replay(on) => {
+                write!(f, "{WORD_REPLAY} {}", if *on { WORD_ON } else { WORD_OFF })
+            }
+            Self::Clip(path) => write!(f, "{WORD_CLIP} {}", path.display()),
             Self::Install(path) => write!(f, "{WORD_INSTALL} {}", path.display()),
             Self::Push { path, to } => write!(f, "{WORD_PUSH} {} {to}", path.display()),
             Self::Screenshot(path) => write!(f, "{WORD_SCREENSHOT} {}", path.display()),
@@ -491,6 +516,11 @@ pub fn parse(line: &str) -> Option<Command> {
             })
         }
         (WORD_SCREENSHOT, _) if !rest.is_empty() => Some(Command::Screenshot(rest.into())),
+        (WORD_VIDEO, _) if rest == WORD_STOP => Some(Command::Video(None)),
+        (WORD_VIDEO, _) if !rest.is_empty() => Some(Command::Video(Some(rest.into()))),
+        (WORD_REPLAY, _) if rest == WORD_ON => Some(Command::Replay(true)),
+        (WORD_REPLAY, _) if rest == WORD_OFF => Some(Command::Replay(false)),
+        (WORD_CLIP, _) if !rest.is_empty() => Some(Command::Clip(rest.into())),
         (WORD_WAIT, Some(&[millis])) => Some(Command::Wait(Duration::from_millis(millis.into()))),
         (WORD_RECORD, _) if !rest.is_empty() => Some(Command::Record(rest.into())),
         (WORD_RUN, _) if !rest.is_empty() => {
@@ -530,6 +560,8 @@ pub fn with_absolute_paths(line: &str, dir: &Path) -> String {
     };
     let path = match &mut command {
         Command::Screenshot(path)
+        | Command::Video(Some(path))
+        | Command::Clip(path)
         | Command::Install(path)
         | Command::Push { path, .. }
         | Command::WindowShot(path)
@@ -808,6 +840,9 @@ pub struct Controller {
     /// How many of `gamepads` the guest has; set when the machine is built.
     pub pads_attached: AtomicUsize,
     pub screen: Option<Arc<Screen>>,
+    /// Makes videos of `screen` with the guest's sound.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub recorder: Option<Arc<crate::record::Recorder>>,
     pub location: Option<Arc<Location>>,
     pub motion: Option<Arc<Motion>>,
     pub power: Arc<PowerSwitch>,
@@ -1007,6 +1042,42 @@ impl Controller {
         Ok(String::from_utf8_lossy(&printed).into_owned())
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn video(&self, path: Option<&Path>) -> Result<(), String> {
+        let recorder = self.recorder.as_ref().ok_or(copy::RECORD_NO_SCREEN)?;
+        match path {
+            Some(path) => recorder.record(path),
+            None => recorder.stop(),
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn replay(&self, on: bool) -> Result<(), String> {
+        let recorder = self.recorder.as_ref().ok_or(copy::RECORD_NO_SCREEN)?;
+        recorder.set_replay(on)
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn clip(&self, path: &Path) -> Result<(), String> {
+        let recorder = self.recorder.as_ref().ok_or(copy::RECORD_NO_SCREEN)?;
+        recorder.save_clip(path)
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn video(&self, _path: Option<&Path>) -> Result<(), String> {
+        Err(copy::RECORD_MAC_ONLY.to_owned())
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn replay(&self, _on: bool) -> Result<(), String> {
+        Err(copy::RECORD_MAC_ONLY.to_owned())
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn clip(&self, _path: &Path) -> Result<(), String> {
+        Err(copy::RECORD_MAC_ONLY.to_owned())
+    }
+
     /// Records the guest's screen for `duration`, then copies the recording to `path`.
     fn screenrecord(&self, path: &Path, duration: Duration) -> Result<(), String> {
         if duration.is_zero() || duration > SCREENRECORD_MAX {
@@ -1191,6 +1262,9 @@ impl Controller {
                     .map_err(|err| copy::push_failed(path, &err))
             }
             Command::Screenrecord { ref path, duration } => self.screenrecord(path, duration),
+            Command::Video(ref path) => self.video(path.as_deref()),
+            Command::Replay(on) => self.replay(on),
+            Command::Clip(ref path) => self.clip(path),
             // The whole panel, so that a pixel of it is where `tap` touches.
             Command::Screenshot(ref path) => self.screenshot(path, Screen::save),
             Command::Location {

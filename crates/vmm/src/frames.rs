@@ -115,6 +115,8 @@ pub struct Screen {
     shared: Mutex<Option<Arc<SharedPool>>>,
     /// Called after every new frame, on the thread that delivered it.
     listener: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Likewise, for the recorder (see `record`).
+    recorder: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Which way up the picture is shown, in quarter turns (see `orientation`).
     turns: AtomicU8,
     /// The logical display size Android has (natural orientation), if the window gave it one.
@@ -162,6 +164,11 @@ impl FrameSlot for Lent {
 pub struct HeldFrame(Latest);
 
 impl HeldFrame {
+    /// Which frame this is, counting from the first.
+    pub fn serial(&self) -> u64 {
+        self.0.serial
+    }
+
     /// Lets `look` see the frame and the shared buffer it lies in, if it does.
     pub fn with<R>(&self, look: impl FnOnce(&Frame<'_>, Option<&Arc<SharedBuffer>>) -> R) -> R {
         let held = &self.0;
@@ -252,6 +259,9 @@ impl Screen {
         if let Some(listener) = listener.as_ref() {
             listener();
         }
+        if let Some(recorder) = lock(&self.recorder).as_ref() {
+            recorder();
+        }
         match older {
             Pixels::Owned(pixels) => Arc::try_unwrap(pixels).unwrap_or_default(),
             Pixels::Shared(_) => Vec::new(),
@@ -262,6 +272,11 @@ impl Screen {
     /// pass the news on.
     pub fn on_frame(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(listener));
+    }
+
+    /// `on_frame` for the recorder, which has a place of its own beside the window's.
+    pub fn on_record(&self, listener: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.recorder) = Some(Box::new(listener));
     }
 
     /// Which way up the picture is shown, in quarter turns (see `orientation`).

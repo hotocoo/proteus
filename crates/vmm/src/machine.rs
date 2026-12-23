@@ -955,6 +955,12 @@ pub fn run_in(
         } else {
             Box::new(session.speaker.clone())
         };
+        // Tapped before anything is heard or not, so a muted game is recorded with its sound.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let sink = match &controller.recorder {
+            Some(recorder) => recorder.tap(sink),
+            None => sink,
+        };
         let mut card = Sound::new(sink);
         if config.microphone {
             card = card.with_microphone(Box::new(crate::audio::Microphone::default()));

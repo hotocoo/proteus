@@ -374,6 +374,9 @@ pub struct Gui {
     /// The name typed for a new layout.
     new_layout: String,
     capture: Capture,
+    /// What to say when the video under way is saved.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    video_saved: String,
     form: Option<Form>,
     save_as: String,
 }
@@ -392,6 +395,11 @@ impl Gui {
             .or_else(home)
             .unwrap_or_default()
             .join(config::MACROS_DIR);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(recorder) = &controller.recorder {
+            let tell = Arc::clone(&notify);
+            recorder.on_problem(move |why| tell(Notice::Status(why)));
+        }
         let places = home().map(|home| read_places(&home.join(config::PLACES_FILE)));
         Self {
             foreground: None,
@@ -439,6 +447,8 @@ impl Gui {
             capture: Capture {
                 seconds: config::CAPTURE_DEFAULT_SECONDS,
             },
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            video_saved: String::new(),
             form: None,
             save_as: String::new(),
         }
@@ -1164,6 +1174,47 @@ impl Gui {
             self.screenshot();
         }
         ui.separator();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if self.videos(ui) {
+            return;
+        }
+        self.screen_recording(ui);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn videos(&mut self, ui: &mut Ui) -> bool {
+        let Some(recorder) = self.controller.recorder.clone() else {
+            return false;
+        };
+        let saved = |path: std::path::PathBuf, command: fn(std::path::PathBuf) -> Command| {
+            (text::saved(&path), command(path))
+        };
+        if recorder.recording() {
+            if ui.button(text::RECORD_STOP).clicked() {
+                let done = self.video_saved.clone();
+                self.spawn(Command::Video(None), done);
+            }
+        } else if ui.button(text::RECORD_GAME).clicked() {
+            let (done, command) = saved(config::recording_path(), |p| Command::Video(Some(p)));
+            self.video_saved = done;
+            self.spawn(command, text::RECORD_UNDERWAY.to_owned());
+        }
+        ui.separator();
+        let mut replay = recorder.replay();
+        if ui.checkbox(&mut replay, text::RECORD_REPLAY).changed() {
+            self.spawn(Command::Replay(replay), String::new());
+        }
+        let clip = egui::Button::new(text::RECORD_CLIP);
+        if ui.add_enabled(recorder.replay(), clip).clicked() {
+            let (done, command) = saved(config::recording_path(), Command::Clip);
+            self.spawn(command, done);
+        }
+        ui.label(text::RECORD_GAME_HINT);
+        true
+    }
+
+    /// Android's own recorder, where the host makes no videos of its own.
+    fn screen_recording(&mut self, ui: &mut Ui) {
         ui.add(
             egui::Slider::new(&mut self.capture.seconds, config::CAPTURE_SECONDS_RANGE)
                 .text(text::SECONDS),
@@ -1178,6 +1229,7 @@ impl Gui {
             self.spawn(command, done);
         }
         ui.label(text::RECORD_HINT);
+        ui.label(text::RECORD_NEEDS_MAC);
     }
 
     fn settings_panel(&mut self, ui: &mut Ui, effects: &mut Vec<Effect>) {
