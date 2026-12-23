@@ -158,6 +158,9 @@ fn a_video_a_clip_and_a_change_of_shape_give_files_that_play() {
             "{streams}"
         );
     }
+    if std::env::var_os("PROTEUS_RECORD_TEST_DIR").is_none() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]
