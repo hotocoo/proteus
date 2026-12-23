@@ -667,20 +667,25 @@ pub const UNNOTED_KEYMAPS: [(usize, u32); 5] = [
 pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
 pub const INSTALLED_APPS_FILE: &str = "bundled-apps-installed";
 /// Growing Android's data filesystem into a bigger partition (`guest/f2fs-resize`): the patched
-/// tool a release carries, where setup puts it and the boot hook that runs it in the guest
-/// (inside the writable system's overlay), the guest's log of attempts, and the file in the data
-/// folder noting the partition size last tried, so a grow that cannot happen restarts Android once,
-/// not on every boot.
+/// tool a release carries, where setup puts it and the boot hook that runs it in a writable
+/// system's overlay, and the guest's log of attempts.
 pub const GROW_TOOL: &str = "resize.f2fs";
+pub const GROW_HOOK_DIR: &str = "/product/etc/proteus";
 pub const GROW_TOOL_GUEST: &str = "/product/etc/proteus/resize.f2fs";
 pub const GROW_SCRIPT_GUEST: &str = "/product/etc/proteus/grow-data.sh";
 pub const GROW_HOOK_GUEST: &str = "/product/etc/init/proteus-grow-data.rc";
+/// Without an overlay the same files sit on `/metadata`, and for the one boot that grows, the
+/// init file (the image's `GROW_BOOT_TARGET` with the hook added) is bound over that file, which
+/// is read after the vendor's, so the hook runs once /data is mounted. A file, not the folder:
+/// a mounted folder keeps a later overlay from being set up and Android from booting.
+pub const GROW_BOOT_DIR: &str = "/metadata/proteus";
+pub const GROW_BOOT_TOOL: &str = "/metadata/proteus/resize.f2fs";
+pub const GROW_BOOT_SCRIPT: &str = "/metadata/proteus/grow-data.sh";
+pub const GROW_BOOT_RC: &str = "/metadata/proteus/init.rc";
+pub const GROW_BOOT_TARGET: &str = "/product/etc/init/init.rc";
 pub const GROW_LOG_GUEST: &str = "/metadata/proteus-grow.log";
-pub const GROW_TRIED_FILE: &str = "grow-tried";
-/// In the data folder: the userdata writes of a grow not committed yet, and the note that this
-/// release's hook, which grows only through them, is in the writable system.
+/// In the data folder: the userdata writes of a grow not committed yet.
 pub const GROW_SIDE_FILE: &str = "userdata.img.grow";
-pub const GROW_GUARDED_FILE: &str = "grow-guarded";
 /// The partition the grow hook writes its requests to (`grow-data.sh` names it too).
 pub const GROW_CONTROL_PARTITION: &str = "proteus_grow";
 /// Error lines of the guest's grow log shown when a grow did not happen.

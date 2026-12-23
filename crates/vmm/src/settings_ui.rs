@@ -60,6 +60,8 @@ pub struct Form {
     host_hint: String,
     /// The size of the instance's data disk now; read when the form opens and after a save.
     userdata_now: Option<u64>,
+    /// The instance has its own copy of the system (read with `userdata_now`).
+    own_system: bool,
     /// Bytes the host can give the instance's data (`instance::storage_room`); read with it.
     storage_room: Option<u64>,
     /// Whether this copy can grow and shrink the storage with what is in it kept.
@@ -75,7 +77,7 @@ pub struct Form {
 fn storage_change_hint(
     wanted: u64,
     now: u64,
-    writable_system: bool,
+    dormant_system: bool,
     (grow, shrink): (bool, bool),
 ) -> Option<&'static str> {
     use std::cmp::Ordering;
@@ -84,8 +86,8 @@ fn storage_change_hint(
         Ordering::Less if shrink => text::DATA_SIZE_NEEDS_RESET,
         Ordering::Less => text::DATA_SIZE_CANNOT_SHRINK,
         Ordering::Greater if !grow => text::DATA_SIZE_CANNOT_GROW,
-        Ordering::Greater if writable_system => text::DATA_SIZE_GROWS,
-        Ordering::Greater => text::DATA_SIZE_GROWS_NEEDS_WRITABLE,
+        Ordering::Greater if dormant_system => text::DATA_SIZE_GROWS_NEEDS_WRITABLE,
+        Ordering::Greater => text::DATA_SIZE_GROWS,
     })
 }
 
@@ -126,11 +128,10 @@ impl Form {
         Ok(Self {
             host_hint: text::host_has(host_cpus(), host_memory_mib()),
             userdata_now: instance::userdata_bytes(&root, name),
+            own_system: instance::has_own_system(&root, name),
             storage_room: instance::storage_room(&root, name),
             resizers: (
-                // Growing also needs the overlay, which only the Google script sets up.
-                config::bundled(config::GROW_TOOL).is_some()
-                    && config::bundled(config::GOOGLE_INSTALLER).is_some(),
+                config::bundled(config::GROW_TOOL).is_some(),
                 config::bundled(config::SHRINK_TOOL).is_some(),
             ),
             root,
@@ -175,6 +176,7 @@ impl Form {
         config::parse(check).map_err(|err| err.to_string())?;
         instance::set_args(&self.root, &self.name, &args).map_err(|err| err.to_string())?;
         self.userdata_now = instance::userdata_bytes(&self.root, &self.name);
+        self.own_system = instance::has_own_system(&self.root, &self.name);
         self.storage_room = instance::storage_room(&self.root, &self.name);
         Ok(())
     }
@@ -480,7 +482,7 @@ impl Form {
                             if let Some(hint) = storage_change_hint(
                                 settings.userdata_gib,
                                 now,
-                                settings.writable_system,
+                                self.own_system && !settings.writable_system,
                                 self.resizers,
                             ) {
                                 style::hint(ui, hint);
@@ -834,7 +836,7 @@ mod tests {
 
     #[test]
     fn storage_change_is_offered_only_with_its_program() {
-        let hint = |wanted, tools| storage_change_hint(wanted, 64, true, tools);
+        let hint = |wanted, tools| storage_change_hint(wanted, 64, false, tools);
         assert_eq!(hint(64, (false, false)), None);
         assert_eq!(hint(128, (true, false)), Some(text::DATA_SIZE_GROWS));
         assert_eq!(hint(128, (false, true)), Some(text::DATA_SIZE_CANNOT_GROW));

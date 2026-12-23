@@ -248,6 +248,11 @@ fn check_args(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the instance has its own copy of the system (`android::has_own_system`).
+pub fn has_own_system(root: &Path, name: &str) -> bool {
+    folder(root, name).is_ok_and(|dir| crate::android::has_own_system(&dir.join(DATA_DIR)))
+}
+
 /// The size of an instance's Android data partition as it is now, if it has been made.
 pub fn userdata_bytes(root: &Path, name: &str) -> Option<u64> {
     let file = folder(root, name)

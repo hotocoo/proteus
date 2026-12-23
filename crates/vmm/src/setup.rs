@@ -13,11 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::thread::JoinHandle;
 
 use crate::adb;
+use crate::android::{GROW_BOOT, GROW_HOOK_CHECKED};
 use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
-    GROW_GUARDED_FILE, GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS,
-    GROW_SCRIPT_GUEST, GROW_TOOL, GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE,
-    SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
+    GROW_BOOT_DIR, GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
+    GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
+    GROW_TOOL_GUEST, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES,
+    SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::ctl::Controller;
@@ -522,14 +524,14 @@ fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
     }
 }
 
-/// Prints how many 4 KiB blocks /data's partition has that its filesystem does not use, then
-/// `overlay` if the writable system's overlay is set up. The f2fs superblock keeps its block count
-/// at byte 1060 of the partition.
+/// Prints how many 4 KiB blocks /data's partition has that its filesystem does not use, the
+/// partition's size, the size the hook refused (or 0), then `overlay` if the writable system's
+/// overlay is set up. The f2fs superblock keeps its block count at byte 1060 of the partition.
 const GROW_PROBE: &str = "su 0 sh -c 'd=$(grep \" /data f2fs \" /proc/mounts | cut -d\" \" -f1); \
      [ -n \"$d\" ] || exit 0; \
      p=$(( $(cat /sys/class/block/${d##*/}/size) / 8 )); \
      f=$(dd if=$d bs=1 skip=1060 count=8 2>/dev/null | od -An -tu8 | tr -d \" \"); \
-     echo $((p - f)); echo $p; grep -q \" /mnt/scratch \" /proc/mounts && echo overlay'";
+     echo $((p - f)); echo $p; echo $(cat /metadata/proteus-grow.refused 2>/dev/null || echo 0); grep -q \" /mnt/scratch \" /proc/mounts && echo overlay'";
 /// Makes the writable system's overlay writable for this boot.
 const REMOUNT: &str = "su 0 remount";
 const REMOUNT_DONE: &str = "Remount succeeded";
@@ -544,6 +546,8 @@ pub struct Growth {
     pub room: u64,
     /// The partition's size in blocks, which names this grow.
     pub partition: u64,
+    /// The partition size the hook refused to grow to, or 0.
+    pub refused: u64,
     pub overlay: bool,
 }
 
@@ -551,9 +555,11 @@ pub fn parse_growth(printed: &str) -> Option<Growth> {
     let mut lines = printed.lines().map(str::trim);
     let room = lines.next()?.parse().ok()?;
     let partition = lines.next()?.parse().ok()?;
+    let refused = lines.next()?.parse().ok()?;
     Some(Growth {
         room,
         partition,
+        refused,
         overlay: lines.next() == Some("overlay"),
     })
 }
@@ -716,28 +722,29 @@ fn shrink_data(port: u16, data: &Path, wanted: Option<u64>) -> bool {
     }
 }
 
-/// Notes that the guarded hook is in place. Returns whether the data partition was waiting for
-/// that to be made bigger, which the next boot does.
-fn note_guarded(port: u16, data: &Path, wanted: Option<u64>) -> bool {
-    let note = data.join(GROW_GUARDED_FILE);
-    if note.exists() {
-        return false;
+/// Puts the hook on `/metadata`, where the boot that is told to (`GROW_BOOT`) finds it. The
+/// init file is the image's `GROW_BOOT_TARGET`, which it hides while bound, with the hook added.
+fn install_boot_hook(port: u16, tool: &Path) -> std::io::Result<()> {
+    let tool = std::fs::read(tool)?;
+    let mut rc = adb::output(port, &format!("su 0 cat {GROW_BOOT_TARGET}"))?;
+    if !rc.contains("service ") {
+        return Err(std::io::Error::other(rc));
     }
-    // The hook must be on the disk before the host relies on it.
-    if adb::output(port, "sync").is_err() {
-        return false;
-    }
-    if let Err(err) = std::fs::write(&note, []) {
-        log::warn!("{}", copy::file(&note, &err));
-        return false;
-    }
-    std::fs::metadata(data.join(crate::android::USERDATA_FILE))
-        .is_ok_and(|image| wanted.is_some_and(|wanted| image.len() < wanted))
+    rc.push('\n');
+    rc.push_str(&GROW_HOOK.replace(GROW_HOOK_DIR, GROW_BOOT_DIR));
+    put(port, GROW_BOOT_TOOL, "755", &tool)?;
+    put(port, GROW_BOOT_SCRIPT, "644", GROW_SCRIPT.as_bytes())?;
+    put(port, GROW_BOOT_RC, "644", rc.as_bytes())?;
+    // On the disk before the restart.
+    adb::output(port, "sync").map(drop)
 }
 
-/// Keeps the grow hook current in a writable system, and when /data's partition was made bigger
-/// than its filesystem restarts Android once so the hook grows it. Returns whether Android is
-/// restarting.
+/// Whether this run has restarted Android to grow it: once is enough until the next start.
+static GROW_RESTARTED: AtomicBool = AtomicBool::new(false);
+
+/// Grows /data when its partition was made bigger than its filesystem, by restarting Android
+/// once so that the hook does it at boot: the one kept current in a writable system's overlay,
+/// or else one on `/metadata` that only that boot runs. Returns whether Android is restarting.
 fn grow_data(port: u16, data: Option<&Path>, wanted: Option<u64>) -> bool {
     let Some(growth) = adb::output(port, GROW_PROBE)
         .ok()
@@ -752,27 +759,23 @@ fn grow_data(port: u16, data: Option<&Path>, wanted: Option<u64>) -> bool {
         && tool
             .as_deref()
             .is_some_and(|tool| install_grow_hook(port, tool));
-    if hook
-        && let Some(data) = data
-        && note_guarded(port, data, wanted)
-    {
-        log::warn!("{}", copy::GROW_RESTART);
-        let _ = adb::output(port, &format!("sync; {RESTART}"));
-        return true;
+    // Without an overlay there is no old hook; with one, this release's must be on the disk.
+    if !growth.overlay || (hook && adb::output(port, "sync").is_ok()) {
+        GROW_HOOK_CHECKED.store(true, Ordering::Relaxed);
     }
-    let tried = data.map(|data| data.join(GROW_TRIED_FILE));
-    let tried_before = tried
-        .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .is_some_and(|text| text.trim() == growth.partition.to_string());
-    if growth.room <= GROW_MIN_BLOCKS {
-        if let Some(path) = tried.as_deref().filter(|path| path.exists()) {
-            let _ = std::fs::remove_file(path);
-        }
+    // A partition that waited for that check: the restart makes it bigger.
+    let waiting = data.is_some_and(|data| {
+        crate::android::has_own_system(data)
+            && std::fs::metadata(data.join(crate::android::USERDATA_FILE))
+                .is_ok_and(|image| wanted.is_some_and(|wanted| image.len() < wanted))
+    });
+    if growth.room <= GROW_MIN_BLOCKS && !waiting {
         return false;
     }
-    if tried_before {
-        // Tried at the last boot and still not grown: say why, once, and leave Android be.
+    if (growth.refused == growth.partition && !waiting)
+        || GROW_RESTARTED.swap(true, Ordering::Relaxed)
+    {
+        // Not grown and not to be tried again now: say why and leave Android be.
         let log = adb::output(
             port,
             &format!("su 0 sh -c 'grep Error: {GROW_LOG_GUEST} | tail -n {GROW_LOG_LINES}'"),
@@ -780,21 +783,18 @@ fn grow_data(port: u16, data: Option<&Path>, wanted: Option<u64>) -> bool {
         log::warn!("{}", copy::grow_result(log.unwrap_or_default().trim()));
         return false;
     }
-    if !growth.overlay {
-        log::warn!("{}", copy::GROW_NEEDS_OVERLAY);
-        return false;
-    }
-    if tool.is_none() {
+    let Some(tool) = tool else {
         log::warn!("{}", copy::GROW_TOOL_MISSING);
         return false;
-    }
-    if !hook {
+    };
+    if !growth.overlay {
+        if let Err(err) = install_boot_hook(port, &tool) {
+            log::warn!("{}", copy::setup_failed(&err));
+            return false;
+        }
+        GROW_BOOT.store(true, Ordering::Relaxed);
+    } else if !hook {
         return false;
-    }
-    if let Some(path) = tried.as_deref()
-        && let Err(err) = std::fs::write(path, growth.partition.to_string())
-    {
-        log::warn!("{}", copy::file(path, &err));
     }
     log::warn!("{}", copy::GROW_RESTART);
     let _ = adb::output(port, &format!("sync; {RESTART}"));
@@ -919,18 +919,20 @@ mod tests {
     #[test]
     fn the_grow_probe_is_read() {
         assert_eq!(
-            parse_growth("3784179\n7324218\noverlay\n"),
+            parse_growth("3784179\n7324218\n0\noverlay\n"),
             Some(Growth {
                 room: 3_784_179,
                 partition: 7_324_218,
+                refused: 0,
                 overlay: true
             })
         );
         assert_eq!(
-            parse_growth("0\n7324218\n"),
+            parse_growth("0\n7324218\n7324218\n"),
             Some(Growth {
                 room: 0,
                 partition: 7_324_218,
+                refused: 7324218,
                 overlay: false
             })
         );
