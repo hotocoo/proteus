@@ -207,6 +207,10 @@ pub const SWIPE_MAX: Duration = Duration::from_secs(60);
 /// Frames of sound waiting between the guest and the host's output. This much, plus the host's own
 /// buffer, is how late the guest's sound is heard.
 pub const AUDIO_RING_FRAMES: usize = 2400;
+/// The least a ring holds when sound starts, or starts again after the ring ran dry: silence makes
+/// up the rest. An empty ring would take half of what the guest has ready at once, and leave it
+/// too little to stay ahead.
+pub const AUDIO_RING_LOW: usize = AUDIO_RING_FRAMES / 2;
 /// How often a full ring is looked at again for room.
 pub const AUDIO_RING_POLL: Duration = Duration::from_millis(1);
 /// How much longer than the sound itself a full ring is waited on before the sound is dropped.
