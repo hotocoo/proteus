@@ -9,14 +9,14 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::layout;
 use arch::android::bootimg::{self, BOOT_HEADER_LEN, VENDOR_HEADER_LEN};
 use arch::android::{cpio, lz4};
-use devices::disk::Disk;
 use devices::disk::gpt::{self, Partition, SECTOR};
+use devices::disk::{Disk, Source, guard};
 use devices::virtio::blk::DiskImage;
 
 use crate::config::AndroidOptions;
@@ -42,6 +42,8 @@ enum Contents {
     /// A file in the data directory made empty at every start, so the host gets back the space
     /// its last run wrote; for what is worth nothing after a restart.
     Fresh { file: &'static str, bytes: u64 },
+    /// Where the grow hook asks for its writes to userdata to be all-or-nothing.
+    GrowControl,
 }
 
 /// The disk layout, in order. Names are what Android's fstab and verified boot look up under
@@ -141,6 +143,7 @@ const PARTITIONS: &[(&str, Contents)] = &[
             bytes: crate::config::SWAP_PARTITION_BYTES,
         },
     ),
+    (crate::config::GROW_CONTROL_PARTITION, Contents::GrowControl),
 ];
 
 const INIT_BOOT_IMAGE: &str = "init_boot.img";
@@ -383,6 +386,9 @@ fn fresh(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
 /// setup). It is cut down to `bytes` only once Android has shrunk its filesystem to fit and setup
 /// noted the size that has (`SHRUNK_FILE`); never below that, which would cut off data.
 fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
+    // A grow the last run did not finish is dropped, or its commit finished, before anything else.
+    let side = path.with_file_name(crate::config::GROW_SIDE_FILE);
+    guard::recover(path, &side).map_err(file_error(&side))?;
     let shrunk = path.with_file_name(crate::config::SHRUNK_FILE);
     let fits = std::fs::read_to_string(&shrunk)
         .ok()
@@ -407,6 +413,16 @@ fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
         && meta.len() > 0
         && meta.len() < bytes
     {
+        // A writable system may hold an earlier release's grow hook, which grows unguarded:
+        // the partition stays as it is until setup has put this one in.
+        if path.with_file_name(OWN_COPIES[0]).exists()
+            && !path
+                .with_file_name(crate::config::GROW_GUARDED_FILE)
+                .exists()
+        {
+            log::warn!("{}", copy::GROW_WAITS);
+            return guarded(path, meta.len(), side);
+        }
         log::warn!("{}", copy::userdata_grown(meta.len(), bytes));
         File::options()
             .write(true)
@@ -414,7 +430,28 @@ fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
             .and_then(|file| file.set_len(bytes))
             .map_err(file_error(path))?;
     }
-    scratch(path, bytes)
+    guarded(path, bytes, side)
+}
+
+/// As `scratch`, with the guard the grow hook uses (`devices::disk::guard`).
+fn guarded(path: &Path, bytes: u64, side: PathBuf) -> Result<Disk, VmmError> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(file_error(path))?;
+    let mut len = file.metadata().map_err(file_error(path))?.len();
+    if len == 0 {
+        file.set_len(bytes).map_err(file_error(path))?;
+        len = bytes;
+    }
+    let mut disk = Disk::default();
+    let guard = guard::Guard::new(Arc::new(file), len, side);
+    disk.push(len, Source::Guarded(Arc::new(Mutex::new(guard))));
+    disk.pad_to(SECTOR);
+    Ok(disk)
 }
 
 fn read_header<const N: usize>(path: &Path) -> Result<(File, [u8; N], u64), VmmError> {
@@ -518,6 +555,11 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
             Contents::Userdata { file } => {
                 userdata(&options.data.join(file), options.userdata_bytes)?
             }
+            Contents::GrowControl => partitions
+                .iter()
+                .find(|partition: &&Partition| partition.name == "userdata")
+                .map(|data| Disk::control_of(&data.contents, MIB))
+                .unwrap_or_default(),
         };
         partitions.push(Partition {
             name: (*name).to_owned(),

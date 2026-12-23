@@ -15,9 +15,9 @@ use std::thread::JoinHandle;
 use crate::adb;
 use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
-    GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
-    GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE, SETUP_POLL, SETUP_TIMEOUT,
-    SHADER_CACHE_BYTES, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
+    GROW_GUARDED_FILE, GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS,
+    GROW_SCRIPT_GUEST, GROW_TOOL, GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE,
+    SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::ctl::Controller;
@@ -716,10 +716,29 @@ fn shrink_data(port: u16, data: &Path, wanted: Option<u64>) -> bool {
     }
 }
 
+/// Notes that the guarded hook is in place. Returns whether the data partition was waiting for
+/// that to be made bigger, which the next boot does.
+fn note_guarded(port: u16, data: &Path, wanted: Option<u64>) -> bool {
+    let note = data.join(GROW_GUARDED_FILE);
+    if note.exists() {
+        return false;
+    }
+    // The hook must be on the disk before the host relies on it.
+    if adb::output(port, "sync").is_err() {
+        return false;
+    }
+    if let Err(err) = std::fs::write(&note, []) {
+        log::warn!("{}", copy::file(&note, &err));
+        return false;
+    }
+    std::fs::metadata(data.join(crate::android::USERDATA_FILE))
+        .is_ok_and(|image| wanted.is_some_and(|wanted| image.len() < wanted))
+}
+
 /// Keeps the grow hook current in a writable system, and when /data's partition was made bigger
 /// than its filesystem restarts Android once so the hook grows it. Returns whether Android is
 /// restarting.
-fn grow_data(port: u16, data: Option<&Path>) -> bool {
+fn grow_data(port: u16, data: Option<&Path>, wanted: Option<u64>) -> bool {
     let Some(growth) = adb::output(port, GROW_PROBE)
         .ok()
         .as_deref()
@@ -733,6 +752,14 @@ fn grow_data(port: u16, data: Option<&Path>) -> bool {
         && tool
             .as_deref()
             .is_some_and(|tool| install_grow_hook(port, tool));
+    if hook
+        && let Some(data) = data
+        && note_guarded(port, data, wanted)
+    {
+        log::warn!("{}", copy::GROW_RESTART);
+        let _ = adb::output(port, &format!("sync; {RESTART}"));
+        return true;
+    }
     let tried = data.map(|data| data.join(GROW_TRIED_FILE));
     let tried_before = tried
         .as_deref()
@@ -784,7 +811,7 @@ fn set_up(
     // A filesystem shrunk inside its partition waits for the next start to have the partition
     // cut down; growing it back meanwhile would undo the shrink.
     let shrinking = data.is_some_and(|data| shrink_data(port, data, wanted_data));
-    if !shrinking && grow_data(port, data) {
+    if !shrinking && grow_data(port, data, wanted_data) {
         return;
     }
     let shader_cache = shader_cache();

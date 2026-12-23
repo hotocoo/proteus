@@ -5,13 +5,14 @@
 
 use std::fs::File;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(unix)]
 use vm_memory::GuestMemoryBackend;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryMmap};
 
 pub mod gpt;
+pub mod guard;
 pub mod sparse;
 
 /// Width of a fill pattern, as Android's sparse format defines it.
@@ -42,6 +43,14 @@ pub enum Source {
     Memory(Vec<u8>),
     /// A four-byte pattern repeated over the whole piece; all zeros for a hole. Never writable.
     Fill([u8; FILL_LEN]),
+    /// A whole writable file whose writes the guest can make all-or-nothing (`guard`).
+    Guarded(Arc<Mutex<guard::Guard>>),
+    /// Where the guest says so, for the `Guarded` piece it shares the guard with.
+    Control(Arc<Mutex<guard::Guard>>),
+}
+
+fn lock(guard: &Mutex<guard::Guard>) -> MutexGuard<'_, guard::Guard> {
+    guard.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Debug)]
@@ -111,6 +120,22 @@ impl Disk {
         }
     }
 
+    /// Appends the control area, `len` bytes, of a `Guarded` piece already in `other`.
+    pub fn control_of(other: &Disk, len: u64) -> Disk {
+        let mut disk = Self::default();
+        if let Some(guard) = other
+            .segments
+            .iter()
+            .find_map(|segment| match &segment.source {
+                Source::Guarded(guard) => Some(Arc::clone(guard)),
+                _ => None,
+            })
+        {
+            disk.push(len, Source::Control(guard));
+        }
+        disk
+    }
+
     /// Appends every piece of another disk.
     pub fn append(&mut self, other: Disk) {
         for segment in other.segments {
@@ -153,6 +178,7 @@ impl Disk {
                     }
                 }
                 Source::Memory(bytes) => out.write_all(bytes)?,
+                Source::Guarded(_) | Source::Control(_) => return Err(read_only()),
                 Source::File { file, offset, .. } => {
                     let mut left = segment.len;
                     let mut at = *offset;
@@ -224,6 +250,27 @@ impl Disk {
                     return Err(read_only());
                 }
                 move_file(file, *offset + within, mem, &part, direction)?;
+            } else if let Source::Guarded(guard) = &segment.source {
+                let mut guard = lock(guard);
+                if guard.holding() {
+                    for (addr, len) in part {
+                        let mut bounce = vec![0; len as usize];
+                        match direction {
+                            Direction::DiskToGuest => {
+                                guard.read(within, &mut bounce)?;
+                                mem.write_slice(&bounce, addr).map_err(io::Error::other)?;
+                            }
+                            Direction::GuestToDisk => {
+                                mem.read_slice(&mut bounce, addr)
+                                    .map_err(io::Error::other)?;
+                                guard.write(within, &bounce)?;
+                            }
+                        }
+                        within += len;
+                    }
+                } else {
+                    move_file(guard.base(), within, mem, &part, direction)?;
+                }
             } else {
                 for (guest, len) in part {
                     let count =
@@ -273,13 +320,23 @@ impl Disk {
             .iter()
             .take_while(|segment| segment.start < end)
         {
-            let Source::File {
-                file,
-                offset: file_offset,
-                writable: true,
-            } = &segment.source
-            else {
-                continue;
+            let held;
+            let (file, file_offset) = match &segment.source {
+                Source::File {
+                    file,
+                    offset,
+                    writable: true,
+                } => (file, *offset),
+                Source::Guarded(guard) => {
+                    let guard = lock(guard);
+                    // A hint, and the image must not change while writes are held.
+                    if guard.holding() {
+                        continue;
+                    }
+                    held = Arc::clone(guard.base());
+                    (&held, 0)
+                }
+                _ => continue,
             };
             let from = offset.max(segment.start) - segment.start + file_offset;
             let to = end.min(segment.start + segment.len) - segment.start + file_offset;
@@ -300,15 +357,19 @@ impl Disk {
         // Pieces often share one file, and one sync covers them all.
         let mut synced: Vec<*const File> = Vec::new();
         for segment in &self.segments {
-            if let Source::File {
-                file,
-                writable: true,
-                ..
-            } = &segment.source
-                && !synced.contains(&Arc::as_ptr(file))
-            {
-                synced.push(Arc::as_ptr(file));
-                sync(file)?;
+            let file = match &segment.source {
+                Source::File {
+                    file,
+                    writable: true,
+                    ..
+                } => Arc::clone(file),
+                // Held writes need no sync: without a commit they are dropped anyway.
+                Source::Guarded(guard) => Arc::clone(lock(guard).base()),
+                _ => continue,
+            };
+            if !synced.contains(&Arc::as_ptr(&file)) {
+                synced.push(Arc::as_ptr(&file));
+                sync(&file)?;
             }
         }
         Ok(())
@@ -365,7 +426,23 @@ fn move_held(
             }
             Ok(())
         }
-        (Source::File { .. } | Source::Fill(_), _) => Err(read_only()),
+        (Source::Control(guard), Direction::DiskToGuest) => {
+            let answer = lock(guard).answer().as_bytes();
+            let chunk: Vec<u8> = (within..within + count as u64)
+                .map(|at| answer.get(at as usize).copied().unwrap_or(0))
+                .collect();
+            mem.write_slice(&chunk, guest).map_err(io::Error::other)
+        }
+        (Source::Control(guard), Direction::GuestToDisk) => {
+            // Only the start of the area carries a command.
+            if within == 0 {
+                let mut text = vec![0; count.min(FILL_CHUNK)];
+                mem.read_slice(&mut text, guest).map_err(io::Error::other)?;
+                lock(guard).command(&text);
+            }
+            Ok(())
+        }
+        (Source::File { .. } | Source::Fill(_) | Source::Guarded(_), _) => Err(read_only()),
     }
 }
 
