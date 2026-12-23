@@ -63,11 +63,11 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   Needs a host disk that can free part of a file (APFS on a Mac, ext4 or XFS on Linux); not yet on
   Windows.
 - **Storage size, up or down, apps kept.** **Settings, Storage** goes as high as the computer's disk
-  can hold for the instance. A bigger size is grown into at the next start, on every
-  system and without Google apps: Android restarts once, and for that boot only Proteus binds its
+  can hold for the instance. A bigger size is grown into at the next start,
+  without Google apps: Android restarts once, and for that boot only Proteus binds its
   init file (kept on the instance's `/metadata`, outside verified boot) over one of the image's to
   run the grow. A writable system with an overlay keeps the hook in the overlay instead. Proven on
-  arm64 (macOS); the x86_64 check in CI has not run yet. An instance that had the writable system
+  arm64 macOS only; the x86_64 check in CI has not run yet. An instance that had the writable system
   on and has it off now grows only with it on again. A grow that is
   interrupted (crash, force quit, power cut) or fails leaves the data as it was; the first time
   after an update takes one more restart. A smaller one shrinks

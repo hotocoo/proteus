@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::thread::JoinHandle;
 
 use crate::adb;
-use crate::android::{GROW_BOOT, GROW_HOOK_CHECKED};
+use crate::android::{GROW_BOOT, GROW_HELD, GROW_HOOK_CHECKED};
 use crate::config::{
     ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
     GROW_BOOT_DIR, GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
@@ -745,7 +745,7 @@ static GROW_RESTARTED: AtomicBool = AtomicBool::new(false);
 /// Grows /data when its partition was made bigger than its filesystem, by restarting Android
 /// once so that the hook does it at boot: the one kept current in a writable system's overlay,
 /// or else one on `/metadata` that only that boot runs. Returns whether Android is restarting.
-fn grow_data(port: u16, data: Option<&Path>, wanted: Option<u64>) -> bool {
+fn grow_data(port: u16) -> bool {
     let Some(growth) = adb::output(port, GROW_PROBE)
         .ok()
         .as_deref()
@@ -764,11 +764,7 @@ fn grow_data(port: u16, data: Option<&Path>, wanted: Option<u64>) -> bool {
         GROW_HOOK_CHECKED.store(true, Ordering::Relaxed);
     }
     // A partition that waited for that check: the restart makes it bigger.
-    let waiting = data.is_some_and(|data| {
-        crate::android::has_own_system(data)
-            && std::fs::metadata(data.join(crate::android::USERDATA_FILE))
-                .is_ok_and(|image| wanted.is_some_and(|wanted| image.len() < wanted))
-    });
+    let waiting = GROW_HELD.load(Ordering::Relaxed) && GROW_HOOK_CHECKED.load(Ordering::Relaxed);
     if growth.room <= GROW_MIN_BLOCKS && !waiting {
         return false;
     }
@@ -811,7 +807,7 @@ fn set_up(
     // A filesystem shrunk inside its partition waits for the next start to have the partition
     // cut down; growing it back meanwhile would undo the shrink.
     let shrinking = data.is_some_and(|data| shrink_data(port, data, wanted_data));
-    if !shrinking && grow_data(port, data, wanted_data) {
+    if !shrinking && grow_data(port) {
         return;
     }
     let shader_cache = shader_cache();

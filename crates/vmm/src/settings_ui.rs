@@ -839,6 +839,10 @@ mod tests {
         let hint = |wanted, tools| storage_change_hint(wanted, 64, false, tools);
         assert_eq!(hint(64, (false, false)), None);
         assert_eq!(hint(128, (true, false)), Some(text::DATA_SIZE_GROWS));
+        assert_eq!(
+            storage_change_hint(128, 64, true, (true, true)),
+            Some(text::DATA_SIZE_GROWS_NEEDS_WRITABLE)
+        );
         assert_eq!(hint(128, (false, true)), Some(text::DATA_SIZE_CANNOT_GROW));
         assert_eq!(hint(32, (false, true)), Some(text::DATA_SIZE_NEEDS_RESET));
         assert_eq!(hint(32, (true, false)), Some(text::DATA_SIZE_CANNOT_SHRINK));

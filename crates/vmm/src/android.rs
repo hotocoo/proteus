@@ -152,6 +152,8 @@ const PARTITIONS: &[(&str, Contents)] = &[
 pub static GROW_BOOT: AtomicBool = AtomicBool::new(false);
 /// Set by setup once no earlier release's unguarded grow hook can run in this writable system.
 pub static GROW_HOOK_CHECKED: AtomicBool = AtomicBool::new(false);
+/// Set by assembly when the partition waits for that check, so that a restart makes it bigger.
+pub static GROW_HELD: AtomicBool = AtomicBool::new(false);
 
 /// The first-stage fstab, from the vendor's `ramdisk`, with the line that puts the grow hook's
 /// init file over one of the image's. `None` if the ramdisk has no such fstab.
@@ -580,7 +582,15 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
             Contents::Fresh { file, bytes } => fresh(&options.data.join(file), *bytes)?,
             Contents::Userdata { file } => {
                 let checked = options.writable_system && GROW_HOOK_CHECKED.load(Ordering::Relaxed);
-                userdata(&options.data.join(file), options.userdata_bytes, checked)?
+                let path = options.data.join(file);
+                // Not without the writable system: no restart could check the hook then.
+                let held = options.writable_system
+                    && !checked
+                    && has_own_system(&options.data)
+                    && std::fs::metadata(&path)
+                        .is_ok_and(|image| image.len() < options.userdata_bytes);
+                GROW_HELD.store(held, Ordering::Relaxed);
+                userdata(&path, options.userdata_bytes, checked)?
             }
             Contents::GrowControl => partitions
                 .iter()
