@@ -24,7 +24,7 @@ Usage: proteus --kernel <file> [options]
                           (init_boot.img, vendor_boot.img, super.img, vbmeta*.img)
   --data-dir <dir>        Where this Android instance keeps its data (default: <dir>/proteus-data)
   --userdata-gib <n>      Storage, in GB as Android shows it: the size the data is made with,
-                          or grown to (apps and data kept; needs --writable-system)
+                          or grown to (apps and data kept)
   --cmdline <text>        Kernel command line
   --ram-mib <n>           Guest RAM in MiB
   --vcpus <n>             Number of virtual CPUs
@@ -637,12 +637,12 @@ pub fn bad_screen_shape(name: &str) -> String {
 pub fn userdata_grown(from: u64, to: u64) -> String {
     format!("growing this instance's storage from {from} to {to} bytes")
 }
-pub const GROW_NEEDS_OVERLAY: &str = "this instance's storage was made bigger, but Android can only \
-    grow into it with the writable system set up (scripts/install-google.sh does it)";
+pub const GROW_NO_FSTAB: &str = "this Android image has no boot list Proteus can add to, so \
+    its storage cannot grow with the data kept";
 pub const GROW_TOOL_MISSING: &str = "this instance's storage was made bigger, but this release \
     has no resize.f2fs to grow Android's data with";
-pub const GROW_WAITS: &str = "Android's storage is made bigger after one more restart, so that \
-    an interruption cannot lose your data";
+pub const GROW_WAITS: &str = "this instance has its own copy of the system: its storage is made \
+    bigger after one more restart, once that copy is checked (with the writable system turned on)";
 pub const GROW_RESTART: &str = "restarting Android once to grow its storage";
 pub fn grow_result(log: &str) -> String {
     format!("growing Android's storage: {log}")
@@ -1008,11 +1008,10 @@ pub mod gui {
         kept, while Android runs; the rest is given back at the next start. Android refuses if \
         what it holds does not fit (nothing changes then).";
     pub const DATA_SIZE_GROWS: &str = "The storage grows to this size, apps and data kept, on the \
-        next start (Android restarts once to do it).";
-    pub const DATA_SIZE_GROWS_NEEDS_WRITABLE: &str = "Growing the storage with apps and data kept \
-        needs the writable system (with Google apps installed); otherwise a new size takes \
+        next start (Android restarts once or twice to do it).";
+    pub const DATA_SIZE_GROWS_NEEDS_WRITABLE: &str = "This instance had the writable system on: \
+        turn it on again to grow the storage with apps and data kept; otherwise a new size takes \
         effect after a factory reset.";
-
     pub const DATA_SIZE_CANNOT_GROW: &str = "This copy of Proteus cannot make the storage bigger \
         with apps and data kept: a new size takes effect only after a factory reset.";
     pub const DATA_SIZE_CANNOT_SHRINK: &str = "This copy of Proteus cannot make the storage \

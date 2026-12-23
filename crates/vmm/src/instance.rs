@@ -12,9 +12,8 @@ use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    GROW_SIDE_FILE, GROW_TRIED_FILE, INSTANCE_CLONE_CHUNK, INSTANCE_CLONE_MARGIN,
-    INSTANCE_CLONE_PREFIX, INSTANCE_NAME_MAX, INSTANCES_DIR, PROTEUS_HOME_VARIABLE,
-    SOCKET_PATH_MAX, home_default,
+    GROW_SIDE_FILE, INSTANCE_CLONE_CHUNK, INSTANCE_CLONE_MARGIN, INSTANCE_CLONE_PREFIX,
+    INSTANCE_NAME_MAX, INSTANCES_DIR, PROTEUS_HOME_VARIABLE, SOCKET_PATH_MAX, home_default,
 };
 use crate::copy;
 
@@ -255,6 +254,11 @@ fn check_args(args: &[String]) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Whether the instance has its own copy of the system (`android::has_own_system`).
+pub fn has_own_system(root: &Path, name: &str) -> bool {
+    folder(root, name).is_ok_and(|dir| crate::android::has_own_system(&dir.join(DATA_DIR)))
 }
 
 /// The size of an instance's Android data partition as it is now, if it has been made.
@@ -577,12 +581,8 @@ fn files_to_copy(source: &Path, inside: &Path, found: &mut Vec<PathBuf>) -> io::
                 && ([ARGS_FILE, SOCKET_FILE, LOG_FILE].contains(&name.as_str())
                     || name.starts_with(&format!("{DATA_DIR}{TRASH_SUFFIX}"))))
             || (inside == data
-                && [
-                    crate::android::DATA_LOCK_FILE,
-                    crate::android::SWAP_FILE,
-                    GROW_TRIED_FILE,
-                ]
-                .contains(&name.as_str()));
+                && [crate::android::DATA_LOCK_FILE, crate::android::SWAP_FILE]
+                    .contains(&name.as_str()));
         if skipped {
             continue;
         }
@@ -898,7 +898,7 @@ mod tests {
         disk.set_len(64 << 20).unwrap();
         disk.seek(SeekFrom::Start(32 << 20)).unwrap();
         disk.write_all(b"login").unwrap();
-        for left in ["swap.img", GROW_TRIED_FILE, "super.img.partial"] {
+        for left in ["swap.img", "super.img.partial"] {
             std::fs::write(data.join(left), "x").unwrap();
         }
         std::fs::write(root.join("a").join(LOG_FILE), "x").unwrap();
@@ -919,12 +919,7 @@ mod tests {
             before
         );
         assert!(root.join("b/keymaps/game.toml").is_file());
-        for left in [
-            "b/log",
-            "b/data/swap.img",
-            "b/data/grow-tried",
-            "b/data/super.img.partial",
-        ] {
+        for left in ["b/log", "b/data/swap.img", "b/data/super.img.partial"] {
             assert!(!root.join(left).exists(), "{left}");
         }
         let keymaps = root

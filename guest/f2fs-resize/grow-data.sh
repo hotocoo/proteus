@@ -5,7 +5,8 @@
 # and copies encrypted file contents on the disk under dm-default-key, where they live.
 # It writes in place, so a cut-short run would leave no filesystem: it runs only while the host
 # holds userdata's writes back (devices/src/disk/guard.rs), kept on success and dropped otherwise.
-tool=/product/etc/proteus/resize.f2fs
+# Beside this script: in the writable system's overlay, or on /metadata.
+tool=$(dirname "$0")/resize.f2fs
 log=/metadata/proteus-grow.log
 # The partition size (in blocks) a grow was refused at: not tried again until it changes.
 refused=/metadata/proteus-grow.refused
@@ -66,8 +67,9 @@ if [ "$answer" != armed ]; then
     mount -t f2fs -o "$opts" $dev /data || note "REMOUNT FAILED"
     exit 0
 fi
-echo y | F2FS_RAW_DEVICE=$raw F2FS_MOVED_LIST=$moved $tool $dev >> $log 2>&1
+echo y | F2FS_RAW_DEVICE=$raw F2FS_MOVED_LIST=$moved $tool $dev > $log.run 2>&1
 status=$?
+cat $log.run >> $log
 note "resize.f2fs exit $status"
 if [ -e $verify ]; then
     /system/bin/fsck.f2fs -f --dry-run $dev >> $log 2>&1
@@ -83,7 +85,8 @@ if [ $status = 0 ]; then
     note "grow $answer"
 else
     ask abort >/dev/null
-    echo $partition > $refused
+    # Only what the tool refuses itself stays refused; anything else (a full host disk) is tried again.
+    grep -qE "grow by less|not enough free space" $log.run && echo $partition > $refused
     note "Error: growing failed; the data is left as it was"
 fi
 # What was cached from the held writes is stale once they are dropped.

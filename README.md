@@ -70,9 +70,15 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   Needs a host disk that can free part of a file (APFS on a Mac, ext4 or XFS on Linux); not yet on
   Windows.
 - **Storage size, up or down, apps kept.** **Settings, Storage** goes as high as the computer's disk
-  can hold for the instance. A bigger size is grown into at the next start (this needs the writable system with Google apps, so Macs only for now). A grow that is
-  interrupted (crash, force quit, power cut) or fails leaves the data as it was; the first time
-  after an update takes one more restart. A smaller one shrinks
+  can hold for the instance. A bigger size is grown into at the next start, with or
+  without Google apps; Android restarts once or twice to do it. A grow that is interrupted (crash,
+  force quit, full disk) or fails leaves the data as it was. If the emulator is stopped in the last
+  moment of a grow, start that instance with this version or a newer one next: an older one cannot
+  finish it and would damage the data. How it works: for that one boot Proteus binds an init file
+  kept on the instance's `/metadata`, outside verified boot, over one of the image's; a writable
+  system with an overlay keeps the hook there instead. An instance that had the writable system on
+  and has it off grows only with it on again. Tried on arm64 macOS; x86_64 is checked in CI.
+  A smaller one shrinks
   Android's data while it runs, and the rest is given back at the next start. Android refuses a
   shrink its files do not fit in, and then nothing changes.
 - **Blocking ads and trackers** is yours to turn on: add a blocklist file (plain domains, hosts or

@@ -199,6 +199,45 @@ jobs:
           grep -q "^resize test passed" "$RUNNER_TEMP/resize.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" shutdown
           wait "$proteus"
+      - name: A bigger storage size is grown into, files kept
+        run: |
+          cp "$RUNNER_TEMP/guest-tools/x86_64/resize.f2fs" target/release/
+          chmod 755 target/release/resize.f2fs
+          data="$RUNNER_TEMP/data-grow"
+          a() { adb -s 127.0.0.1:5555 "$@"; }
+          # Waits until Android has booted and /data holds at least $1 KiB.
+          booted() {
+            deadline=$(( $(date +%s) + 1800 ))
+            until [ "$(a shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] &&
+              [ "$(a shell df -k /data 2>/dev/null | awk 'END{print $2}')" -ge "$1" ]; do
+              if [ "$(date +%s)" -gt "$deadline" ] || ! kill -0 "$proteus" 2>/dev/null; then
+                tail -40 "$RUNNER_TEMP/console-grow.txt"; exit 1
+              fi
+              adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+              sleep 10
+            done
+          }
+          start() {
+            target/release/proteus --kernel "$RUNNER_TEMP/kernel/kernel-x86_64" \
+              --android "$RUNNER_TEMP/image" --data-dir "$data" --userdata-gib "$1" --headless \
+              --serial --ctl "$RUNNER_TEMP/grow.sock" </dev/null >"$RUNNER_TEMP/console-grow.txt" 2>&1 &
+            proteus=$!
+          }
+          stop() { target/release/proteus ctl "$RUNNER_TEMP/grow.sock" shutdown; wait "$proteus"; }
+          sums() { a shell 'su 0 sh -c "sha256sum /data/local/tmp/kept* /data/media/0/kept*"'; }
+          start 16
+          booted 1
+          a shell 'su 0 sh -c "for i in 1 2 3 4 5 6 7 8; do dd if=/dev/urandom of=/data/local/tmp/kept\$i bs=1M count=256; dd if=/dev/urandom of=/data/media/0/kept\$i bs=1M count=64; done; sync"'
+          sums > "$RUNNER_TEMP/kept.before"
+          test "$(wc -l < "$RUNNER_TEMP/kept.before")" -eq 16
+          stop
+          start 64
+          # 40 GiB in KiB: more than the old filesystem could ever hold.
+          booted 41943040
+          sums | diff "$RUNNER_TEMP/kept.before" -
+          a shell 'su 0 cat /metadata/proteus-grow.log' | grep "grow committed"
+          stop
+          rm -rf target/release/resize.f2fs "$data"
       - name: Let this user make a virtual game controller and read it
         run: |
           sudo modprobe uinput || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe uinput; }

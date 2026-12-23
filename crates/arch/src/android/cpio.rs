@@ -1,4 +1,4 @@
-//! Writes a "newc" cpio archive, the format of a Linux initramfs.
+//! Reads and writes "newc" cpio archives, the format of a Linux initramfs.
 //!
 //! The kernel unpacks every archive in the ramdisk in order, and a later file replaces an earlier one
 //! with the same path. That lets the VMM adjust a vendor ramdisk without unpacking it: it appends a
@@ -12,6 +12,10 @@ const MODE_DIR: u32 = 0o040_755;
 const MODE_FILE: u32 = 0o100_644;
 /// Fixed part of an entry: the magic and thirteen eight-digit hexadecimal fields.
 const HEADER_LEN: usize = 110;
+const FIELD_LEN: usize = 8;
+/// Which of the thirteen fields hold the data's and the name's length.
+const SIZE_FIELD: usize = 6;
+const NAME_LEN_FIELD: usize = 11;
 
 #[derive(Default)]
 pub struct Archive {
@@ -76,6 +80,34 @@ impl Archive {
     }
 }
 
+/// What the last entry named `path` holds, in one or more archives back to back.
+pub fn find<'a>(mut bytes: &'a [u8], path: &str) -> Option<&'a [u8]> {
+    let field = |header: &[u8], index: usize| {
+        let at = MAGIC.len() + index * FIELD_LEN;
+        let text = std::str::from_utf8(&header[at..at + FIELD_LEN]).ok()?;
+        usize::from_str_radix(text, 16).ok()
+    };
+    let mut found = None;
+    loop {
+        // Archives are padded with zeros.
+        let zeros = bytes.iter().take_while(|byte| **byte == 0).count();
+        bytes = &bytes[zeros..];
+        if bytes.len() < HEADER_LEN || !bytes.starts_with(MAGIC.as_bytes()) {
+            return found;
+        }
+        let size = field(bytes, SIZE_FIELD)?;
+        let name_len = field(bytes, NAME_LEN_FIELD)?;
+        let name = bytes.get(HEADER_LEN..HEADER_LEN.checked_add(name_len)?.checked_sub(1)?)?;
+        let start = HEADER_LEN.checked_add(name_len)?.next_multiple_of(ALIGN);
+        let end = start.checked_add(size)?;
+        let data = bytes.get(start..end)?;
+        if name == path.as_bytes() {
+            found = Some(data);
+        }
+        bytes = bytes.get(end.next_multiple_of(ALIGN)..).unwrap_or_default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::{Command, Stdio};
@@ -89,6 +121,21 @@ mod tests {
             .file("first_stage_ramdisk/fstab.emu", b"line one\nline two\n")
             .file("empty", b"");
         archive.finish()
+    }
+
+    #[test]
+    fn the_last_of_a_name_is_found_across_archives() {
+        let mut later = Archive::default();
+        later.file("empty", b"now full");
+        let mut both = sample();
+        both.extend_from_slice(&[0; 8]);
+        both.extend(later.finish());
+        assert_eq!(find(&both, "empty"), Some(&b"now full"[..]));
+        assert_eq!(
+            find(&both, "first_stage_ramdisk/fstab.emu"),
+            Some(&b"line one\nline two\n"[..])
+        );
+        assert_eq!(find(&both, "missing"), None);
     }
 
     #[test]

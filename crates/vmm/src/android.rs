@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(target_arch = "aarch64")]
@@ -149,8 +150,39 @@ const PARTITIONS: &[(&str, Contents)] = &[
     (crate::config::GROW_CONTROL_PARTITION, Contents::GrowControl),
 ];
 
+/// Set by setup to have the next assembly, and only that one, start the grow hook kept on
+/// `/metadata`: a boot that fails with it is followed by one without.
+pub static GROW_BOOT: AtomicBool = AtomicBool::new(false);
+/// Set by setup once no earlier release's unguarded grow hook can run in this writable system.
+pub static GROW_HOOK_CHECKED: AtomicBool = AtomicBool::new(false);
+/// Set by assembly when the partition waits for that check, so that a restart makes it bigger.
+pub static GROW_HELD: AtomicBool = AtomicBool::new(false);
+
+/// The first-stage fstab, from the vendor's `ramdisk`, with the line that puts the grow hook's
+/// init file over one of the image's. `None` if the ramdisk has no such fstab.
+fn grow_fstab(ramdisk: &[u8], suffix: &str) -> Option<(String, Vec<u8>)> {
+    let path = format!("{NORMAL_BOOT_ROOT}/system/etc/fstab.{suffix}");
+    let mut fstab = cpio::find(&lz4::decompress(ramdisk)?, &path)?.to_vec();
+    fstab.extend_from_slice(
+        format!(
+            "\n{} {} none bind nofail,first_stage_mount\n",
+            crate::config::GROW_BOOT_RC,
+            crate::config::GROW_BOOT_TARGET
+        )
+        .as_bytes(),
+    );
+    Some((path, fstab))
+}
+
+/// Whether the data folder has its own copy of the system, which may hold a grow hook.
+pub fn has_own_system(data: &Path) -> bool {
+    data.join(OWN_COPIES[0]).exists()
+}
+
 const INIT_BOOT_IMAGE: &str = "init_boot.img";
 const VENDOR_BOOT_IMAGE: &str = "vendor_boot.img";
+
+const FSTAB_SUFFIX_KEY: &str = "androidboot.fstab_suffix";
 
 /// Bootconfig the VMM sets for every Android boot. The vendor's own bootconfig comes first and these
 /// replace any key it also sets.
@@ -160,7 +192,7 @@ const BOOTCONFIG: &[(&str, &str)] = &[
     ("androidboot.force_normal_boot", "1"),
     // Unlocked: verified boot still sets up dm-verity, but does not need a bootloader's seal.
     ("androidboot.verifiedbootstate", "orange"),
-    ("androidboot.fstab_suffix", "cf.f2fs.hctr2"),
+    (FSTAB_SUFFIX_KEY, "cf.f2fs.hctr2"),
     ("androidboot.serialno", "EMU0001"),
     // The image carries several implementations of these services and picks one by name. The ones
     // chosen here run entirely inside the guest; the image's defaults need helper programs on the host.
@@ -388,7 +420,7 @@ fn fresh(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
 /// filesystem into the new room itself, at its next boot (`guest/f2fs-resize`, installed by
 /// setup). It is cut down to `bytes` only once Android has shrunk its filesystem to fit and setup
 /// noted the size that has (`SHRUNK_FILE`); never below that, which would cut off data.
-fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
+fn userdata(path: &Path, bytes: u64, hook_checked: bool) -> Result<Disk, VmmError> {
     // A grow the last run did not finish is dropped, or its commit finished, before anything else.
     let side = path.with_file_name(crate::config::GROW_SIDE_FILE);
     guard::recover(path, &side).map_err(file_error(&side))?;
@@ -417,12 +449,8 @@ fn userdata(path: &Path, bytes: u64) -> Result<Disk, VmmError> {
         && meta.len() < bytes
     {
         // A writable system may hold an earlier release's grow hook, which grows unguarded:
-        // the partition stays as it is until setup has put this one in.
-        if path.with_file_name(OWN_COPIES[0]).exists()
-            && !path
-                .with_file_name(crate::config::GROW_GUARDED_FILE)
-                .exists()
-        {
+        // the partition stays as it is until setup has seen to that in this run.
+        if path.parent().is_some_and(has_own_system) && !hook_checked {
             log::warn!("{}", copy::GROW_WAITS);
             return guarded(path, meta.len(), side);
         }
@@ -565,7 +593,16 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
             Contents::Scratch { file, bytes } => scratch(&options.data.join(file), *bytes)?,
             Contents::Fresh { file, bytes } => fresh(&options.data.join(file), *bytes)?,
             Contents::Userdata { file } => {
-                userdata(&options.data.join(file), options.userdata_bytes)?
+                let checked = options.writable_system && GROW_HOOK_CHECKED.load(Ordering::Relaxed);
+                let path = options.data.join(file);
+                // Not without the writable system: no restart could check the hook then.
+                let held = options.writable_system
+                    && !checked
+                    && has_own_system(&options.data)
+                    && std::fs::metadata(&path)
+                        .is_ok_and(|image| image.len() < options.userdata_bytes);
+                GROW_HELD.store(held, Ordering::Relaxed);
+                userdata(&path, options.userdata_bytes, checked)?
             }
             Contents::GrowControl => partitions
                 .iter()
@@ -622,6 +659,21 @@ pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), Vm
             let at = |name: &str| [root, name].join(if root.is_empty() { "" } else { "/" });
             overlay.file(&at(FORCE_DEBUGGABLE), b"");
             overlay.file(&at(DEBUG_PROPS), props.as_bytes());
+        }
+    }
+
+    if GROW_BOOT.swap(false, Ordering::Relaxed) {
+        let mut ramdisk = vec![0u8; (vendor.ramdisk.end - vendor.ramdisk.start) as usize];
+        vendor_boot
+            .seek(SeekFrom::Start(vendor.ramdisk.start))
+            .and_then(|_| vendor_boot.read_exact(&mut ramdisk))
+            .map_err(file_error(&vendor_boot_path))?;
+        let suffix = bootconfig.iter().find(|(key, _)| key == FSTAB_SUFFIX_KEY);
+        match suffix.and_then(|(_, suffix)| grow_fstab(&ramdisk, suffix)) {
+            Some((path, fstab)) => {
+                overlay.file(&path, &fstab);
+            }
+            None => log::warn!("{}", copy::GROW_NO_FSTAB),
         }
     }
 
@@ -687,7 +739,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("proteus-grow-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let len = |path: &Path| std::fs::metadata(path).unwrap().len();
-        userdata(&path, 8 * MIB).unwrap();
+        userdata(&path, 8 * MIB, false).unwrap();
         assert_eq!(len(&path), 8 * MIB);
         std::fs::write(&path, b"kept").unwrap();
         File::options()
@@ -696,22 +748,49 @@ mod tests {
             .unwrap()
             .set_len(8 * MIB)
             .unwrap();
-        userdata(&path, 16 * MIB).unwrap();
+        userdata(&path, 16 * MIB, false).unwrap();
         assert_eq!(len(&path), 16 * MIB);
         assert_eq!(&std::fs::read(&path).unwrap()[..4], b"kept");
-        userdata(&path, 4 * MIB).unwrap();
+        userdata(&path, 4 * MIB, false).unwrap();
         assert_eq!(len(&path), 16 * MIB, "no shrink without Android's word");
         // Android shrank its filesystem to 6 MiB: a cut to 4 MiB would lose data, so none.
         let shrunk = path.with_file_name(crate::config::SHRUNK_FILE);
         std::fs::write(&shrunk, (6 * MIB).to_string()).unwrap();
-        userdata(&path, 4 * MIB).unwrap();
+        userdata(&path, 4 * MIB, false).unwrap();
         assert_eq!(len(&path), 16 * MIB, "never below the filesystem");
         // Asked for 8 MiB, which the filesystem fits in: cut, data kept, note used up.
-        userdata(&path, 8 * MIB).unwrap();
+        userdata(&path, 8 * MIB, false).unwrap();
         assert_eq!(len(&path), 8 * MIB);
         assert_eq!(&std::fs::read(&path).unwrap()[..4], b"kept");
         assert!(!shrunk.exists());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_writable_system_grows_only_once_its_hook_is_checked() {
+        let dir = std::env::temp_dir().join(format!("proteus-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(USERDATA_FILE);
+        userdata(&path, 8 * MIB, false).unwrap();
+        std::fs::write(dir.join(OWN_COPIES[0]), b"").unwrap();
+        userdata(&path, 16 * MIB, false).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 * MIB);
+        userdata(&path, 16 * MIB, true).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 16 * MIB);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_grow_boot_adds_its_line_to_the_images_fstab() {
+        let mut ramdisk = cpio::Archive::default();
+        ramdisk.file("first_stage_ramdisk/system/etc/fstab.x", b"image lines");
+        let ramdisk = lz4::stored(&ramdisk.finish());
+        let (path, fstab) = grow_fstab(&ramdisk, "x").unwrap();
+        assert_eq!(path, "first_stage_ramdisk/system/etc/fstab.x");
+        let fstab = String::from_utf8(fstab).unwrap();
+        assert!(fstab.starts_with("image lines\n"));
+        assert!(fstab.ends_with("none bind nofail,first_stage_mount\n"));
+        assert_eq!(grow_fstab(&ramdisk, "other"), None);
     }
 
     #[test]
