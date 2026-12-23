@@ -1469,6 +1469,26 @@ mod tests {
         );
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn the_capture_panel_offers_videos_and_the_last_seconds() {
+        let screen = Arc::new(crate::frames::Screen::default());
+        let controller = Controller {
+            recorder: Some(crate::record::Recorder::new(&screen, None).unwrap()),
+            ..Controller::default()
+        };
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(|_| {});
+        let mut gui = Gui::new(Arc::new(controller), notify, None, None);
+        gui.open = Some(Panel::Capture);
+        let mut harness = harness(gui);
+        harness.run();
+        harness.get_by_label(text::RECORD_GAME);
+        harness.get_by_label(text::RECORD_REPLAY);
+        harness.get_by_label(text::RECORD_CLIP);
+        assert!(harness.query_by_label(text::RECORD_SCREEN).is_none());
+        crate::style::review(&mut harness, "capture");
+    }
+
     fn harness(gui: Gui) -> egui_kittest::Harness<'static, Gui> {
         egui_kittest::Harness::builder()
             .with_size(egui::vec2(700.0, 1000.0))

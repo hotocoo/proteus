@@ -1751,6 +1751,19 @@ mod tests {
             parse("screenshot /tmp/a file.png"),
             Some(Command::Screenshot("/tmp/a file.png".into()))
         );
+        for (line, command) in [
+            (
+                "video /tmp/a game.mp4",
+                Command::Video(Some("/tmp/a game.mp4".into())),
+            ),
+            ("video stop", Command::Video(None)),
+            ("replay on", Command::Replay(true)),
+            ("replay off", Command::Replay(false)),
+            ("clip /tmp/a.mp4", Command::Clip("/tmp/a.mp4".into())),
+        ] {
+            assert_eq!(command.to_string(), line);
+            assert_eq!(parse(line), Some(command));
+        }
     }
 
     #[test]
@@ -1775,6 +1788,10 @@ mod tests {
             "pad nub 1",
             "screenshot",
             "screenrecord",
+            "video",
+            "replay",
+            "replay maybe",
+            "clip",
             "install",
             "reboot",
         ] {

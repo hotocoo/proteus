@@ -119,6 +119,7 @@ What works today, on Apple Silicon Macs (macOS 15 or later):
 - Key maps for playing with keyboard and mouse, including mouse-wheel pinch zoom.
 - Each host gamepad shows up in Android as a gamepad of its own, up to four.
 - Sound, played through this machine's default output.
+- Videos of the game with its sound (Mac only): **Capture > Record**, for as long as you like, and **Keep the last 30 seconds** with **Save last 30 seconds**. The Mac does the encoding; the MP4 goes to the Desktop. A muted emulator still records the game's sound, and the microphone is never recorded. Turning or reshaping the screen starts a second file (`-2.mp4`) and empties the 30 seconds. Linux and Windows have only Android's own recorder, without sound.
 - Microphone, for voice chat: off unless you turn it on for an instance. It is opened only while an app in Android is recording. With the current Android image recordings are broken up: in every 20 seconds there are 30 gaps of 85 ms of silence (13% of the recording), and about 200 short cuts that drop about 2 seconds of what was said in all, at 48 and at 16 kHz (measured with generated sound, not a real microphone). The cause is the image's audio service, which takes the sound in about 15% slower than it is recorded. Handing it over faster and a larger sound buffer in the guest did not help, and the size that decides it is built into the service.
 - Several instances at once, with one able to drive the others.
 - Plain Linux kernels boot too, to a shell on the serial console.
@@ -195,6 +196,9 @@ proteus ctl /tmp/proteus.sock swipe 360 1100 360 300
 proteus ctl /tmp/proteus.sock key 116                  # Linux key code; 116 is the power button
 proteus ctl /tmp/proteus.sock screenshot shot.png
 proteus ctl /tmp/proteus.sock screenrecord clip.mp4 30  # seconds, at most 180; no sound
+proteus ctl /tmp/proteus.sock video game.mp4          # with sound, until `video stop` (Mac only)
+proteus ctl /tmp/proteus.sock replay on               # keep the last 30 seconds (Mac only)
+proteus ctl /tmp/proteus.sock clip moment.mp4         # save them
 proteus ctl /tmp/proteus.sock install game.xapk        # an APK, a folder of split APKs, or .apks/.xapk
 proteus ctl /tmp/proteus.sock location 3.139 101.6869  # latitude, longitude
 proteus ctl /tmp/proteus.sock location "https://www.google.com/maps/@48.8584,2.2945,15z"  # or a geo: link
