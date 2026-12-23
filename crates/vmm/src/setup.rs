@@ -14,13 +14,16 @@ use std::thread::JoinHandle;
 
 use crate::adb;
 use crate::config::{
-    ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
-    GROW_GUARDED_FILE, GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS,
-    GROW_SCRIPT_GUEST, GROW_TOOL, GROW_TOOL_GUEST, GROW_TRIED_FILE, INSTALLED_APPS_FILE,
-    SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
+    ANON_TRIM_MAX_KIB, ANON_TRIM_MIN_KIB, BOOT_SLOW, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD,
+    CACHE_TRIM_SHARE, GROW_GUARDED_FILE, GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES,
+    GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL, GROW_TOOL_GUEST, GROW_TRIED_FILE,
+    HOST_DISK_LOW_BYTES, INSTALLED_APPS_FILE, NO_NETWORK_CHECKS, SETUP_POLL, SETUP_TIMEOUT,
+    SHADER_CACHE_BYTES, STORAGE_LOW_BYTES, STORAGE_LOW_PERCENT, SWAP_PARTITION,
+    ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::ctl::Controller;
+use crate::trouble::{self, Note};
 #[cfg(target_arch = "aarch64")]
 use arch::aarch64::layout::virtio_mmio_base;
 #[cfg(target_arch = "x86_64")]
@@ -434,6 +437,7 @@ pub fn spawn(
     reset_shape: bool,
     data: Option<PathBuf>,
     wanted_data: Option<u64>,
+    check_network: bool,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(copy::SETUP_THREAD.into())
@@ -444,6 +448,9 @@ pub fn spawn(
                 let Some(port) = booted(adb_port, &done) else {
                     return;
                 };
+                trouble::note(Note::SlowBoot, false);
+                trouble::adb_port(port);
+                let mut offline = 0;
                 set_up(
                     port,
                     keep_log_stream,
@@ -475,6 +482,7 @@ pub fn spawn(
                     }
                     if trimmed.elapsed() >= CACHE_TRIM_PERIOD {
                         trimmed = std::time::Instant::now();
+                        health(port, data.as_deref(), check_network, &mut offline);
                         for trim in [cache_trim(), cold_memory_trim()] {
                             if let Err(err) = adb::output(port, &trim) {
                                 log::debug!("{}", copy::setup_failed(&err));
@@ -507,6 +515,7 @@ fn pad_sync(present: &[bool]) -> String {
 
 /// Waits until Android has booted and gives its adb port, or `None` once `done` is set.
 fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
+    let waiting = std::time::Instant::now();
     loop {
         if done.load(Ordering::SeqCst) {
             return None;
@@ -518,7 +527,43 @@ fn booted(adb_port: &AtomicU16, done: &AtomicBool) -> Option<u16> {
         if booted {
             return Some(port);
         }
+        if port != 0 && waiting.elapsed() >= BOOT_SLOW {
+            trouble::note(Note::SlowBoot, true);
+        }
         std::thread::sleep(SETUP_POLL);
+    }
+}
+
+/// /data's free blocks, blocks and block size, then how many networks Android found to reach the
+/// internet.
+const HEALTH: &str = "stat -f -c '%a %b %S' /data; dumpsys connectivity | grep -c IS_VALIDATED";
+
+/// What the health command printed: whether storage is low, and whether there is internet.
+fn parse_health(printed: &str) -> Option<(bool, bool)> {
+    let mut words = printed.split_whitespace().map(str::parse::<u64>);
+    let mut next = || words.next()?.ok();
+    let (free, blocks, size) = (next()?, next()?, next()?);
+    let low = free * 100 < blocks * STORAGE_LOW_PERCENT && free * size < STORAGE_LOW_BYTES;
+    Some((low, next()? > 0))
+}
+
+/// Notes what is not as it should be, for the launcher to show.
+fn health(port: u16, data: Option<&Path>, check_network: bool, offline: &mut u32) {
+    match adb::output(port, HEALTH) {
+        Ok(printed) => {
+            if let Some((low, online)) = parse_health(&printed) {
+                trouble::note(Note::StorageLow, low);
+                *offline = if online { 0 } else { *offline + 1 };
+                trouble::note(
+                    Note::NoNetwork,
+                    check_network && *offline >= NO_NETWORK_CHECKS,
+                );
+            }
+        }
+        Err(err) => log::debug!("{}", copy::setup_failed(&err)),
+    }
+    if let Some(free) = data.and_then(crate::instance::free_bytes) {
+        trouble::note(Note::HostDiskLow, free < HOST_DISK_LOW_BYTES);
     }
 }
 
@@ -914,6 +959,17 @@ mod tests {
             );
         }
         assert_eq!(shrink_target(0), 0);
+    }
+
+    #[test]
+    fn a_full_storage_and_no_internet_are_read_from_what_android_printed() {
+        // As a scratch Android printed: fresh, then with its storage filled.
+        assert_eq!(
+            parse_health("1494830 1586402 4096\n1\n"),
+            Some((false, true))
+        );
+        assert_eq!(parse_health("59362 1586402 4096\n0\n"), Some((true, false)));
+        assert_eq!(parse_health("adb: closed"), None);
     }
 
     #[test]

@@ -388,20 +388,48 @@ pub fn home_default() -> Option<PathBuf> {
 pub const FOREGROUND_POLL: Duration = Duration::from_secs(1);
 /// How often the guest is asked which way up its screen is, and how long it may take to answer.
 /// Most of the monitor the window takes when it first opens, so a tall phone screen fits.
+/// An emulator that failed of something the launcher knows exits with this plus `Failure`'s number.
+pub const FAILURE_EXIT_BASE: u8 = 40;
+/// How long Android may take to start before the launcher says it is slow.
+pub const BOOT_SLOW: Duration = Duration::from_secs(5 * 60);
+/// Android's storage is almost full with under this share free and under this many bytes free.
+pub const STORAGE_LOW_PERCENT: u64 = 10;
+pub const STORAGE_LOW_BYTES: u64 = 4 << 30;
+/// This computer's disk is almost full under this many bytes free.
+pub const HOST_DISK_LOW_BYTES: u64 = 2 << 30;
+/// Checks in a row without internet before it is said: just after boot Android has not tried yet.
+pub const NO_NETWORK_CHECKS: u32 = 2;
+/// A report: its file name, how many log lines it holds, which lines, and the shortest account
+/// name that is masked wherever it appears.
+pub const REPORT_PREFIX: &str = "proteus-report-";
+pub const REPORT_EXTENSION: &str = "txt";
+pub const REPORT_LOG_LINES: usize = 200;
+pub const LOG_PREFIX: &str = "proteus";
+pub const REPORT_SKIPPED_LEVELS: [&str; 2] = ["proteus debug:", "proteus trace:"];
+pub const PANIC_MARK: &str = "panicked at";
+pub const REPORT_SHORTEST_ACCOUNT: usize = 3;
+
+/// The user's home folder, empty when the system names none.
+pub fn user_home() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+/// Where screenshots and reports are saved.
+pub fn desktop() -> PathBuf {
+    user_home().join("Desktop")
+}
+
 /// Where ⌘S saves screenshots: the Desktop, named by the time, so they never overwrite each other.
 pub fn screenshot_path() -> PathBuf {
-    const DESKTOP: &str = "Desktop";
     const PREFIX: &str = "proteus-";
     const EXTENSION: &str = "png";
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .unwrap_or_default();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    home.join(DESKTOP)
-        .join(format!("{PREFIX}{stamp}.{EXTENSION}"))
+    desktop().join(format!("{PREFIX}{stamp}.{EXTENSION}"))
 }
 /// Where ⌘S-style recordings go: beside screenshots.
 pub fn recording_path() -> PathBuf {
@@ -550,6 +578,8 @@ pub const KEYMAP_DIR_OPTION: &str = "--keymap-dir";
 /// A launcher-made instance's folder of per-app key maps, inside its own folder.
 pub const INSTANCE_KEYMAPS_DIR: &str = "keymaps";
 pub const GPU_OPTION: &str = "--gpu";
+pub const RAM_OPTION: &str = "--ram-mib";
+pub const VCPUS_OPTION: &str = "--vcpus";
 pub const DATA_DIR_OPTION: &str = "--data-dir";
 /// A data folder named only to check options; nothing is made there.
 pub const CHECK_DATA_DIR: &str = "check";
@@ -761,6 +791,8 @@ pub const ADB_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const ADB_IDLE_TIMEOUT: Duration = Duration::from_secs(240);
 /// Most bytes sent to the guest in one `adb` write.
 pub const ADB_CHUNK: usize = 64 * 1024;
+/// Opens Android's own storage screen.
+pub const STORAGE_SCREEN: &str = "am start -a android.settings.INTERNAL_STORAGE_SETTINGS";
 /// The guest's shared storage, where OBB files go.
 pub const GUEST_SHARED_STORAGE: &str = "/sdcard";
 /// Where the guest writes a screen recording before it is copied out.

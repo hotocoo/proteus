@@ -756,6 +756,69 @@ pub const CTL_RECORDING_FULL: &str =
     "the recording got longer than a macro can be; it was saved up to there";
 pub const CTL_BAD_SYNC: &str = "only input commands can be synced";
 
+/// What the launcher says when something is wrong, and what a report holds.
+pub mod trouble {
+    pub const IMAGE_MISSING: &str =
+        "The Android image folder was moved or is missing files. Choose it again.";
+    pub const KERNEL_MISSING: &str = "The kernel file that starts Android is missing.";
+    pub const BAD_KERNEL: &str = "The kernel file is not one that can start Android.";
+    pub const TOO_MUCH_MEMORY: &str = "This phone asks for more memory than it can be given.";
+    pub const TOO_MANY_CPUS: &str = "This phone asks for more CPUs than this computer has.";
+    pub const DISK_FULL: &str = "Your computer's disk is full. Free some space, then try again.";
+    pub const IN_USE: &str =
+        "This phone is already running somewhere else. Close it, then try again.";
+    pub const STOPPED: &str = "This phone stopped unexpectedly. Its apps and data are still there.";
+    pub const CRASHED: &str = "Proteus crashed while running this phone.";
+    pub const UNKNOWN: &str = "Something went wrong and Proteus does not know what. A report holds \
+        the details; it is a file on your Desktop and is not sent anywhere.";
+    pub const CPU_DRAWING: &str =
+        "This computer's GPU did not start, so Android draws slowly on the CPU.";
+    pub const SLOW_BOOT: &str = "Android is taking much longer than usual to start.";
+    pub const NO_NETWORK: &str = "Android has no internet connection.";
+    pub const STORAGE_LOW: &str = "This phone's storage is almost full.";
+    pub const HOST_DISK_LOW: &str =
+        "Your computer's disk is almost full. Android will fail if it fills up.";
+    pub const CHOOSE_IMAGE: &str = "Choose folder";
+    pub const BUILT_IN_KERNEL: &str = "Use the built-in kernel";
+    pub const LESS_MEMORY: &str = "Use normal memory";
+    pub const FEWER_CPUS: &str = "Use normal CPUs";
+    pub const TRY_AGAIN: &str = "Start again";
+    pub const WITHOUT_GPU: &str = "Turn off the GPU and start";
+    pub const RESTART: &str = "Restart";
+    pub const FREE_STORAGE: &str = "Free up space";
+    pub const SAVE_REPORT: &str = "Save report";
+    pub const STORAGE_OPENED: &str = "Android's storage screen is open in the phone's window.";
+    pub const HIDDEN_PATH: &str = "~/...";
+    pub const HIDDEN_ACCOUNT: &str = "<account>";
+
+    pub fn report_saved(path: &std::path::Path) -> String {
+        format!("Report saved as {}", path.display())
+    }
+
+    pub fn report_failed(why: &dyn std::fmt::Display) -> String {
+        format!("The report could not be saved: {why}")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn report(
+        version: &str,
+        os: &str,
+        arch: &str,
+        cpus: usize,
+        failure: &str,
+        notes: &str,
+        options: &str,
+        log: &str,
+    ) -> String {
+        format!(
+            "Proteus report. Nothing here was sent anywhere.\n\
+             version: {version}\nsystem: {os} {arch}, {cpus} CPUs\n\
+             failure: {failure}\nnotes: {notes}\n\n\
+             options:\n{options}\n\nlog (Proteus's own lines only):\n{log}\n"
+        )
+    }
+}
+
 /// What the window's controls say.
 pub mod gui {
     use std::path::Path;

@@ -17,7 +17,7 @@ use crate::copy::gui as text;
 use crate::painter::Painter;
 use crate::settings_ui::{Action, Form};
 use crate::style::{self, Pick, icons::Icon};
-use crate::{copy, image_download, instance, update};
+use crate::{copy, image_download, instance, trouble, update};
 
 /// One instance as the list shows it.
 #[derive(Default)]
@@ -90,6 +90,8 @@ struct Launcher {
     view: usize,
     /// The page the left column has open.
     page: Page,
+    /// What failed or is not as it should be, per instance.
+    watch: trouble::Watch,
 }
 
 /// The launcher's pages, as its left column lists them.
@@ -262,13 +264,34 @@ impl Launcher {
             return;
         }
         self.listed_at = Some(Instant::now());
-        // Waiting on an ended program also lets the system forget it.
-        self.started
-            .retain(|_, child| matches!(child.try_wait(), Ok(None)));
         let Ok(root) = instance::root() else {
             return;
         };
+        // Waiting on an ended program also lets the system forget it.
+        let mut ended = Vec::new();
+        self.started.retain(|name, child| match child.try_wait() {
+            Ok(Some(status)) => {
+                ended.push((name.clone(), status));
+                false
+            }
+            waited => waited.is_ok(),
+        });
+        for (name, status) in ended {
+            if self.watch.ended(&root, &name, status) {
+                // Shown beside the list; "Starting" is no longer true.
+                self.status.clear();
+                self.selected = Some(name);
+            }
+        }
         let listed = instance::list(&root).unwrap_or_default();
+        let mut due = Vec::new();
+        for (name, running) in &listed {
+            let ours = self.started.contains_key(name);
+            self.watch.look(&root, name, *running, ours);
+            if self.watch.due(name, !running && !ours) {
+                due.push(name.clone());
+            }
+        }
         self.entries = listed
             .into_iter()
             .map(|(name, running)| {
@@ -296,6 +319,61 @@ impl Launcher {
         if self.new.name.is_empty() {
             self.new.name = free_name(&self.entries);
         }
+        for name in due {
+            self.status = self.start(&name);
+        }
+    }
+
+    /// Does what the button beside a problem of the instance `name` offers.
+    fn fix(&mut self, name: &str, fix: trouble::Fix) {
+        use trouble::Fix;
+        let root = match instance::root() {
+            Ok(root) => root,
+            Err(err) => {
+                self.status = err.to_string();
+                return;
+            }
+        };
+        match fix {
+            Fix::ChooseImage => {
+                self.act(name, Act::Settings);
+                return;
+            }
+            Fix::Report => {
+                self.status = match self.watch.report(&root, name, &config::desktop()) {
+                    Ok(path) => copy::trouble::report_saved(&path),
+                    Err(err) => copy::trouble::report_failed(&err),
+                };
+            }
+            Fix::FreeStorage => {
+                self.status = match guest_shell(name, config::STORAGE_SCREEN) {
+                    Ok(_) => copy::trouble::STORAGE_OPENED.to_owned(),
+                    Err(why) => why,
+                };
+            }
+            Fix::Restart => {
+                self.status = stop(name);
+                self.watch.restart(name);
+            }
+            Fix::ForceRestart => {
+                self.status = match guest_stop(name) {
+                    Ok(()) => text::stopping(name),
+                    Err(why) => why,
+                };
+                self.watch.restart(name);
+            }
+            Fix::Start
+            | Fix::BuiltInKernel
+            | Fix::LessMemory
+            | Fix::FewerCpus
+            | Fix::WithoutGpu => {
+                self.status = match trouble::apply(&root, name, fix) {
+                    Ok(()) => self.start(name),
+                    Err(err) => err.to_string(),
+                };
+            }
+        }
+        self.listed_at = None;
     }
 
     fn ui(&mut self, ui: &mut Ui) {
@@ -715,6 +793,17 @@ impl Launcher {
                 });
             });
             ui.add_space(tune::GAP);
+            let args = instance::root()
+                .and_then(|root| instance::args(&root, &entry.name))
+                .unwrap_or_default();
+            let problems = self.watch.problems(&entry.name, entry.running, &args);
+            if let Some(fix) = trouble::show(ui, &problems) {
+                act = Some((entry.name.clone(), Act::Fix(fix)));
+            }
+            let adb_port = match self.watch.adb_port(&entry.name) {
+                Some(port) if entry.running => port,
+                _ => entry.adb_port,
+            };
             let image = if entry.image.is_empty() {
                 text::NO_IMAGE.to_owned()
             } else {
@@ -735,7 +824,7 @@ impl Launcher {
                         false,
                     ),
                     (text::GRAPHICS, graphics.to_owned(), false),
-                    (text::ADB, text::adb_address(entry.adb_port), true),
+                    (text::ADB, text::adb_address(adb_port), true),
                 ],
             );
             let name = entry.name.clone();
@@ -928,6 +1017,7 @@ impl Launcher {
                 self.adding_google = Some((name.to_owned(), job));
             }
             Act::PlayProtect => self.ask_play_protect(name, Ask::DeviceId),
+            Act::Fix(fix) => self.fix(name, fix),
         }
     }
 
@@ -1147,6 +1237,9 @@ impl Launcher {
 
     /// Starts `name` and keeps hold of its program; gives the status line.
     fn start(&mut self, name: &str) -> String {
+        if let Ok(root) = instance::root() {
+            self.watch.starting(&root, name);
+        }
         match start(name) {
             Ok(child) => {
                 self.started.insert(name.to_owned(), child);
@@ -1155,6 +1248,16 @@ impl Launcher {
             Err(why) => why,
         }
     }
+}
+
+/// Turns the instance's machine off at once; answers straight away.
+fn guest_stop(name: &str) -> Result<(), String> {
+    let socket = instance::root()
+        .and_then(|root| instance::socket(&root, name))
+        .map_err(|err| err.to_string())?;
+    crate::ctl::request(&socket, crate::ctl::WORD_STOP, &mut std::io::sink())
+        .map(drop)
+        .map_err(|err| copy::file(&socket, &err))
 }
 
 /// Asks the instance to shut down. The answer only comes once it has, which can take a while, so
@@ -1169,6 +1272,7 @@ enum Act {
     Duplicate,
     AddGoogle,
     PlayProtect,
+    Fix(trouble::Fix),
 }
 
 /// The left column's pages, under their headings.
@@ -1552,6 +1656,7 @@ pub fn run() -> Result<(), String> {
         search: String::new(),
         view: 0,
         page: Page::Instances,
+        watch: trouble::Watch::default(),
     };
     let ran = event_loop.run_app(&mut launcher);
     launcher.window = None;
@@ -1593,6 +1698,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -1642,6 +1748,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(
@@ -1721,6 +1828,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(
@@ -1767,6 +1875,22 @@ mod tests {
         crate::style::review(&mut harness, "launcher-settings");
         harness.state_mut().form = None;
         std::fs::remove_dir_all(&root).unwrap();
+        // As the state files say: one that failed, one that runs but not as it should.
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, state) in [
+            ("phone", "failed 40"),
+            ("android", "up\ncpu-drawing\nstorage-low"),
+        ] {
+            instance::create(&root, name, &args, std::path::Path::new("/")).unwrap();
+            std::fs::write(instance::state(&root, name).unwrap(), state).unwrap();
+        }
+        let watch = &mut harness.state_mut().watch;
+        watch.look(&root, "phone", false, false);
+        watch.look(&root, "android", true, false);
+        std::fs::remove_dir_all(&root).unwrap();
+        crate::style::review(&mut harness, "launcher-failed");
+        harness.state_mut().selected = Some("android".to_owned());
+        crate::style::review(&mut harness, "launcher-warnings");
         harness.state_mut().entries.clear();
         crate::style::review(&mut harness, "launcher-empty");
     }
@@ -1805,6 +1929,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 2400.0))
@@ -1852,6 +1977,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         const HEIGHT: f32 = 900.0;
         let mut harness = egui_kittest::Harness::builder()
@@ -1947,6 +2073,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))
@@ -1994,6 +2121,7 @@ mod tests {
             search: String::new(),
             view: 0,
             page: Page::Instances,
+            watch: Default::default(),
         };
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(720.0, 900.0))

@@ -25,6 +25,8 @@ const TRASH_SUFFIX: &str = ".trash-";
 const SOCKET_FILE: &str = "ctl.sock";
 /// What an instance started from the launcher printed in its latest run.
 const LOG_FILE: &str = "log";
+/// What the running emulator says about itself; see `trouble`.
+const STATE_FILE: &str = "state";
 /// Options an instance sets for itself; they cannot be given when it is created.
 const OWN_OPTIONS: [&str; 2] = ["--data-dir", "--ctl"];
 const YES: &str = "y";
@@ -147,6 +149,10 @@ pub fn log(root: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 /// The control socket of an instance.
+pub fn state(root: &Path, name: &str) -> io::Result<PathBuf> {
+    Ok(folder(root, name)?.join(STATE_FILE))
+}
+
 pub fn socket(root: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(folder(root, name)?.join(SOCKET_FILE))
 }
@@ -308,7 +314,7 @@ fn held_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
 const STAT_BLOCK: u64 = 512;
 
 /// Free bytes an unprivileged user can write on the disk holding `dir`.
-fn free_bytes(dir: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -574,7 +580,7 @@ fn files_to_copy(source: &Path, inside: &Path, found: &mut Vec<PathBuf>) -> io::
         let data = Path::new(DATA_DIR);
         let skipped = name.ends_with(PARTIAL_SUFFIX)
             || (inside.as_os_str().is_empty()
-                && ([ARGS_FILE, SOCKET_FILE, LOG_FILE].contains(&name.as_str())
+                && ([ARGS_FILE, SOCKET_FILE, LOG_FILE, STATE_FILE].contains(&name.as_str())
                     || name.starts_with(&format!("{DATA_DIR}{TRASH_SUFFIX}"))))
             || (inside == data
                 && [
