@@ -504,7 +504,8 @@ pub mod tests {
                 let body = &body[..body.len().min(most)];
                 count.fetch_add(body.len(), Ordering::SeqCst);
                 let _ = stream.write_all(body);
-                let _ = stream.flush();
+                // Hangs up, then waits for the other side to have it all.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
                 let _ = stream.read(&mut [0]);
             }
         });
