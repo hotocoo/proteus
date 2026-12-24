@@ -380,9 +380,6 @@ pub struct Gui {
     /// The name typed for a new layout.
     new_layout: String,
     capture: Capture,
-    /// What to say when the video under way is saved.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    video_saved: String,
     form: Option<Form>,
     save_as: String,
 }
@@ -453,8 +450,6 @@ impl Gui {
             capture: Capture {
                 seconds: config::CAPTURE_DEFAULT_SECONDS,
             },
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            video_saved: String::new(),
             form: None,
             save_as: String::new(),
         }
@@ -1207,17 +1202,13 @@ impl Gui {
         let Some(recorder) = self.controller.recorder.clone() else {
             return false;
         };
-        let saved = |path: std::path::PathBuf, command: fn(std::path::PathBuf) -> Command| {
-            (text::saved(&path), command(path))
-        };
         if recorder.recording() {
             if ui.button(text::RECORD_STOP).clicked() {
-                let done = self.video_saved.clone();
+                let done = text::saved(&recorder.path());
                 self.spawn(Command::Video(None), done);
             }
         } else if ui.button(text::RECORD_GAME).clicked() {
-            let (done, command) = saved(config::recording_path(), |p| Command::Video(Some(p)));
-            self.video_saved = done;
+            let command = Command::Video(Some(config::recording_path()));
             self.spawn(command, text::RECORD_UNDERWAY.to_owned());
         }
         ui.separator();
@@ -1227,8 +1218,9 @@ impl Gui {
         }
         let clip = egui::Button::new(text::RECORD_CLIP);
         if ui.add_enabled(recorder.replay(), clip).clicked() {
-            let (done, command) = saved(config::recording_path(), Command::Clip);
-            self.spawn(command, done);
+            let path = config::recording_path();
+            let done = text::saved(&path);
+            self.spawn(Command::Clip(path), done);
         }
         ui.label(text::RECORD_GAME_HINT);
         true

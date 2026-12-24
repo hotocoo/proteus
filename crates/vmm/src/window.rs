@@ -2095,6 +2095,11 @@ fn quit_guarded() {
     let controller = QUITTING.lock().ok().and_then(|mut held| held.take());
     if let Some(controller) = controller {
         controller.shut_down();
+        // The process ends before the session is dropped, which would close a video under way.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(recorder) = &controller.recorder {
+            recorder.shutdown();
+        }
         // SAFETY: ends the process at once; nothing after this needs to run.
         unsafe { libc::_exit(0) };
     }

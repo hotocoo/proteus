@@ -163,6 +163,70 @@ fn a_video_a_clip_and_a_change_of_shape_give_files_that_play() {
     }
 }
 
+/// Drives the real encoder too.
+#[test]
+fn a_pause_is_left_out_with_the_sound_in_step_and_what_is_asked_meanwhile_is_done() {
+    if std::env::var_os("PROTEUS_SKIP_HV_TESTS").is_some() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("proteus-record-pause-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // One of its own, as the other tests run beside this one.
+    let pause: &'static Pause = Box::leak(Box::default());
+    pause.machine(Some(Arc::new(|| {})));
+    let screen = Arc::new(Screen::default());
+    let recorder = Recorder::pausing_with(&screen, None, pause).unwrap();
+    let mut sound = recorder.tap(Box::new(Silence::default()));
+    let (video, clip) = (dir.join("video.mp4"), dir.join("clip.mp4"));
+    play(&screen, &mut sound, (320, 240), 1);
+
+    // Stopped before anything came: said, and no empty file.
+    assert!(pause.pause(|| 0));
+    recorder.record(&video).unwrap();
+    assert_eq!(recorder.stop().unwrap_err(), copy::RECORD_NOTHING);
+    assert!(!video.exists());
+    assert!(pause.resume(|| 0));
+
+    recorder.set_replay(true).unwrap();
+    recorder.record(&video).unwrap();
+    assert_eq!(recorder.path(), video);
+    play(&screen, &mut sound, (320, 240), 3);
+    assert!(pause.pause(|| 0));
+    thread::sleep(Duration::from_secs(3));
+    assert!(pause.resume(|| 0));
+    play(&screen, &mut sound, (320, 240), 3);
+    assert!(pause.pause(|| 0));
+    recorder.stop().unwrap();
+    recorder.save_clip(&clip).unwrap();
+    // Asked for again: still there.
+    recorder.save_clip(&clip).unwrap();
+    assert!(pause.resume(|| 0));
+    recorder.shutdown();
+
+    for path in [&video, &clip] {
+        let Some(streams) = probe(path, "stream=duration") else {
+            return;
+        };
+        let lengths: Vec<f64> = streams.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(lengths.len(), 2, "{streams}");
+        for length in lengths {
+            assert!((5.5..6.7).contains(&length), "{path:?}: {streams}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_new_part_never_takes_the_place_of_an_earlier_file() {
+    let dir = std::env::temp_dir().join(format!("proteus-parts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.mp4");
+    std::fs::write(dir.join("a-2.mp4"), "mine").unwrap();
+    assert_eq!(next_part(&path, 1).unwrap().0, 3);
+    assert_eq!(std::fs::read(dir.join("a-2.mp4")).unwrap(), b"mine");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_file_that_cannot_grow_keeps_the_whole_pieces_it_has() {
     let path = std::env::temp_dir().join(format!("proteus-full-{}", std::process::id()));

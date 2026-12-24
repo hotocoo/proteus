@@ -581,6 +581,8 @@ pub const RECORD_NOTHING_SHOWN: &str = "Android has not shown anything yet";
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const RECORD_NO_REPLAY: &str = "keeping the last 30 seconds is off (replay on)";
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RECORD_NOTHING: &str = "nothing was recorded, so there is no video";
+
 pub const RECORD_NOTHING_YET: &str = "nothing has been kept yet; try again in a moment";
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

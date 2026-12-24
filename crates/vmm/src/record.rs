@@ -28,7 +28,7 @@ use devices::virtio::snd::{AudioSink, CHANNELS, SAMPLE_RATE};
 use crate::config;
 use crate::copy;
 use crate::frames::{Screen, channel_order};
-use crate::pause::PAUSE;
+use crate::pause::{PAUSE, Pause};
 use crate::shared::lock;
 use writer::{Segment, Writer};
 
@@ -64,6 +64,9 @@ pub struct Recorder {
     flags: Arc<Flags>,
     /// Told when a recording ends by itself.
     problem: Arc<Mutex<Option<Listener>>>,
+    /// The file of the latest recording.
+    path: Mutex<PathBuf>,
+    pause: &'static Pause,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -71,6 +74,14 @@ impl Recorder {
     /// Records `screen`. With `remember`, replay is on if that file exists, and turning it on or
     /// off keeps the file in step, so it stays that way for the instance.
     pub fn new(screen: &Arc<Screen>, remember: Option<PathBuf>) -> std::io::Result<Arc<Self>> {
+        Self::pausing_with(screen, remember, &PAUSE)
+    }
+
+    fn pausing_with(
+        screen: &Arc<Screen>,
+        remember: Option<PathBuf>,
+        pause: &'static Pause,
+    ) -> std::io::Result<Arc<Self>> {
         let (send, receive) = mpsc::channel();
         let flags = Arc::new(Flags::default());
         let replay = remember.as_ref().is_some_and(|path| path.exists());
@@ -89,11 +100,12 @@ impl Recorder {
                     problem: telling,
                     remember,
                     encoder: None,
+                    header: None,
                     recording: None,
                     ring: Ring::default(),
                     clips: Vec::new(),
                     resize: None,
-                    frozen: None,
+                    pause,
                 }
                 .run(&receive);
             })?;
@@ -107,6 +119,8 @@ impl Recorder {
             send,
             flags,
             problem,
+            path: Mutex::default(),
+            pause,
             thread: Mutex::new(Some(thread)),
         }))
     }
@@ -136,7 +150,14 @@ impl Recorder {
 
     /// Starts recording into `path`.
     pub fn record(&self, path: &Path) -> Result<(), String> {
-        self.ask(|answer| Message::Record(path.to_owned(), answer))
+        self.ask(|answer| Message::Record(path.to_owned(), answer))?;
+        path.clone_into(&mut lock(&self.path));
+        Ok(())
+    }
+
+    /// The file of the recording under way, or of the last one.
+    pub fn path(&self) -> PathBuf {
+        lock(&self.path).clone()
     }
 
     /// Ends the recording; returns once the file is closed.
@@ -189,7 +210,7 @@ impl AudioSink for Tap {
             let _ = self
                 .recorder
                 .send
-                .send(Message::Audio(frames.to_vec(), Instant::now()));
+                .send(Message::Audio(frames.to_vec(), self.recorder.pause.now()));
         }
         self.sink.play(frames);
     }
@@ -243,12 +264,16 @@ struct Output {
 
 impl Output {
     fn create(path: &Path) -> std::io::Result<Self> {
-        Ok(Self {
-            file: File::create(path)?,
+        File::create(path).map(Self::new)
+    }
+
+    fn new(file: File) -> Self {
+        Self {
+            file,
             length: 0,
             scales: Vec::new(),
             from: None,
-        })
+        }
     }
 
     fn append(&mut self, piece: &[u8]) -> std::io::Result<()> {
@@ -293,12 +318,23 @@ fn part_path(path: &Path, part: u32) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Begins the part after `part`, under the first number that no earlier recording took.
+fn next_part(path: &Path, mut part: u32) -> std::io::Result<(u32, Output)> {
+    loop {
+        part += 1;
+        match File::create_new(part_path(path, part)) {
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|file| (part, Output::new(file))),
+        }
+    }
+}
+
 struct Encoder {
     writer: Writer,
     size: (u32, u32),
+    /// By the clock that stands still with the guest, as are all moments here: the time it is
+    /// paused is left out of the video.
     start: Instant,
-    /// The MP4 header, once the writer has given it.
-    header: Option<Arc<Vec<u8>>>,
     /// How far the pieces received reach, in seconds since `start`.
     reached: f64,
     /// When the last picture was appended.
@@ -336,9 +372,9 @@ impl Encoder {
 
     /// Fills the track while the guest says nothing, staying a little behind so that sound on its
     /// way still finds its place.
-    fn keep_up(&mut self) {
+    fn keep_up(&mut self, now: Instant) {
         let gap = samples_in(config::RECORD_AUDIO_SLACK);
-        let want = self.samples(Instant::now());
+        let want = self.samples(now);
         if want > self.sound + 2 * gap {
             self.silence(want - gap - self.sound);
         }
@@ -398,14 +434,15 @@ struct Worker {
     problem: Arc<Mutex<Option<Listener>>>,
     remember: Option<PathBuf>,
     encoder: Option<Encoder>,
+    /// The MP4 header of the pieces in `ring`, once the writer has given it.
+    header: Option<Arc<Vec<u8>>>,
     recording: Option<Recording>,
     ring: Ring,
     /// Clips waiting for the second under way, with the moment the pieces must reach.
     clips: Vec<(f64, PathBuf, Answer)>,
     /// A new picture size, and since when it has been that.
     resize: Option<((u32, u32), Instant)>,
-    /// Since when the guest is paused: that time is left out of the video.
-    frozen: Option<Instant>,
+    pause: &'static Pause,
 }
 
 impl Worker {
@@ -449,15 +486,27 @@ impl Worker {
         }
         self.feed();
         self.collect();
+        if self.pause.paused() {
+            self.settle_paused();
+        }
         true
+    }
+
+    /// Nothing more comes while the guest is paused, so whoever waits gets what there is. The
+    /// last second is still in the encoder: it is ended for it, unless a recording goes on.
+    fn settle_paused(&mut self) {
+        let stopping = self.recording.as_ref().map(|r| r.stopping.is_some());
+        if stopping == Some(false) {
+            self.settle(f64::INFINITY);
+        } else if stopping == Some(true) || !self.clips.is_empty() {
+            self.finish();
+        }
     }
 
     /// Now, in the encoder's time: pieces that reach it hold all that has happened.
     fn so_far(&self) -> f64 {
         match &self.encoder {
-            // Nothing more comes while the guest is paused: what there is will do.
-            Some(encoder) if self.frozen.is_some() => encoder.reached,
-            Some(encoder) => encoder.start.elapsed().as_secs_f64(),
+            Some(encoder) => (self.pause.now() - encoder.start).as_secs_f64(),
             None => 0.0,
         }
     }
@@ -470,7 +519,7 @@ impl Worker {
             return Err(copy::RECORD_NOTHING_SHOWN.to_owned());
         }
         let mut out = Output::create(&path).map_err(|err| copy::file(&path, &err))?;
-        if let Some(header) = self.encoder.as_ref().and_then(|e| e.header.as_ref()) {
+        if let (Some(_), Some(header)) = (&self.encoder, &self.header) {
             out.append(header).map_err(|err| copy::file(&path, &err))?;
         }
         self.recording = Some(Recording {
@@ -487,8 +536,10 @@ impl Worker {
     fn stop(&mut self, answer: Answer) {
         let until = self.so_far();
         match &mut self.recording {
-            Some(recording) => recording.stopping = Some((until, answer)),
-            None => {
+            Some(recording) if recording.stopping.is_none() => {
+                recording.stopping = Some((until, answer));
+            }
+            _ => {
                 let _ = answer.send(Err(copy::RECORD_NOT_RECORDING.to_owned()));
                 return;
             }
@@ -523,26 +574,12 @@ impl Worker {
         kept.map_err(|err| copy::file(path, &err))
     }
 
-    /// Notes whether the guest is `paused` now; as it goes on, the video goes on where it was.
-    fn freeze(&mut self, paused: bool) {
-        if paused {
-            self.frozen.get_or_insert_with(Instant::now);
-        } else if let Some(since) = self.frozen.take()
-            && let Some(encoder) = &mut self.encoder
-        {
-            encoder.start += since.elapsed();
-        }
-    }
-
     /// Gives the writer the newest frame, or the last one again if the screen has stood still.
     fn feed(&mut self) {
-        if !self.flags.feeding.load(Ordering::SeqCst) {
+        if !self.flags.feeding.load(Ordering::SeqCst) || self.pause.paused() {
             return;
         }
-        self.freeze(PAUSE.paused());
-        if self.frozen.is_some() {
-            return;
-        }
+        let now = self.pause.now();
         let Some(held) = self.screen.hold_latest() else {
             return;
         };
@@ -569,12 +606,13 @@ impl Worker {
         if self.encoder.is_none() {
             match Writer::new(size) {
                 Ok(writer) => {
-                    let now = Instant::now();
+                    // Its time begins at zero again, so older pieces do not go with its own.
+                    self.ring.clear();
+                    self.header = None;
                     self.encoder = Some(Encoder {
                         writer,
                         size,
                         start: now,
-                        header: None,
                         reached: 0.0,
                         // Due at once.
                         pictured: now - config::RECORD_STILL_FRAME,
@@ -587,12 +625,14 @@ impl Worker {
         let Some(encoder) = &mut self.encoder else {
             return;
         };
-        encoder.keep_up();
-        let since = encoder.pictured.elapsed();
+        // Sound still waiting here has its own place, which silence must not take.
+        if self.flags.queued.load(Ordering::Relaxed) == 0 {
+            encoder.keep_up(now);
+        }
+        let since = now - encoder.pictured;
         let fresh = encoder.size == size
             && since >= config::RECORD_FRAME_SPACING
             && encoder.writer.newer(held.serial());
-        let now = Instant::now();
         let at = now - encoder.start;
         if fresh {
             held.with(|frame, _| {
@@ -622,10 +662,10 @@ impl Worker {
                 Segment::Second(bytes) => (Arc::new(bytes), false),
             };
             if header {
-                encoder.header = Some(Arc::clone(&piece));
+                self.header = Some(Arc::clone(&piece));
             } else {
                 // A piece runs for about `RECORD_PIECE` from where it says it begins.
-                let scales = encoder.header.as_deref().map(|h| mp4::timescales(h));
+                let scales = self.header.as_deref().map(|h| mp4::timescales(h));
                 if let Some(start) = mp4::start(&piece, &scales.unwrap_or_default()) {
                     encoder.reached = start + config::RECORD_PIECE.as_secs_f64();
                 }
@@ -675,8 +715,7 @@ impl Worker {
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {
-        let header = self.encoder.as_ref().and_then(|e| e.header.as_ref());
-        let (Some(header), false) = (header, self.ring.seconds.is_empty()) else {
+        let (Some(header), false) = (&self.header, self.ring.seconds.is_empty()) else {
             return Err(copy::RECORD_NOTHING_YET.to_owned());
         };
         // Written beside the target and moved over it once whole.
@@ -702,7 +741,13 @@ impl Worker {
             return;
         };
         self.flags.recording.store(false, Ordering::SeqCst);
-        match (recording.stopping, why) {
+        // Stopped before a picture came: no empty file is left, and none is called saved.
+        let empty = recording.out.from.is_none();
+        if empty {
+            let _ = std::fs::remove_file(part_path(&recording.path, recording.part));
+        }
+        let nothing = (empty && recording.part == 1).then(|| copy::RECORD_NOTHING.to_owned());
+        match (recording.stopping, why.or(nothing)) {
             (Some((_, answer)), why) => {
                 let _ = answer.send(why.map_or(Ok(()), Err));
             }
@@ -763,12 +808,10 @@ impl Worker {
         self.settle(f64::INFINITY);
         self.ring.clear();
         if let Some(recording) = &mut self.recording {
-            recording.part += 1;
-            let path = part_path(&recording.path, recording.part);
-            match Output::create(&path) {
-                Ok(out) => recording.out = out,
+            match next_part(&recording.path, recording.part) {
+                Ok((part, out)) => (recording.part, recording.out) = (part, out),
                 Err(err) => {
-                    let why = copy::record_write_failed(&path, &err);
+                    let why = copy::record_write_failed(&recording.path, &err);
                     self.end_recording(Some(why));
                 }
             }
