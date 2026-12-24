@@ -707,7 +707,12 @@ impl Gui {
             *seen = (self.status.clone(), Instant::now());
         }
         let reading = config::STATUS_SHOWN_PER_CHARACTER * self.status.chars().count() as u32;
-        let left = (config::STATUS_SHOWN + reading).checked_sub(seen.1.elapsed())?;
+        let left = if lock(&self.adding).is_some() {
+            // Files on their way can take minutes: said until they are there.
+            config::STATUS_SHOWN
+        } else {
+            (config::STATUS_SHOWN + reading).checked_sub(seen.1.elapsed())?
+        };
         (!self.status.is_empty()).then_some((self.status.as_str(), left))
     }
 
@@ -1603,6 +1608,15 @@ mod tests {
             "{}",
             gui.status
         );
+        // Said for as long as files are on their way, however long that is.
+        let long_ago = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(600))
+            .unwrap();
+        *gui.status_seen.borrow_mut() = (gui.status.clone(), long_ago);
+        assert!(gui.status().is_none());
+        *lock(&gui.adding) = Some(VecDeque::new());
+        assert!(gui.status().is_some());
+        *lock(&gui.adding) = None;
         // The thread is done, so the next drop starts one of its own.
         gui.add_files(vec!["c.jpg".into()]);
         gui.notice(said.recv().unwrap());
