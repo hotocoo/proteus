@@ -169,7 +169,12 @@ Window shortcuts (⌘ on a Mac, Ctrl+Alt on Linux):
 | ⌘↑ / ⌘↓ | Volume up / down |
 | ⌘← / ⌘→ | Turn the device a quarter turn (Android follows when auto-rotate is on) |
 | ⌘S | Screenshot, saved on the Desktop |
+| ⌘C / ⌘V | Copy the text copied in Android to this computer / paste this computer's text into Android |
 | ⌘F | Full screen and back; on a Mac full screen turns on Game Mode, which puts the game first for the GPU and CPU, and a 144 Hz monitor runs at 120 Hz so 60 fps moves evenly |
+
+Copy and Paste (also buttons beside the screen) move text only when pressed. Copy takes what is
+already on Android's clipboard, up to 16 KB, so copy it in Android first; reading it is tried on
+Android 17 only.
 
 Useful options (`proteus --help` lists all of them):
 

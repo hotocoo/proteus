@@ -191,6 +191,17 @@ pub const CAMERA: Icon = &[
     },
 ];
 
+pub const COPY: Icon = &[
+    Part::Line(&[
+        [9.0, 8.5],
+        [19.0, 8.5],
+        [19.0, 21.0],
+        [9.0, 21.0],
+        [9.0, 8.5],
+    ]),
+    Part::Line(&[[5.0, 15.5], [5.0, 3.0], [15.0, 3.0], [15.0, 5.5]]),
+];
+
 pub const CLIPBOARD: Icon = &[
     Part::Line(&[
         [8.0, 5.5],

@@ -5,6 +5,7 @@
 //! frame is turned and scaled) is a plain function with tests, because the rest can only be checked
 //! by eye.
 
+use egui::text_selection::LabelSelectionState;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -57,6 +58,8 @@ pub enum Notice {
     Rotated(u8),
     /// A line for the status bar, from work that finished.
     Status(String),
+    /// The text of Android's clipboard, which the player asked for. Never to be logged.
+    Copied(String),
     /// The apps installed in the guest.
     Packages(Vec<String>),
     /// A request from the control socket that only the window can carry out.
@@ -149,6 +152,8 @@ enum Shortcut {
     Fullscreen,
     /// Use the next layout of the app in front's key maps.
     NextLayout,
+    /// Put Android's clipboard on the host's.
+    Copy,
     /// Type the host's clipboard into Android.
     Paste,
 }
@@ -182,6 +187,7 @@ fn shortcut(key: KeyCode, shift: bool) -> Option<Shortcut> {
         KeyCode::Backslash => Shortcut::Toolbar,
         KeyCode::KeyL => Shortcut::NextLayout,
         KeyCode::KeyF => Shortcut::Fullscreen,
+        KeyCode::KeyC => Shortcut::Copy,
         KeyCode::KeyV => Shortcut::Paste,
         _ => return None,
     })
@@ -1488,6 +1494,16 @@ impl App {
                 self.send(Command::Rotate([0.0, 0.0, degrees]));
             }
             Shortcut::Screenshot => self.gui.screenshot(),
+            // Text selected in the controls is egui's own to copy.
+            Shortcut::Copy => {
+                let selected = self.shown.as_ref().and_then(|shown| {
+                    let ctx = &shown.painter.ctx;
+                    ctx.with_plugin(|labels: &mut LabelSelectionState| labels.has_selection())
+                });
+                if selected != Some(true) {
+                    self.gui.copy();
+                }
+            }
             Shortcut::Paste => {
                 let text = self.shown.as_mut().and_then(|s| s.painter.clipboard_text());
                 self.gui.paste(text);
@@ -1846,6 +1862,13 @@ impl ApplicationHandler<Notice> for App {
             Notice::Typing(typing) => self.set_typing(typing),
             Notice::Rotated(turns) => self.rotated(turns),
             notice @ (Notice::Status(_) | Notice::Packages(_)) => self.gui.notice(notice),
+            Notice::Copied(text) => {
+                if let Some(shown) = self.shown.as_mut() {
+                    shown.painter.set_clipboard_text(text);
+                    self.gui.set_status(copy::gui::COPIED);
+                    shown.window.request_redraw();
+                }
+            }
             Notice::Request(request) => self.request(event_loop, request),
             Notice::Filled { wanted, got } => {
                 self.asking = false;

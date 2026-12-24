@@ -501,6 +501,7 @@ pub const PLACES_BAD_SUFFIX: &str = ".bad";
 pub const GUI_TASK_THREAD: &str = "gui task";
 /// The most text one paste takes, in bytes of UTF-8. Every four become an argument of one guest
 /// command, and Linux bounds the size of a command's arguments.
+/// Copying out of Android has the same bound.
 pub const PASTE_MAX_BYTES: usize = 16 * 1024;
 /// What the panels' sliders and fields allow.
 pub const KMH_RANGE: std::ops::RangeInclusive<f64> = 0.5..=300.0;

@@ -149,6 +149,11 @@ impl Painter {
         self.state.clipboard_text()
     }
 
+    /// Puts `text` on the host's clipboard.
+    pub fn set_clipboard_text(&mut self, text: String) {
+        self.state.set_clipboard_text(text);
+    }
+
     /// Gives a window event to egui. True if egui used it, so the guest should not get it.
     pub fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
         if let WindowEvent::Resized(size) = event

@@ -75,6 +75,7 @@ enum Tool {
     Key(u16),
     Turn(bool),
     Screenshot,
+    Copy,
     Paste,
     Keyboard,
     /// Pause, or Continue once paused.
@@ -145,6 +146,7 @@ const TOOLS: [&[(Icon, &str, &str, Tool)]; 4] = [
             text::SCREENSHOT_HINT,
             Tool::Screenshot,
         ),
+        (icons::COPY, text::COPY_OUT, text::COPY_OUT_HINT, Tool::Copy),
         (icons::CLIPBOARD, text::PASTE, text::PASTE_HINT, Tool::Paste),
         (
             icons::KEYBOARD,
@@ -177,6 +179,13 @@ const CLIP_SET_TAIL: &str =
 const CLIP_SET_OK: &str = "Parcel(\t00000000 ";
 /// Android's `KEYCODE_PASTE`.
 const PASTE_KEY: &str = "input keyevent 279";
+/// Reads Android's clipboard: `IClipboard.getPrimaryClip` (transaction 4) as the shell's package.
+/// The text is in the reply only, so the command `adbd` logs holds none of it.
+const CLIP_GET: &str = "service call clipboard 4 s16 com.android.shell i32 -1 i32 0 i32 0";
+/// How `service call` begins a reply.
+const CLIP_REPLY_HEAD: &str = "Result: Parcel(";
+/// A `ClipDescription`'s time (8 bytes), styled flag and classification (4 each).
+const CLIP_DESCRIPTION_FIXED: usize = 16;
 /// Shows Android's on-screen keyboard beside a hardware one, or stops showing it, and prints
 /// which (`1` shown).
 const ON_SCREEN_KEYBOARD_TOGGLE: &str = "k=show_ime_with_hard_keyboard; \
@@ -596,6 +605,7 @@ impl Gui {
             Some(Tool::Key(code)) => self.key(code),
             Some(Tool::Turn(clockwise)) => effects.push(Effect::Turn(clockwise)),
             Some(Tool::Screenshot) => self.screenshot(),
+            Some(Tool::Copy) => self.copy(),
             Some(Tool::Paste) => effects.push(Effect::Paste),
             Some(Tool::Keyboard) => self.shell(ON_SCREEN_KEYBOARD_TOGGLE.to_owned(), |printed| {
                 Notice::Status(
@@ -690,6 +700,15 @@ impl Gui {
             Some(Err(why)) => self.status = why.to_owned(),
             None => self.status = text::PASTE_EMPTY.to_owned(),
         }
+    }
+
+    /// Fetches the text on Android's clipboard for the window to put on the host's. Only ever on
+    /// the player's press.
+    pub fn copy(&mut self) {
+        self.shell(CLIP_GET.to_owned(), |printed| match copied_text(&printed) {
+            Ok(text) => Notice::Copied(text),
+            Err(why) => Notice::Status(why),
+        });
     }
 
     pub fn screenshot(&mut self) {
@@ -1354,6 +1373,143 @@ fn clip_command(clipboard: &str) -> String {
     )
 }
 
+/// The words of a `service call` reply, or none if it is not a whole one. The column of
+/// characters beside them, which holds the text, is never read.
+fn parcel_words(printed: &str) -> Option<Vec<u32>> {
+    let body = printed
+        .trim_end()
+        .strip_prefix(CLIP_REPLY_HEAD)?
+        .strip_suffix(')')?;
+    let mut words = Vec::new();
+    for line in body.lines() {
+        let mut line = line.split('\'').next()?.trim();
+        if line.starts_with("0x") {
+            line = line.split_once(':')?.1;
+        }
+        for word in line.split_whitespace() {
+            if word.len() != 8 {
+                return None;
+            }
+            words.push(u32::from_str_radix(word, 16).ok()?);
+        }
+    }
+    Some(words)
+}
+
+/// A parcel from the guest, read in order. Nothing it says about lengths is believed.
+struct Parcel(std::vec::IntoIter<u32>);
+
+impl Parcel {
+    fn int(&mut self) -> Option<i32> {
+        self.0.next().map(|word| word as i32)
+    }
+
+    /// The next `length` bytes, which fill whole words.
+    fn bytes(&mut self, length: usize) -> Option<Vec<u8>> {
+        let words = length.div_ceil(4);
+        if words > self.0.len() {
+            return None;
+        }
+        let mut bytes: Vec<u8> = self
+            .0
+            .by_ref()
+            .take(words)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        bytes.truncate(length);
+        Some(bytes)
+    }
+
+    /// A length, where -1 stands for none.
+    fn length(&mut self) -> Option<Option<usize>> {
+        match self.int()? {
+            -1 => Some(None),
+            length => usize::try_from(length).ok().map(Some),
+        }
+    }
+
+    /// A `String8`: its bytes, a NUL, then padding.
+    fn string8(&mut self, length: usize) -> Option<String> {
+        let mut bytes = self.bytes(length.checked_add(1)?)?;
+        (bytes.pop()? == 0).then_some(())?;
+        String::from_utf8(bytes).ok()
+    }
+
+    /// Steps over a bundle: its length, then if it has anything in it, a magic word, that many
+    /// bytes and one more word.
+    fn bundle(&mut self) -> Option<()> {
+        if let Some(length @ 1..) = self.length()? {
+            self.int()?;
+            self.bytes(length)?;
+            self.int()?;
+        }
+        Some(())
+    }
+}
+
+/// Why a reply holds no text for this computer.
+#[derive(Debug, PartialEq)]
+enum NoText {
+    Empty,
+    NotText,
+    TooLong,
+}
+
+/// The first item's text in the `ClipData` of a `getPrimaryClip` reply, as Android 17 parcels it.
+/// The outer `None` is a reply that is anything else.
+fn clip_text(printed: &str) -> Option<Result<String, NoText>> {
+    let mut parcel = Parcel(parcel_words(printed)?.into_iter());
+    // No exception, then whether there is a clip.
+    (parcel.int()? == 0).then_some(())?;
+    match parcel.int()? {
+        0 => return Some(Err(NoText::Empty)),
+        1 => {}
+        _ => return None,
+    }
+    // The description: label, MIME types, extras, time, styled, classification and its scores.
+    let kind = parcel.int()?;
+    if let Some(length) = parcel.length()? {
+        // A styled label has spans after it, which are not read.
+        (kind == 1).then_some(())?;
+        parcel.string8(length)?;
+    }
+    for _ in 0..parcel.length()?.unwrap_or(0) {
+        if let Some(length) = parcel.length()? {
+            // UTF-16 and its NUL.
+            parcel.bytes(length.checked_add(1)?.checked_mul(2)?)?;
+        }
+    }
+    parcel.bundle()?;
+    parcel.bytes(CLIP_DESCRIPTION_FIXED)?;
+    parcel.bundle()?;
+    // No icon, at least one item, and the kind of its text.
+    (parcel.int()? == 0 && parcel.int()? > 0).then_some(())?;
+    matches!(parcel.int()?, 0 | 1).then_some(())?;
+    let Some(length) = parcel.length()? else {
+        return Some(Err(NoText::NotText));
+    };
+    if length > config::PASTE_MAX_BYTES {
+        return Some(Err(NoText::TooLong));
+    }
+    let text = parcel.string8(length)?.replace('\0', "");
+    Some(if text.is_empty() {
+        Err(NoText::Empty)
+    } else {
+        Ok(text)
+    })
+}
+
+/// The text to put on the host's clipboard, or what to tell the player instead.
+fn copied_text(printed: &str) -> Result<String, String> {
+    match clip_text(printed) {
+        Some(Ok(text)) => Ok(text),
+        Some(Err(NoText::Empty)) => Err(text::COPY_EMPTY.to_owned()),
+        Some(Err(NoText::NotText)) => Err(text::COPY_NOT_TEXT.to_owned()),
+        Some(Err(NoText::TooLong)) => Err(text::copy_too_long(config::PASTE_MAX_BYTES)),
+        None => Err(text::COPY_UNREADABLE.to_owned()),
+    }
+}
+
 /// Makes an instance of the options this emulator was started with, so its settings can be
 /// changed in the panel. The new instance has its own, new Android data.
 fn save_as_instance(name: &str) -> String {
@@ -1789,6 +1945,64 @@ mod tests {
         // Kept well under Linux's bounds on a command's arguments.
         assert!(paste_command(&long).unwrap().len() < 128 * 1024);
         assert!(paste_command(&(long + "é")).is_err());
+    }
+
+    #[test]
+    fn copied_text_is_read_from_real_replies() {
+        macro_rules! reply {
+            ($name:literal) => {
+                include_str!(concat!("../tests/fixtures/clipboard/", $name, ".txt"))
+            };
+        }
+        for (printed, text) in [
+            (reply!("ascii"), "Hi there"),
+            (reply!("mixed"), "é€\n😀 ok"),
+            (reply!("link"), "https://example.com/i?c=AB12"),
+            (reply!("label_extras"), "code"),
+            (reply!("app"), "Code77Code77"),
+        ] {
+            assert_eq!(clip_text(printed), Some(Ok(text.to_owned())));
+            // Cut short anywhere, even if closed again, it gives all of the text or none.
+            for (end, _) in printed.char_indices() {
+                for tail in ["", "')"] {
+                    let cut = format!("{}{tail}", &printed[..end]);
+                    if let Some(Ok(read)) = clip_text(&cut) {
+                        assert_eq!(read, text, "{cut}");
+                    }
+                }
+            }
+        }
+        assert_eq!(clip_text(reply!("nothing")), Some(Err(NoText::Empty)));
+        assert_eq!(clip_text(reply!("empty")), Some(Err(NoText::Empty)));
+        assert_eq!(clip_text(reply!("no_text")), Some(Err(NoText::NotText)));
+        assert_eq!(clip_text(reply!("exception")), None);
+    }
+
+    #[test]
+    fn a_made_up_reply_is_not_read() {
+        for printed in [
+            "",
+            "service: Service clipboard does not exist\n",
+            "Result: Parcel(Error: 0xffffffffffffffb6 \"Not a data message\")\n",
+            "Result: Parcel(00000000 00000007   '....')",
+            // A label longer than the reply.
+            "Result: Parcel(00000000 00000001 00000001 7fffffff   '....')",
+            "Result: Parcel(00000000 00000001 00000001 ffffffff 7fffffff   '....')",
+        ] {
+            assert_eq!(clip_text(printed), None, "{printed}");
+        }
+        let clip = |text: &str| {
+            format!(
+                "Result: Parcel(00000000 00000001 00000001 ffffffff 00000000 ffffffff \
+                 00000000 00000000 00000000 00000000 00000000 00000000 00000001 00000001 \
+                 {text}   '....')"
+            )
+        };
+        assert_eq!(clip_text(&clip("00000001 00000061")), Some(Ok("a".into())));
+        // Not UTF-8, no NUL after it, and longer than a paste may be.
+        assert_eq!(clip_text(&clip("00000001 000000ff")), None);
+        assert_eq!(clip_text(&clip("00000001 00006161")), None);
+        assert_eq!(clip_text(&clip("7fffffff")), Some(Err(NoText::TooLong)));
     }
 
     #[test]

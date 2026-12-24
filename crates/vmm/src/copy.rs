@@ -1016,6 +1016,19 @@ pub mod gui {
     pub const TURN_HINT: &str = "Turn the device a quarter turn; Android follows when auto-rotate is on (Cmd+Left, Cmd+Right)";
     pub const SCREENSHOT: &str = "Screenshot";
     pub const SCREENSHOT_HINT: &str = "Save what the screen shows on the Desktop (Cmd+S)";
+    pub const COPY_OUT: &str = "Copy";
+    pub const COPY_OUT_HINT: &str =
+        "Put the text copied in Android on this computer's clipboard (Cmd+C)";
+    pub const COPIED: &str = "Copied to this computer";
+    pub const COPY_EMPTY: &str = "Nothing to copy: copy some text in Android first";
+    pub const COPY_NOT_TEXT: &str = "What Android copied is not text";
+    pub const COPY_UNREADABLE: &str = "This Android's clipboard cannot be read";
+    pub fn copy_too_long(max: usize) -> String {
+        format!(
+            "That is too much text to copy at once: the limit is {} KB",
+            max / 1024
+        )
+    }
     pub const PASTE: &str = "Paste";
     pub const PASTE_HINT: &str =
         "Put what this computer's clipboard holds into the text field open in Android (Cmd+V)";
