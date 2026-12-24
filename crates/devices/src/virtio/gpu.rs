@@ -127,6 +127,15 @@ pub trait FrameSink: Send + Sync {
 
     /// Shows a slot from `slot`, filled with a frame of `format`.
     fn present_slot(&self, _slot: Box<dyn FrameSlot>, _format: u32) {}
+
+    /// Whether anyone looks at frames now. While not, a renderer's frames are not read back; the
+    /// sink calls what `on_wanted` gave it once someone does, and gets the frame shown then.
+    fn wanted(&self) -> bool {
+        true
+    }
+
+    /// Hands the sink a way to say that `wanted` has turned true. A later device's replaces it.
+    fn on_wanted(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 }
 
 /// Memory a sink lends the device to read one frame into, `width * height * BYTES_PER_PIXEL`
@@ -515,6 +524,8 @@ struct Accelerated {
     sink: Option<Arc<dyn FrameSink>>,
     /// Descriptor heads and bytes written, of fenced commands not yet answered.
     pending: PendingFences<(u16, u32)>,
+    /// The frame shown now was not read back, as nobody wanted it.
+    missed: bool,
     /// Answers held for a context the guest destroyed: its fences will never be reported, so they
     /// go back to the guest with the next answers.
     orphaned: Vec<(u16, u32)>,
@@ -523,6 +534,11 @@ struct Accelerated {
 impl Accelerated {
     /// Reads back and presents the frame the guest flushed, if one waits.
     fn present_due(&mut self) {
+        self.missed = !self.sink.as_ref().is_some_and(|sink| sink.wanted());
+        if self.missed {
+            self.gpu.skip_due();
+            return;
+        }
         if self.present_due_into_slot() {
             return;
         }
@@ -541,6 +557,14 @@ impl Accelerated {
             }
             Some(Err(code)) => log::debug!("{}", copy::gpu_readback_failed(code)),
             Some(Ok(_)) | None => {}
+        }
+    }
+
+    /// Presents the frame shown now if it was missed and is wanted since.
+    fn catch_up(&mut self) {
+        if self.missed && self.sink.as_ref().is_some_and(|sink| sink.wanted()) {
+            self.gpu.show_again();
+            self.present_due();
         }
     }
 
@@ -775,6 +799,7 @@ fn serve(
                     gpu: Gpu3d::new(renderer, mapper, window, page),
                     sink: sink.clone(),
                     pending: PendingFences::default(),
+                    missed: false,
                     orphaned: Vec::new(),
                 })),
                 Err(why) => {
@@ -811,6 +836,9 @@ fn serve(
                 Ok(any) => used = used.map(|used| used | any),
                 Err(err) => used = used.and(Err(err)),
             }
+        }
+        if let Backend::Accelerated(gpu) = &mut backend {
+            gpu.catch_up();
         }
         match used {
             Ok(true) => irq.signal_used(),
@@ -957,6 +985,13 @@ impl VirtioDevice for Gpu {
             sink: self.sink.clone(),
             acceleration,
         };
+        if let Some(sink) = &self.sink {
+            let wake = wake.clone();
+            // After any wake the worker looks whether a missed frame is wanted.
+            sink.on_wanted(Box::new(move || {
+                let _ = wake.send(Wake::Queue);
+            }));
+        }
         let fences = wake.clone();
         let thread = thread::Builder::new()
             .name(copy::GPU_WORKER_NAME.into())
@@ -1052,6 +1087,57 @@ mod tests {
 
     #[derive(Default)]
     struct Recorder(Mutex<Vec<Presented>>);
+
+    /// A sink that is looked at or not.
+    #[derive(Default)]
+    struct Looked(Recorder, std::sync::atomic::AtomicBool);
+
+    impl FrameSink for Looked {
+        fn present(&self, frame: &Frame<'_>) {
+            self.0.present(frame);
+        }
+
+        fn wanted(&self) -> bool {
+            self.1.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn a_frame_nobody_looks_at_is_read_only_once_someone_does() {
+        use crate::virtio::gpu3d::tests::{flush, showing, unref};
+        let sink = Arc::new(Looked::default());
+        let mut display = Accelerated {
+            gpu: showing(),
+            sink: Some(sink.clone()),
+            pending: PendingFences::default(),
+            missed: false,
+            orphaned: Vec::new(),
+        };
+        let shown = || (sink.0).0.lock().unwrap().len();
+        let look = |on| sink.1.store(on, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..3 {
+            flush(&mut display.gpu);
+            display.present_due();
+            display.catch_up();
+        }
+        assert_eq!(shown(), 0);
+        assert!(!display.gpu.frame_due());
+        look(true);
+        display.catch_up();
+        display.catch_up();
+        assert_eq!(shown(), 1, "the frame shown now, once");
+        flush(&mut display.gpu);
+        display.present_due();
+        assert_eq!(shown(), 2);
+        // What was missed is gone by the time someone looks: there is nothing to show.
+        look(false);
+        flush(&mut display.gpu);
+        display.present_due();
+        unref(&mut display.gpu);
+        look(true);
+        display.catch_up();
+        assert_eq!(shown(), 2);
+    }
 
     impl FrameSink for Recorder {
         fn present(&self, frame: &Frame<'_>) {

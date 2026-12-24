@@ -203,6 +203,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
     }
     if let Some(screen) = &session.controller.screen {
         let notify = notify.clone();
+        screen.watch(frames::Watcher::Window, true);
         screen.on_frame(move || {
             usage::log_frame('g');
             notify(Notice::Frame);

@@ -2106,6 +2106,10 @@ impl ApplicationHandler<Notice> for App {
                 // Tell the control socket too: macOS stops waking this loop for its proxy
                 // events while hidden, so window requests are refused rather than stalled.
                 self.controller.occluded.store(occluded, Ordering::SeqCst);
+                // Nobody sees its frames, so they are not fetched from the renderer meanwhile.
+                if let Some(screen) = &self.controller.screen {
+                    screen.watch(crate::frames::Watcher::Window, !occluded);
+                }
                 if !occluded {
                     // Back in sight: draw the frame that waited.
                     self.frame_waiting = true;

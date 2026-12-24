@@ -27,7 +27,7 @@ use devices::virtio::snd::{AudioSink, CHANNELS, SAMPLE_RATE};
 
 use crate::config;
 use crate::copy;
-use crate::frames::{Screen, channel_order};
+use crate::frames::{Screen, Watcher, channel_order};
 use crate::pause::{PAUSE, Pause};
 use crate::shared::lock;
 use writer::{Segment, Writer};
@@ -87,6 +87,7 @@ impl Recorder {
         let replay = remember.as_ref().is_some_and(|path| path.exists());
         flags.replay.store(replay, Ordering::SeqCst);
         flags.feeding.store(replay, Ordering::SeqCst);
+        screen.watch(Watcher::Recorder, replay);
         let problem = Arc::new(Mutex::new(None));
         let (screen_seen, told, telling) =
             (Arc::clone(screen), Arc::clone(&flags), Arc::clone(&problem));
@@ -503,6 +504,12 @@ impl Worker {
         }
     }
 
+    /// Whether frames and sound are for the encoder now.
+    fn feeding(&self, on: bool) {
+        self.flags.feeding.store(on, Ordering::SeqCst);
+        self.screen.watch(Watcher::Recorder, on);
+    }
+
     /// Now, in the encoder's time: pieces that reach it hold all that has happened.
     fn so_far(&self) -> f64 {
         match &self.encoder {
@@ -515,6 +522,7 @@ impl Worker {
         if self.recording.is_some() {
             return Err(copy::RECORD_ALREADY.to_owned());
         }
+        self.screen.fresh();
         if self.screen.hold_latest().is_none() {
             return Err(copy::RECORD_NOTHING_SHOWN.to_owned());
         }
@@ -529,7 +537,7 @@ impl Worker {
             stopping: None,
         });
         self.flags.recording.store(true, Ordering::SeqCst);
-        self.flags.feeding.store(true, Ordering::SeqCst);
+        self.feeding(true);
         Ok(())
     }
 
@@ -553,7 +561,7 @@ impl Worker {
     fn set_replay(&mut self, on: bool) -> Result<(), String> {
         self.flags.replay.store(on, Ordering::SeqCst);
         if on {
-            self.flags.feeding.store(true, Ordering::SeqCst);
+            self.feeding(true);
         } else {
             self.ring.clear();
             if self.recording.is_none() {
@@ -755,7 +763,7 @@ impl Worker {
             (None, None) => {}
         }
         if !self.flags.replay.load(Ordering::SeqCst) {
-            self.flags.feeding.store(false, Ordering::SeqCst);
+            self.feeding(false);
             // Its own seconds are no longer wanted.
             self.encoder = None;
         }
@@ -774,7 +782,7 @@ impl Worker {
         self.encoder = None;
         self.ring.clear();
         self.flags.replay.store(false, Ordering::SeqCst);
-        self.flags.feeding.store(false, Ordering::SeqCst);
+        self.feeding(false);
         for (_, _, answer) in self.clips.drain(..) {
             let _ = answer.send(Err(why.clone()));
         }
@@ -792,7 +800,7 @@ impl Worker {
         self.settle(f64::INFINITY);
         if !self.flags.replay.load(Ordering::SeqCst) {
             self.end_recording(None);
-            self.flags.feeding.store(false, Ordering::SeqCst);
+            self.feeding(false);
         }
     }
 

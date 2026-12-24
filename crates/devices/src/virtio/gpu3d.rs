@@ -813,6 +813,16 @@ impl Gpu3d {
         self.due.is_some()
     }
 
+    /// Leaves the flushed frame unread.
+    pub fn skip_due(&mut self) {
+        self.due = None;
+    }
+
+    /// Has what is shown now read back, as if it had just been flushed.
+    pub fn show_again(&mut self) {
+        self.due = self.scanout;
+    }
+
     /// The flushed frame's pixels, read back from the renderer, to present. `None` when no
     /// frame waits.
     pub fn read_back(&mut self) -> Option<Result<Answer, u32>> {
@@ -928,7 +938,7 @@ impl<T> PendingFences<T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -1061,6 +1071,22 @@ mod tests {
 
     fn setup(blob_len: usize) -> (Gpu3d, Arc<Log>, Arc<Window>) {
         setup_with(blob_len, false)
+    }
+
+    /// A display of 64x32 that shows resource 5, on a renderer whose pictures are all `0x7f`.
+    pub fn showing() -> Gpu3d {
+        let (mut gpu, _, _) = setup(PAGE as usize);
+        run(&mut gpu, CMD_CREATE_2D, 0, &words(&[5, 2, 64, 32])).unwrap();
+        run(&mut gpu, CMD_SET_SCANOUT, 0, &words(&[0, 0, 64, 32, 0, 5])).unwrap();
+        gpu
+    }
+
+    pub fn flush(gpu: &mut Gpu3d) {
+        run(gpu, CMD_FLUSH, 0, &words(&[0, 0, 64, 32, 5, 0])).unwrap();
+    }
+
+    pub fn unref(gpu: &mut Gpu3d) {
+        run(gpu, CMD_UNREF, 0, &words(&[5, 0])).unwrap();
     }
 
     /// As `setup`; with `reads_fail` the renderer's every read-back fails.

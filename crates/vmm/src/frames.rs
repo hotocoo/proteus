@@ -5,12 +5,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use devices::disk::gpt::crc32;
 use devices::virtio::gpu::{BYTES_PER_PIXEL, Frame, FrameSink, FrameSlot};
 
-use crate::config::FRAME_DUMP_INTERVAL;
+use crate::config::{FRAME_DUMP_INTERVAL, FRESH_FRAME_WAIT};
 use crate::copy;
 use crate::shared::{SharedBuffer, SharedPool, lock};
 
@@ -102,6 +102,26 @@ pub fn png(frame: &Frame<'_>) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Who looks at every frame. While none of them does, frames stay in the renderer.
+#[derive(Clone, Copy)]
+pub enum Watcher {
+    Window = 1,
+    Recorder = 2,
+    Dump = 4,
+}
+
+#[derive(Default)]
+struct Demand {
+    /// The `Watcher`s looking now, one bit each.
+    watching: u8,
+    /// One frame is asked for, by `Screen::fresh`.
+    asked: bool,
+    /// The guest has shown a frame since `latest` that was not read back.
+    stale: bool,
+    /// Tells the display that frames are wanted.
+    wake: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
 /// The newest frame the guest has shown, kept so that it can be saved at any time.
 #[derive(Default)]
 pub struct Screen {
@@ -121,6 +141,9 @@ pub struct Screen {
     turns: AtomicU8,
     /// The logical display size Android has (natural orientation), if the window gave it one.
     logical: Mutex<Option<(u32, u32)>>,
+    demand: Mutex<Demand>,
+    /// Told when `Demand::stale` turns false.
+    caught_up: Condvar,
 }
 
 /// A frame's bytes: in a `Vec`, or in memory the GPU reads where it lies.
@@ -238,9 +261,53 @@ impl FrameSink for Screen {
         } = *lent;
         self.keep(width, height, format, Pixels::Shared(buffer));
     }
+
+    fn wanted(&self) -> bool {
+        let mut demand = lock(&self.demand);
+        let wanted = demand.watching != 0 || demand.asked;
+        demand.stale |= !wanted;
+        wanted
+    }
+
+    fn on_wanted(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        lock(&self.demand).wake = Some(wake);
+    }
 }
 
 impl Screen {
+    /// `who` looks at every frame from now on, or no longer does. The first one to look gets the
+    /// frame shown now soon after.
+    pub fn watch(&self, who: Watcher, on: bool) {
+        let mut demand = lock(&self.demand);
+        if on {
+            demand.watching |= who as u8;
+        } else {
+            demand.watching &= !(who as u8);
+        }
+        if let (true, true, Some(wake)) = (on, demand.stale, &demand.wake) {
+            wake();
+        }
+    }
+
+    /// Waits for the frame shown now, where nobody was looking and an older one is held.
+    pub fn fresh(&self) {
+        let mut demand = lock(&self.demand);
+        if !demand.stale {
+            return;
+        }
+        let Some(wake) = &demand.wake else {
+            return;
+        };
+        wake();
+        demand.asked = true;
+        // Not in time: the older frame has to do.
+        let (mut demand, _) = self
+            .caught_up
+            .wait_timeout_while(demand, FRESH_FRAME_WAIT, |demand| demand.stale)
+            .unwrap_or_else(PoisonError::into_inner);
+        demand.asked = false;
+    }
+
     /// Makes `pixels` the newest frame and tells the listener. Returns the frame before the one
     /// it replaces if no reader still holds that one, or else an empty buffer.
     fn keep(&self, width: u32, height: u32, format: u32, pixels: Pixels) -> Vec<u8> {
@@ -251,6 +318,8 @@ impl Screen {
         let old = std::mem::replace(&mut latest.pixels, pixels);
         latest.serial += 1;
         drop(latest);
+        lock(&self.demand).stale = false;
+        self.caught_up.notify_all();
         let older = std::mem::replace(
             &mut *self.previous.lock().unwrap_or_else(PoisonError::into_inner),
             old,
@@ -338,6 +407,7 @@ impl Screen {
     /// has not shown anything yet. With a `logical` display size, only the part of the panel
     /// Android draws it into is saved.
     fn save_latest(&self, path: &Path, logical: Option<(u32, u32)>) -> std::io::Result<u64> {
+        self.fresh();
         let (image, serial) = {
             let latest = self.snapshot();
             let panel = Frame {
@@ -426,6 +496,7 @@ fn crop(pixels: &[u8], size: (u32, u32), rect: (u32, u32, u32, u32)) -> Option<V
 /// Keeps the file at `path` showing the panel of `screen`, checking every `FRAME_DUMP_INTERVAL`, for as
 /// long as the screen exists.
 pub fn spawn_dump(screen: &Arc<Screen>, path: PathBuf) -> std::io::Result<()> {
+    screen.watch(Watcher::Dump, true);
     let screen = Arc::downgrade(screen);
     let dump = move || {
         let mut saved = 0;
@@ -486,6 +557,55 @@ mod tests {
         let saved = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(saved, png(&frame(FORMAT_RGBA, 1, 1, &last)).unwrap());
+    }
+
+    #[test]
+    fn frames_are_wanted_while_watched_and_a_screenshot_fetches_the_one_it_missed() {
+        let screen = Arc::new(Screen::default());
+        let shows = |byte: u8| screen.present(&frame(FORMAT_RGBA, 1, 1, &[byte; 4]));
+        let latest = || {
+            screen
+                .hold_latest()
+                .map(|held| held.with(|f, _| f.pixels[0]))
+        };
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&wakes);
+        screen.on_wanted(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        // Nothing was missed yet, so there is nothing to wait for.
+        screen.fresh();
+        assert!(!screen.wanted());
+        // Two watch, and one stops: still wanted.
+        screen.watch(Watcher::Window, true);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "for the frame missed");
+        screen.watch(Watcher::Recorder, true);
+        screen.watch(Watcher::Window, false);
+        assert!(screen.wanted());
+        shows(1);
+        screen.watch(Watcher::Recorder, false);
+        assert!(!screen.wanted());
+        // A display that answers its wake as the real one does, from another thread.
+        std::thread::scope(|scope| {
+            let (wake, woken) = std::sync::mpsc::channel();
+            screen.on_wanted(Box::new(move || {
+                let _ = wake.send(());
+            }));
+            let (screen, shows) = (&screen, &shows);
+            scope.spawn(move || {
+                woken.recv().unwrap();
+                assert!(screen.wanted());
+                shows(2);
+            });
+            screen.fresh();
+        });
+        assert_eq!(latest(), Some(2));
+        assert!(!screen.wanted(), "asked for once");
+        // One that never answers holds nobody up for good.
+        let began = std::time::Instant::now();
+        screen.fresh();
+        assert!(began.elapsed() < 2 * FRESH_FRAME_WAIT);
+        assert_eq!(latest(), Some(2));
     }
 
     #[test]

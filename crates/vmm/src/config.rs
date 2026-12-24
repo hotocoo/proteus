@@ -423,6 +423,8 @@ pub const PANIC_START: &str = "thread '";
 pub const PANIC_EXIT: i32 = 101;
 /// How much of the end of an instance's log is read, so a huge one never holds up the window.
 pub const REPORT_LOG_BYTES: u64 = 4 << 20;
+/// How long a screenshot waits for the display's thread to read a frame nobody was watching.
+pub const FRESH_FRAME_WAIT: Duration = Duration::from_secs(1);
 /// How long a restart waits for Android to go down before it is forgotten.
 pub const RESTART_PATIENCE: Duration = Duration::from_secs(90);
 pub const REPORT_SHORTEST_ACCOUNT: usize = 3;
