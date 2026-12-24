@@ -530,7 +530,7 @@ pub fn machine_bootconfig(serial: bool, ram_bytes: u64, gpu: bool) -> Vec<(Strin
 }
 
 /// Data folders this process has locked. The lock lasts as long as the file is open, so they stay
-/// open until the process ends.
+/// open until the process ends or `unlock_data`.
 static DATA_LOCKS: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 
 /// Takes the lock on `data` that a running emulator holds, for as long as the returned file is
@@ -561,6 +561,14 @@ fn lock_data(data: &Path) -> Result<(), VmmError> {
         locks.push((data.join(DATA_LOCK_FILE), file));
     }
     Ok(())
+}
+
+/// Lets go of `data`, whose machine has ended.
+#[cfg(host_board)]
+pub(crate) fn unlock_data(data: &Path) {
+    let path = data.join(DATA_LOCK_FILE);
+    let mut locks = DATA_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    locks.retain(|(held, _)| *held != path);
 }
 
 pub fn assemble(options: &AndroidOptions) -> Result<(DiskImage, AndroidBoot), VmmError> {

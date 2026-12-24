@@ -233,7 +233,7 @@ fn no_play_protect() -> Option<&'static str> {
 fn add_google(name: &str) -> Result<(), String> {
     let (_, script) = config::bundled(config::GOOGLE_INSTALLER)
         .ok_or_else(|| text::ADD_GOOGLE_NO_SCRIPT.to_owned())?;
-    let program = std::env::current_exe().map_err(|err| err.to_string())?;
+    let program = config::program().map_err(|err| err.to_string())?;
     let ran = crate::no_console_window(&mut std::process::Command::new("sh"))
         .arg(script)
         .arg(name)
@@ -288,7 +288,7 @@ fn play_protect(name: &str, ask: Ask) -> Result<String, String> {
 
 /// Starts the instance `name` as its own program, so it keeps running if the launcher closes.
 fn start(name: &str) -> Result<std::process::Child, String> {
-    let program = std::env::current_exe().map_err(|err| err.to_string())?;
+    let program = config::program().map_err(|err| err.to_string())?;
     // Nobody reads the launcher's own output, so why an instance quit would be lost.
     let log = instance::root()
         .and_then(|root| instance::log(&root, name))
@@ -1930,6 +1930,10 @@ impl ApplicationHandler for Launcher {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.stop_setup();
+        // An update under way is finished: cut off, it could leave half a program.
+        if let Some(job) = self.updating.take() {
+            let _ = job.join();
+        }
         // What was downloaded is kept, and no downloader is left behind.
         if let Some(job) = self.downloading.take() {
             self.download_progress

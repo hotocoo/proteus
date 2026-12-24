@@ -302,7 +302,8 @@ fn vulkan_patch_writes(file: &str) -> String {
     )
 }
 
-/// Writes instruction words into `file` in place.
+/// Writes instruction words into `file` in place: commands that each end in `&&`, so that one that
+/// fails (a full disk) also stops what follows from using the file.
 fn patch_writes<'a>(file: &str, words: impl Iterator<Item = &'a (u32, u32)>) -> String {
     words
         .map(|(offset, word)| {
@@ -312,7 +313,7 @@ fn patch_writes<'a>(file: &str, words: impl Iterator<Item = &'a (u32, u32)>) -> 
                 .map(|b| format!("\\{b:03o}"))
                 .collect();
             format!(
-                "printf \"{bytes}\" | dd of={file} bs=1 seek={offset} conv=notrunc 2>/dev/null; "
+                "printf \"{bytes}\" | dd of={file} bs=1 seek={offset} conv=notrunc 2>/dev/null && "
             )
         })
         .collect()
@@ -344,7 +345,8 @@ fn vulkan_fence_fix() -> String {
          {writes}mv {tmp} {VULKAN_DRIVER_PATCHED} && chmod 644 {VULKAN_DRIVER_PATCHED} && \
          chcon {VULKAN_DRIVER_LABEL} {VULKAN_DRIVER_PATCHED} && \
          nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER} && \
-         {{ [ -z \"$old\" ] || kill $old; true; }} || echo {VULKAN_FIX_FAILED}'",
+         {{ [ -z \"$old\" ] || kill $old; true; }} || \
+         {{ rm -f {tmp}; echo {VULKAN_FIX_FAILED}; }}'",
         dir = VULKAN_DRIVER_PATCHED
             .rsplit_once('/')
             .map_or("", |(dir, _)| dir),
@@ -697,16 +699,29 @@ fn same_in_guest(port: u16, path: &str, bytes: &[u8]) -> bool {
 }
 const SAME: &str = "same";
 
-/// Writes `bytes` to `path` in the guest, as root.
+const WRITTEN: &str = "written";
+
+/// Writes `bytes` to `path` in the guest, as root. An exec stream has no exit status, so the
+/// command says itself that it got to the end.
 fn put(port: u16, path: &str, mode: &str, bytes: &[u8]) -> std::io::Result<()> {
     let dir = crate::install::guest_parent(path);
     let command = format!(
-        "mkdir -p {dir} && head -c {len} > {path} && chmod {mode} {path} && restorecon {path}",
+        "mkdir -p {dir} && head -c {len} > {path} && chmod {mode} {path} && \
+         {{ restorecon {path}; echo {WRITTEN}; }}",
         len = bytes.len(),
         dir = adb::quote(dir),
         path = adb::quote(path),
     );
-    feed(port, &command, bytes).map(drop)
+    wrote(&feed(port, &command, bytes)?)
+}
+
+/// Whether what `put`'s command printed ends in `WRITTEN`; else it is why not.
+fn wrote(said: &str) -> std::io::Result<()> {
+    if said.lines().next_back().map(str::trim) == Some(WRITTEN) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(said.trim().to_owned()))
+    }
 }
 
 /// Puts the grow hook (the tool, its script and the init file that runs it) into the writable
@@ -1122,11 +1137,15 @@ mod tests {
             .max()
             .unwrap();
         std::fs::write(&file, vec![0xaa; end as usize + 8]).unwrap();
-        let ran = std::process::Command::new("sh")
-            .args(["-c", &vulkan_patch_writes(file.to_str().unwrap())])
-            .status()
-            .unwrap();
-        assert!(ran.success());
+        let run = |file: &str| {
+            let printed = std::process::Command::new("sh")
+                .args(["-c", &format!("{}echo used", vulkan_patch_writes(file))])
+                .output();
+            String::from_utf8(printed.unwrap().stdout).unwrap()
+        };
+        assert_eq!(run(file.to_str().unwrap()), "used\n");
+        // A write that fails, as on a full disk: what comes after does not use the file.
+        assert_eq!(run("/nowhere/driver.so"), "");
         let patched = std::fs::read(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(
@@ -1144,6 +1163,15 @@ mod tests {
             assert_eq!(patched[at..at + 4], word.to_le_bytes(), "at {offset:#x}");
         }
         assert_eq!(patched[0], 0xaa);
+    }
+
+    #[test]
+    fn a_file_put_in_the_guest_counts_only_when_the_guest_says_so() {
+        assert!(wrote("written\n").is_ok());
+        assert!(wrote("restorecon: odd\r\nwritten\r\n").is_ok());
+        let full = "head: xwrite: No space left on device\n";
+        assert_eq!(wrote(full).unwrap_err().to_string(), full.trim());
+        assert!(wrote("").is_err());
     }
 
     #[test]
@@ -1175,7 +1203,8 @@ mod tests {
         )));
         assert!(fix.contains(&format!(
             "nsenter -t $z -m -- mount -o bind,ro {VULKAN_DRIVER_PATCHED} {VULKAN_DRIVER} && \
-             {{ [ -z \"$old\" ] || kill $old; true; }} || echo {VULKAN_FIX_FAILED}'"
+             {{ [ -z \"$old\" ] || kill $old; true; }} || \
+             {{ rm -f {VULKAN_DRIVER_PATCHED}.partial; echo {VULKAN_FIX_FAILED}; }}'"
         )));
         // The zygote is the one init started: an app it is forking has its name for a moment,
         // and two ids in `$z` would break every command that takes it.

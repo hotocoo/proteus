@@ -642,9 +642,20 @@ fn load_lists(paths: &[PathBuf]) -> Result<DomainSet, VmmError> {
     Ok(domains)
 }
 
-/// Puts renderer memory into the guest, inside the GPU's shared-memory window.
+/// Puts renderer memory into the guest, inside the GPU's shared-memory window. It does not keep
+/// the machine: a renderer stuck in its teardown is left behind with this, and the next machine
+/// (after a reboot of Android) can only be made once this one is gone.
 #[cfg(feature = "gpu")]
-struct WindowMapper(Arc<HostVm>);
+struct WindowMapper(std::sync::Weak<HostVm>);
+
+#[cfg(feature = "gpu")]
+impl WindowMapper {
+    fn vm(&self) -> Result<Arc<HostVm>, String> {
+        self.0
+            .upgrade()
+            .ok_or_else(|| copy::MACHINE_GONE.to_owned())
+    }
+}
 
 #[cfg(feature = "gpu")]
 impl devices::virtio::gpu3d::BlobMapper for WindowMapper {
@@ -652,13 +663,16 @@ impl devices::virtio::gpu3d::BlobMapper for WindowMapper {
         let len = usize::try_from(len).map_err(|err| err.to_string())?;
         // SAFETY: the caller keeps the memory valid until `unmap`, as `BlobMapper::map` requires;
         // the device checked that offset and length are whole host pages inside the window.
-        let mapped = unsafe { self.0.map(layout::SHM_BASE + offset, host, len, Prot::RW) };
+        let mapped = unsafe {
+            self.vm()?
+                .map(layout::SHM_BASE + offset, host, len, Prot::RW)
+        };
         mapped.map_err(|err| err.to_string())
     }
 
     fn unmap(&self, offset: u64, len: u64) -> Result<(), String> {
         let len = usize::try_from(len).map_err(|err| err.to_string())?;
-        self.0
+        self.vm()?
             .unmap(layout::SHM_BASE + offset, len)
             .map_err(|err| err.to_string())
     }
@@ -675,7 +689,7 @@ fn acceleration(vm: &Arc<HostVm>, page: u64) -> devices::virtio::gpu::Accelerati
         renderer: Arc::new(Box::new(|done| {
             gfx::Gfxstream::start(done).map(|renderer| Box::new(renderer) as Box<dyn Renderer>)
         })),
-        mapper: Arc::new(WindowMapper(Arc::clone(vm))),
+        mapper: Arc::new(WindowMapper(Arc::downgrade(vm))),
         window: ShmRegion {
             id: SHM_HOST_VISIBLE,
             gpa: layout::SHM_BASE,

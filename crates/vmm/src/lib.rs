@@ -270,7 +270,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
 /// Starts the instance `name` again in place of this program, with the options it has saved now.
 #[cfg(host_board)]
 fn restart_instance(name: &str) -> VmmError {
-    let program = match std::env::current_exe() {
+    let program = match crate::config::program() {
         Ok(program) => program,
         Err(err) => return VmmError::Thread(err),
     };
@@ -478,7 +478,7 @@ fn gpu_works() -> Result<(), String> {
     if !gfx::AVAILABLE {
         return Err(copy::GPU_NOT_BUILT.to_owned());
     }
-    let program = std::env::current_exe().map_err(|err| err.to_string())?;
+    let program = crate::config::program().map_err(|err| err.to_string())?;
     // The check's own words are kept in a file, so a failure says why and not just its status.
     // Named for this process: two instances starting together do not read each other's.
     let log =
@@ -650,6 +650,8 @@ pub(crate) fn app_icon() -> Option<winit::window::Icon> {
 /// Entry point of the `proteus` binary.
 pub fn cli_main() -> ExitCode {
     let started = Instant::now();
+    // Asked while the program is where it was started from.
+    let _ = config::program();
     #[cfg(host_board)]
     update::remove_leftovers();
     let config = match config::parse(std::env::args_os().skip(1)) {
@@ -784,6 +786,11 @@ pub fn cli_main() -> ExitCode {
     let code = match run(&config, started) {
         #[cfg(host_board)]
         Ok(exit @ (Exit::Restart | Exit::FactoryReset)) if let Some(name) = &config.instance => {
+            // The machine is gone; Windows neither moves a folder with an open file in it nor lets
+            // the next program lock what this one still has.
+            if let Some(android) = &config.android {
+                android::unlock_data(&android.data);
+            }
             if exit == Exit::FactoryReset {
                 let wiped = instance::root().and_then(|root| instance::wipe_data(&root, name));
                 if let Err(err) = wiped {

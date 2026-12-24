@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{
     GROW_SIDE_FILE, INSTANCE_CLONE_CHUNK, INSTANCE_CLONE_MARGIN, INSTANCE_CLONE_PREFIX,
-    INSTANCE_NAME_MAX, INSTANCES_DIR, PROTEUS_HOME_VARIABLE, SOCKET_PATH_MAX, home_default,
+    INSTANCE_GONE_PREFIX, INSTANCE_NAME_MAX, INSTANCES_DIR, PROTEUS_HOME_VARIABLE, SOCKET_PATH_MAX,
+    home_default,
 };
 use crate::copy;
 
@@ -455,7 +456,11 @@ pub fn remove(
     }
     // Again: it may have been started or a copy of it begun while the question waited.
     check_idle(&dir)?;
-    std::fs::remove_dir_all(dir)?;
+    drop_leftovers(root);
+    // Renamed first, which is one step: cut short, no half of it keeps the name taken.
+    let gone = root.join(format!("{INSTANCE_GONE_PREFIX}{name}"));
+    std::fs::rename(&dir, &gone)?;
+    std::fs::remove_dir_all(gone)?;
     Ok(true)
 }
 
@@ -484,6 +489,7 @@ fn claim(data: &Path) -> io::Result<Option<File>> {
 /// its folder, apps, logins and settings included. `from` is only read, and is held so that it
 /// cannot start meanwhile. `to` appears only once the copy is whole.
 pub fn clone(root: &Path, from: &str, to: &str) -> io::Result<()> {
+    let from = &on_disk(root, from)?;
     let (source, target) = (folder(root, from)?, folder(root, to)?);
     check_socket_length(root, to)?;
     points::settle(&source)?;
@@ -498,7 +504,7 @@ pub fn clone(root: &Path, from: &str, to: &str) -> io::Result<()> {
     if running(&source.join(SOCKET_FILE)) {
         return Err(io::Error::other(copy::INSTANCE_RUNNING));
     }
-    drop_abandoned_copies(root);
+    drop_leftovers(root);
     let staging = root.join(format!("{INSTANCE_CLONE_PREFIX}{to}"));
     std::fs::create_dir_all(staging.join(DATA_DIR))?;
     let making = claim(&staging.join(DATA_DIR))?;
@@ -517,12 +523,26 @@ pub fn clone(root: &Path, from: &str, to: &str) -> io::Result<()> {
     copied
 }
 
-/// Removes what copies that were interrupted left: the folders nothing holds any more.
-fn drop_abandoned_copies(root: &Path) {
+/// `name` as its folder spells it: a disk that takes `Phone` for `phone` finds it either way, but
+/// the paths in its options are spelled the one way.
+fn on_disk(root: &Path, name: &str) -> io::Result<String> {
+    let real = std::fs::canonicalize(folder(root, name)?);
+    Ok(real
+        .ok()
+        .and_then(|path| Some(path.file_name()?.to_str()?.to_owned()))
+        .filter(|real| real.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| name.to_owned()))
+}
+
+/// Removes what copies and deletions that were interrupted left: the folders nothing holds any
+/// more.
+fn drop_leftovers(root: &Path) {
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with(INSTANCE_CLONE_PREFIX)
-            && claim(&entry.path().join(DATA_DIR)).is_ok()
+        let name = name.to_string_lossy();
+        if name.starts_with(INSTANCE_GONE_PREFIX)
+            || (name.starts_with(INSTANCE_CLONE_PREFIX)
+                && claim(&entry.path().join(DATA_DIR)).is_ok())
         {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -993,6 +1013,33 @@ mod tests {
         assert!(list(&root).unwrap().len() == 1);
         clone(&root, "a", "b").unwrap();
         assert!(!left.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_deletion_cut_short_neither_shows_nor_keeps_the_name_taken() {
+        let root = used_instance("gone_left");
+        let left = root.join(format!("{INSTANCE_GONE_PREFIX}b"));
+        std::fs::create_dir_all(left.join(DATA_DIR)).unwrap();
+        assert_eq!(list(&root).unwrap().len(), 1);
+        let (mut ask, mut answer) = (Vec::new(), io::empty());
+        assert!(remove(&root, "a", true, &mut ask, &mut answer).unwrap());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_copy_asked_for_in_other_capitals_has_key_maps_of_its_own() {
+        let root = scratch("capitals");
+        let keymaps = root.join("phone").join("keymaps");
+        let args = ["--keymap-dir".to_owned(), keymaps.display().to_string()];
+        create(&root, "phone", &args, Path::new("/")).unwrap();
+        // Only a disk that takes one for the other gets this far.
+        if root.join("PHONE").exists() {
+            clone(&root, "PHONE", "b").unwrap();
+            let own = root.join("b").join("keymaps").display().to_string();
+            assert!(super::args(&root, "b").unwrap().contains(&own));
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

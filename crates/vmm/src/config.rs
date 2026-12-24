@@ -288,6 +288,8 @@ pub const INSTANCE_NAME_MAX: usize = 32;
 /// Starts the name of the folder a copy of an instance is made in, before it takes its own name.
 /// The dot keeps it from being an instance name.
 pub const INSTANCE_CLONE_PREFIX: &str = ".clone-";
+/// And an instance being deleted.
+pub const INSTANCE_GONE_PREFIX: &str = ".gone-";
 /// Free space left over after a copy that cannot share the source's blocks, at the least.
 pub const INSTANCE_CLONE_MARGIN: u64 = 1 << 30;
 /// Bytes in the gigabyte the free space message counts in.
@@ -297,10 +299,21 @@ pub const INSTANCE_CLONE_CHUNK: usize = 1 << 20;
 /// Longest Unix socket path the system takes (macOS: 104 bytes with the terminating zero).
 pub const SOCKET_PATH_MAX: usize = 103;
 
+/// This program's file. Looked up once and first thing: on Linux the system would name the file an
+/// update moved it to, which the next start deletes.
+pub fn program() -> std::io::Result<PathBuf> {
+    static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(program) = PROGRAM.get() {
+        return Ok(program.clone());
+    }
+    let program = std::env::current_exe()?;
+    Ok(PROGRAM.get_or_init(|| program).clone())
+}
+
 /// Where a release keeps what comes with the program: beside it, or in the app's Resources
 /// folder when it is inside Proteus.app.
 pub fn bundle_dirs() -> Vec<PathBuf> {
-    let program = std::env::current_exe().and_then(std::fs::canonicalize);
+    let program = program().and_then(std::fs::canonicalize);
     let Some(dir) = program.ok().and_then(|p| p.parent().map(Path::to_path_buf)) else {
         return Vec::new();
     };
@@ -657,6 +670,9 @@ pub const WINDOW_DRAWABLES_IN_FLIGHT: u32 = 3;
 /// Guest frames kept for drawing at most (`pacing`): more and the oldest is skipped, so the
 /// picture never falls further behind the guest than this.
 pub const PACING_MAX_QUEUED: usize = 3;
+/// With no word of a display refresh for this long (its display was unplugged, say), frames are
+/// drawn as they come.
+pub const PACING_CLOCK_LOST: Duration = Duration::from_millis(250);
 /// Guest frames the pacer judges the guest's frame rate from: about half a second.
 pub const PACING_CADENCE_FRAMES: usize = 32;
 /// The most display refreshes one guest frame is held for (15 fps on a 120 Hz display).

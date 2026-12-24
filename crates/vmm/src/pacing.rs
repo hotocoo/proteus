@@ -215,6 +215,7 @@ mod mac {
         fn CVDisplayLinkCreateWithActiveCGDisplays(link: *mut *mut c_void) -> i32;
         fn CVDisplayLinkSetOutputCallback(link: *mut c_void, cb: Callback, ctx: *mut c_void)
         -> i32;
+        fn CVDisplayLinkSetCurrentCGDisplay(link: *mut c_void, display: u32) -> i32;
         fn CVDisplayLinkStart(link: *mut c_void) -> i32;
         fn CVDisplayLinkStop(link: *mut c_void) -> i32;
         fn CVDisplayLinkRelease(link: *mut c_void);
@@ -226,6 +227,8 @@ mod mac {
     pub struct DisplayClock {
         link: *mut c_void,
         notify: *mut Notify,
+        /// The display it follows, once one was named.
+        display: Option<u32>,
     }
 
     // SAFETY: the link is only started and stopped from the thread that owns this value; the
@@ -246,8 +249,22 @@ mod mac {
                 CVDisplayLinkSetOutputCallback(link, refreshed, notify.cast()) == 0
                     && CVDisplayLinkStart(link) == 0
             };
-            let clock = Self { link, notify };
+            let clock = Self {
+                link,
+                notify,
+                display: None,
+            };
             started.then_some(clock)
+        }
+
+        /// Follows `display`, the one the window is on: each has a refresh of its own.
+        pub fn follow(&mut self, display: u32) {
+            if self.display != Some(display) {
+                self.display = Some(display);
+                // SAFETY: the link lives as long as `self`. A display that is gone is refused, and
+                // the link stays on the one it had.
+                unsafe { CVDisplayLinkSetCurrentCGDisplay(self.link, display) };
+            }
         }
     }
 

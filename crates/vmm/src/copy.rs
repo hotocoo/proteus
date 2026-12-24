@@ -255,6 +255,8 @@ pub const GIC_GEOMETRY: &str =
 pub const NO_ENTROPY: &str = "the host gave no random bytes to seed the guest";
 pub const RAM_UNMAPPABLE: &str = "guest RAM could not be mapped";
 pub const UNKNOWN_EXIT: &str = "the hypervisor reported an exit this build does not know";
+#[cfg(feature = "gpu")]
+pub const MACHINE_GONE: &str = "the machine has ended";
 pub const VCPU_PANICKED: &str = "a vCPU thread panicked";
 
 pub const VCPU_THREAD_PREFIX: &str = "vcpu";

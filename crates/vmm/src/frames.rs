@@ -367,30 +367,6 @@ impl Screen {
         *lock(&self.logical)
     }
 
-    /// Lets `look` see the newest frame, as the panel holds it (not turned upright), and the buffer
-    /// it lies in when it was read into shared memory. `None` if the guest has not shown anything yet.
-    pub fn with_latest_buffer<R>(
-        &self,
-        look: impl FnOnce(&Frame<'_>, Option<&Arc<SharedBuffer>>) -> R,
-    ) -> Option<R> {
-        let latest = self.snapshot();
-        (latest.serial != 0).then(|| {
-            let buffer = match &latest.pixels {
-                Pixels::Shared(buffer) => Some(buffer),
-                Pixels::Owned(_) => None,
-            };
-            look(
-                &Frame {
-                    width: latest.width,
-                    height: latest.height,
-                    format: latest.format,
-                    pixels: latest.pixels.bytes(),
-                },
-                buffer,
-            )
-        })
-    }
-
     /// The newest frame, kept as it is for as long as the handle lives (its buffer is not reused
     /// for later frames meanwhile). `None` if the guest has not shown anything yet.
     pub fn hold_latest(&self) -> Option<HeldFrame> {
@@ -657,18 +633,21 @@ mod tests {
             screen.present_slot(slot, FORMAT_BGRX);
         };
         show(7);
-        let seen = screen.with_latest_buffer(|frame, _| {
-            (
-                frame.width,
-                frame.height,
-                frame.format,
-                frame.pixels.to_vec(),
-            )
+        let seen = screen.hold_latest().map(|held| {
+            held.with(|frame, _| {
+                (
+                    frame.width,
+                    frame.height,
+                    frame.format,
+                    frame.pixels.to_vec(),
+                )
+            })
         });
         assert_eq!(seen, Some((64, 32, FORMAT_BGRX, vec![7; 64 * 32 * 4])));
         // A reader holding the frame keeps it intact however many frames follow.
         let held = screen
-            .with_latest_buffer(|_, buffer| buffer.cloned())
+            .hold_latest()
+            .map(|held| held.with(|_, buffer| buffer.cloned()))
             .unwrap()
             .expect("the frame is in shared memory");
         for _ in 0..SHARED_FRAME_SLOTS * 2 {

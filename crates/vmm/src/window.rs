@@ -24,6 +24,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::config::{KEYMAP_THEN_WAIT, MIN_REMEMBERED_SIDE, PANEL_WIDTH, TOOLBAR_WIDTH};
 use crate::ctl::{Command, Controller};
+use crate::frames::HeldFrame;
 use crate::frames::channel_order;
 use crate::gui::{Effect, Gui, Panel};
 use crate::input::button_code;
@@ -569,11 +570,16 @@ struct App {
     /// Recent waits between frames, for the 1% low.
     gaps: crate::usage::FrameGaps,
     /// Holds guest frames to the display's refreshes, while the display's clock runs.
-    pacer: Option<crate::pacing::Pacer<crate::frames::HeldFrame>>,
+    pacer: Option<crate::pacing::Pacer<HeldFrame>>,
     /// The display's refresh period, in seconds, as last announced.
     refresh_period: f64,
     /// The guest frame the pacer picked for the window frame being drawn.
-    paced: Option<crate::frames::HeldFrame>,
+    paced: Option<HeldFrame>,
+    /// The number of the guest frame last given to the pacer, and of the one last drawn.
+    queued_serial: u64,
+    drawn_serial: u64,
+    /// When the display's clock last told of a refresh.
+    refreshed: Instant,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     clock: Option<crate::pacing::DisplayClock>,
     /// Gaps between frames as Android handed them over, for the toolbar beside the on-screen ones.
@@ -925,15 +931,17 @@ impl App {
             let turns = screen.turns();
             let picture = &mut self.picture_texture;
             let ctx = &shown.painter.ctx;
-            match self.paced.take() {
-                Some(held) => held.with(|frame, buffer| {
+            // One the picture has gone past already (drawn anew in between) is not gone back to.
+            let held = self
+                .paced
+                .take()
+                .filter(|held| held.serial() >= self.drawn_serial)
+                .or_else(|| screen.hold_latest());
+            if let Some(held) = held {
+                self.drawn_serial = held.serial();
+                held.with(|frame, buffer| {
                     picture.update(frame, buffer, turns, &render, ctx);
-                }),
-                None => {
-                    screen.with_latest_buffer(|frame, buffer| {
-                        picture.update(frame, buffer, turns, &render, ctx);
-                    });
-                }
+                });
             }
         }
         // The picture's shape is the one of the frame on screen, so clicks match what is seen.
@@ -1341,15 +1349,9 @@ impl App {
             WindowRequest::PauseChanged => {
                 if PAUSE.paused() {
                     self.let_go();
-                    // The display link would wake this loop at every refresh, with nothing new.
-                    self.stop_pacing();
                     self.frame_waiting = true;
-                } else if self.pacer.is_none()
-                    && let Some(shown) = self.shown.take()
-                {
-                    self.start_pacing(&shown);
-                    self.shown = Some(shown);
                 }
+                self.set_pacing();
                 self.sync_pointer();
                 if let Some(shown) = &self.shown {
                     shown.window.request_redraw();
@@ -1637,18 +1639,57 @@ impl App {
     /// Starts holding guest frames to the display's refreshes, where the display's clock and
     /// Metal's presented times are to be had (macOS); elsewhere frames are drawn as they come.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn start_pacing(&mut self, _shown: &Shown) {
+    fn start_pacing(&mut self, shown: &Shown) {
+        let first = self.clock_base.is_none();
         let now = (Instant::now(), std::time::SystemTime::now());
         self.clock_base = Some((crate::pacing::media_time(), now.0, now.1));
+        self.refreshed = now.0;
         if std::env::var_os(crate::config::NO_PACING_VARIABLE).is_some() {
             return;
         }
         self.clock = crate::pacing::DisplayClock::start(Arc::clone(&self.notify));
         if self.clock.is_some() {
             self.pacer = Some(crate::pacing::Pacer::default());
-            eprintln!("{}", copy::PACING_ON);
-        } else {
-            eprintln!("{}", copy::PACING_NO_CLOCK);
+            self.follow_display(&shown.window);
+        }
+        // Said once: it stops and starts with every pause and every time the window is hidden.
+        if first {
+            eprintln!(
+                "{}",
+                if self.clock.is_some() {
+                    copy::PACING_ON
+                } else {
+                    copy::PACING_NO_CLOCK
+                }
+            );
+        }
+    }
+
+    /// Keeps the display's clock on the display the window is on.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn follow_display(&mut self, window: &Window) {
+        use winit::platform::macos::MonitorHandleExtMacOS;
+        if let Some(clock) = &mut self.clock
+            && let Some(monitor) = window.current_monitor()
+        {
+            clock.follow(monitor.native_id());
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn follow_display(&mut self, _window: &Window) {}
+
+    /// Starts or stops holding frames to the display's refreshes: not while there is nothing to
+    /// see, or nothing new, as the clock wakes this loop at every one of them.
+    fn set_pacing(&mut self) {
+        if PAUSE.paused() || self.occluded {
+            self.stop_pacing();
+            self.paced = None;
+        } else if self.pacer.is_none()
+            && let Some(shown) = self.shown.take()
+        {
+            self.start_pacing(&shown);
+            self.shown = Some(shown);
         }
     }
 
@@ -1686,7 +1727,7 @@ impl App {
     /// Draws guest frame `frame` for the display refresh at `refresh`, and times it at the first
     /// refresh the drawing was finished in time for: a refresh with no new frame, or a drawing
     /// that came too late, is a longer gap.
-    fn draw_paced(&mut self, (frame, refresh): (crate::frames::HeldFrame, f64)) {
+    fn draw_paced(&mut self, (frame, refresh): (HeldFrame, f64)) {
         self.paced = Some(frame);
         self.frame_waiting = true;
         self.draw();
@@ -1906,18 +1947,25 @@ impl ApplicationHandler<Notice> for App {
                         .controller
                         .screen
                         .as_ref()
-                        .and_then(|s| s.hold_latest());
-                    let now = crate::pacing::media_time();
-                    if let Some(due) = held.and_then(|held| pacer.frame_arrived(now, held)) {
-                        self.draw_paced(due);
+                        .and_then(|s| s.hold_latest())
+                        // Two frames told of before this loop got to the first are one here.
+                        .filter(|held| held.serial() != self.queued_serial);
+                    if self.refreshed.elapsed() < crate::config::PACING_CLOCK_LOST {
+                        let now = crate::pacing::media_time();
+                        self.queued_serial =
+                            held.as_ref().map_or(self.queued_serial, HeldFrame::serial);
+                        if let Some(due) = held.and_then(|held| pacer.frame_arrived(now, held)) {
+                            self.draw_paced(due);
+                        }
+                        return;
                     }
-                    return;
                 }
                 self.frame_waiting = true;
                 self.gaps.frame(Instant::now());
             }
             Notice::Refresh { at, period } => {
                 self.refresh_period = period;
+                self.refreshed = Instant::now();
                 self.refresh(at, period);
                 return;
             }
@@ -2052,6 +2100,12 @@ impl ApplicationHandler<Notice> for App {
                     self.touch(true);
                 }
             }
+            WindowEvent::Moved(_) => {
+                // Maybe to another display.
+                if let Some(window) = self.shown.as_ref().map(|shown| Arc::clone(&shown.window)) {
+                    self.follow_display(&window);
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 // The mouse's finger comes up with its button, whoever has the button by now.
@@ -2103,6 +2157,7 @@ impl ApplicationHandler<Notice> for App {
             // macOS reports the window minimized, or behind every other window, this way.
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
+                self.set_pacing();
                 // Tell the control socket too: macOS stops waking this loop for its proxy
                 // events while hidden, so window requests are refused rather than stalled.
                 self.controller.occluded.store(occluded, Ordering::SeqCst);
@@ -2328,6 +2383,9 @@ impl WindowLoop {
             gaps: crate::usage::FrameGaps::default(),
             pacer: None,
             paced: None,
+            queued_serial: 0,
+            drawn_serial: 0,
+            refreshed: Instant::now(),
             refresh_period: 0.0,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             clock: None,

@@ -82,7 +82,7 @@ pub enum Outcome {
 /// Fetches the newest release and installs it over this program's folder.
 pub fn update() -> Result<Outcome, String> {
     let suffix = ASSET_SUFFIX.ok_or(copy::UPDATE_UNSUPPORTED)?;
-    let program = std::env::current_exe().map_err(|err| err.to_string())?;
+    let program = crate::config::program().map_err(|err| err.to_string())?;
     #[cfg(target_os = "macos")]
     return update_bundle(&program, suffix);
     #[cfg(not(target_os = "macos"))]
@@ -342,6 +342,10 @@ fn install(from: &Path, to: &Path) -> Result<(), String> {
     done
 }
 
+/// Added to a new file's name until it is whole.
+#[cfg(any(test, not(target_os = "macos")))]
+const FRESH_EXTENSION: &str = ".new";
+
 /// Copies folder `within` of `from` (all of it for an empty path) to the same place in `to`.
 #[cfg(any(test, not(target_os = "macos")))]
 fn install_noting(
@@ -369,6 +373,23 @@ fn install_noting(
         if !source.is_file() {
             continue;
         }
+        // Whole and on the disk before anything is moved, so that a cut between the two renames is
+        // all that can leave the file missing.
+        let mut fresh = target.as_os_str().to_owned();
+        fresh.push(FRESH_EXTENSION);
+        let fresh = PathBuf::from(fresh);
+        std::fs::copy(&source, &fresh)
+            .map(|_| {
+                // A file that may not be opened for writing is left to the system to flush.
+                let _ = std::fs::File::options()
+                    .write(true)
+                    .open(&fresh)
+                    .and_then(|file| file.sync_all());
+            })
+            .map_err(|err| {
+                let _ = std::fs::remove_file(&fresh);
+                err.to_string()
+            })?;
         let old = moved_aside(&target);
         let moved = target.exists();
         if moved {
@@ -377,9 +398,9 @@ fn install_noting(
             moved_names.push_str(&moved_aside(&name).to_string_lossy());
             moved_names.push('\n');
         }
-        // Noted before the copy: one that fails can leave part of a file.
+        // Noted before the rename: if that fails, the old one goes back.
         copied.push((target.clone(), moved));
-        std::fs::copy(&source, &target).map_err(|err| err.to_string())?;
+        std::fs::rename(&fresh, &target).map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -450,7 +471,7 @@ fn remove_moved(dir: &Path) {
 
 /// Removes the files a previous update moved aside, now that nothing has them open.
 pub fn remove_leftovers() {
-    let Some(dir) = std::env::current_exe()
+    let Some(dir) = crate::config::program()
         .ok()
         .and_then(|program| program.parent().map(Path::to_path_buf))
     else {
@@ -459,7 +480,7 @@ pub fn remove_leftovers() {
     remove_moved(&dir);
     // The bundle an update replaced.
     #[cfg(target_os = "macos")]
-    if let Some(bundle) = std::env::current_exe().ok().as_deref().and_then(bundle_of) {
+    if let Some(bundle) = crate::config::program().ok().as_deref().and_then(bundle_of) {
         let _ = std::fs::remove_dir_all(moved_aside(&bundle));
     }
 }

@@ -23,6 +23,9 @@ const APP_ARCHIVE_EXTENSIONS: [&str; 3] = ["apks", "xapk", "apkm"];
 const ZIP_EXTENSION: &str = "zip";
 /// Where OBB files sit inside an archive, and so in the guest's shared storage.
 const OBB_PREFIX: &str = "Android/obb/";
+/// The folders of an `.apks` archive made by Google's bundletool.
+const SPLITS_PREFIX: &str = "splits/";
+const STANDALONES_PREFIX: &str = "standalones/";
 const SUCCESS: &str = "Success";
 
 const ZIP_END_SIGNATURE: u32 = 0x0605_4b50;
@@ -302,6 +305,10 @@ fn parts(path: &Path) -> io::Result<Parts> {
         } else if is_apk(&entry.name) {
             apks.push(entry);
         }
+    }
+    // bundletool puts whole apps for old Androids beside the splits: a second copy of the app.
+    if apks.iter().any(|apk| apk.name.starts_with(SPLITS_PREFIX)) {
+        apks.retain(|apk| !apk.name.starts_with(STANDALONES_PREFIX));
     }
     if apks.is_empty() {
         return Err(io::Error::new(
@@ -817,6 +824,18 @@ mod tests {
         let names = |entries: &[Entry]| entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&apks), ["com.game.apk", "config.en.apk"]);
         assert_eq!(names(&obbs), ["Android/obb/com.game/main.1.com.game.obb"]);
+
+        // Of Google's own archives, the splits, or the one whole app if there are none.
+        let bundle = dir.join("game.apks");
+        let whole = ("standalones/standalone-xhdpi.apk", b"w".as_slice(), false);
+        let split = ("splits/base-master.apk", b"s".as_slice(), false);
+        for (files, wanted) in [(vec![whole, split], split.0), (vec![whole], whole.0)] {
+            std::fs::write(&bundle, zip(&files)).unwrap();
+            let Parts::Archive { apks, .. } = parts(&bundle).unwrap() else {
+                panic!("not read as an archive");
+            };
+            assert_eq!(names(&apks), [wanted]);
+        }
 
         // A directory of splits, and a plain APK.
         let splits = dir.join("splits");
