@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 pub mod adb;
+mod add;
 mod android;
 #[cfg(host_board)]
 pub mod audio;

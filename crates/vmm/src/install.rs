@@ -250,6 +250,17 @@ pub fn is_apk(name: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case(APK_EXTENSION))
 }
 
+/// Whether `path` is to be installed rather than copied. A folder or an app's extension always is,
+/// so that a damaged app says why; a `.zip` only if there is an app in it.
+pub fn is_app(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+    path.is_dir()
+        || [APK_EXTENSION, "apks", "xapk", "apkm"]
+            .iter()
+            .any(|app| extension == *app)
+        || (extension == "zip" && parts(path).is_ok())
+}
+
 /// Works out what installing `path` means: which APKs, and which OBB files.
 fn parts(path: &Path) -> io::Result<Parts> {
     let metadata = std::fs::metadata(path)?;

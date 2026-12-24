@@ -17,6 +17,7 @@
 //! replay on|off
 //! clip <file>
 //! install <file or directory>
+//! add <file or directory> [<tab> <another>]...
 //! location <latitude> <longitude> [<metres above sea level>]
 //! location <map link>
 //! walk <degrees from north> <km/h>
@@ -110,6 +111,9 @@ const WORD_ON: &str = "on";
 const WORD_OFF: &str = "off";
 const WORD_INSTALL: &str = "install";
 const WORD_PUSH: &str = "push";
+const WORD_ADD: &str = "add";
+/// Between the files of one `add`, as a name may hold spaces.
+const ADD_SEPARATOR: char = '\t';
 pub const WORD_LOCATION: &str = "location";
 const WORD_WALK: &str = "walk";
 const WORD_ROUTE: &str = "route";
@@ -212,6 +216,8 @@ pub enum Command {
     },
     /// Install the app at this path.
     Install(PathBuf),
+    /// Files dropped on the window: apps are installed, the rest copied to Download.
+    Add(Vec<PathBuf>),
     /// Copy the file at `path` into the guest, to `to` (a path with no spaces).
     Push {
         path: PathBuf,
@@ -397,6 +403,10 @@ impl std::fmt::Display for Command {
             }
             Self::Clip(path) => write!(f, "{WORD_CLIP} {}", path.display()),
             Self::Install(path) => write!(f, "{WORD_INSTALL} {}", path.display()),
+            Self::Add(paths) => {
+                let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+                write!(f, "{WORD_ADD} {}", paths.join(&ADD_SEPARATOR.to_string()))
+            }
             Self::Push { path, to } => write!(f, "{WORD_PUSH} {} {to}", path.display()),
             Self::Screenshot(path) => write!(f, "{WORD_SCREENSHOT} {}", path.display()),
             Self::Location {
@@ -586,6 +596,9 @@ pub fn parse(line: &str) -> Option<Command> {
             })
         }
         (WORD_INSTALL, _) if !rest.is_empty() => Some(Command::Install(rest.into())),
+        (WORD_ADD, _) if !rest.is_empty() => Some(Command::Add(
+            rest.split(ADD_SEPARATOR).map(PathBuf::from).collect(),
+        )),
         (WORD_PUSH, _) => {
             let (path, to) = rest.rsplit_once(char::is_whitespace)?;
             let path = path.trim_end();
@@ -605,6 +618,12 @@ pub fn with_absolute_paths(line: &str, dir: &Path) -> String {
     let Some(mut command) = parse(line) else {
         return line.to_owned();
     };
+    if let Command::Add(paths) = &mut command {
+        for path in paths {
+            *path = dir.join(&*path);
+        }
+        return command.to_string();
+    }
     let path = match &mut command {
         Command::Screenshot(path)
         | Command::Video(Some(path))
@@ -986,6 +1005,20 @@ impl Controller {
         }
     }
 
+    /// Whether Android in this boot has said that it started. Not to be asked while paused.
+    pub(crate) fn has_booted(&self, port: u16) -> bool {
+        let boot = self.power.boot() + 1;
+        if self.booted.load(Ordering::SeqCst) == boot {
+            return true;
+        }
+        let booted = crate::adb::output_within(port, BOOTED_QUERY, PAUSE_BOOTED_ASK)
+            .is_ok_and(|said| said.trim() == BOOTED_ANSWER);
+        if booted {
+            self.booted.store(boot, Ordering::SeqCst);
+        }
+        booted
+    }
+
     /// Freezes the guest where it is, until `resume`.
     pub fn pause(&self) -> Result<(), String> {
         if !hv::CAN_PAUSE {
@@ -1000,14 +1033,8 @@ impl Controller {
         }
         // A guest that is starting up has host-side time limits running, which would misfire.
         let port = self.adb_port.load(Ordering::SeqCst);
-        let boot = self.power.boot() + 1;
-        if port != 0 && self.booted.load(Ordering::SeqCst) != boot {
-            if !crate::adb::output_within(port, BOOTED_QUERY, PAUSE_BOOTED_ASK)
-                .is_ok_and(|said| said.trim() == BOOTED_ANSWER)
-            {
-                return Err(copy::PAUSE_BOOTING.to_owned());
-            }
-            self.booted.store(boot, Ordering::SeqCst);
+        if port != 0 && !self.has_booted(port) {
+            return Err(copy::PAUSE_BOOTING.to_owned());
         }
         if PAUSE.pause(hv::ticks) {
             if let Some(marker) = self.marker.get()
@@ -1389,6 +1416,9 @@ impl Controller {
                 let port = self.adb_port.load(Ordering::SeqCst);
                 crate::install::install(port, path).map_err(|err| copy::install_failed(path, &err))
             }
+            Command::Add(ref paths) => self
+                .add_files(paths.iter().cloned())
+                .map(|said| eprintln!("{said}")),
             Command::Push { ref path, ref to } => {
                 let port = self.adb_port.load(Ordering::SeqCst);
                 std::fs::File::open(path)
@@ -2133,6 +2163,7 @@ mod tests {
                 duration: Duration::from_secs(30),
             },
             Command::Install("my game.xapk".into()),
+            Command::Add(vec!["a photo.jpg".into(), "-b \"q\".txt".into()]),
             Command::Push {
                 path: "my tar.tar".into(),
                 to: "/data/local/tmp/x.tar".into(),

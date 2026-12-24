@@ -99,7 +99,10 @@ to what the Mac can spare), **Balanced** or **Low-end**.
 signed in anonymously, without Google services. The image has no Google services; apps that need them
 (Google sign-in, some games' logins and purchases) work after **Add Google sign-in**, on Macs with
 Apple silicon only (see "Google sign-in" below). APKs,
-split sets and `.apks`/`.xapk` files can also be dropped on the window.
+split sets and `.apks`/`.xapk` files can also be dropped on the window to install them; any other
+file dropped there is copied to Android's Download folder (folders without APKs are not copied, and
+characters Android refuses in a file name become `_`). Checked headless with `proteus ctl ... add`,
+which shares the drop's code; a real drop on a window has not been tried.
 
 **The window:** Android's own Back, Home and Recents are at the bottom of the screen (or the
 gesture bar: swipe up for Home, in from a side edge for Back), and also on the toolbar (hidden at
@@ -215,6 +218,7 @@ proteus ctl /tmp/proteus.sock video game.mp4          # with sound, until `video
 proteus ctl /tmp/proteus.sock replay on               # keep the last 30 seconds (Mac only)
 proteus ctl /tmp/proteus.sock clip moment.mp4         # save them
 proteus ctl /tmp/proteus.sock install game.xapk        # an APK, a folder of split APKs, or .apks/.xapk
+proteus ctl /tmp/proteus.sock add photo.jpg            # as dropping it on the window
 proteus ctl /tmp/proteus.sock location 3.139 101.6869  # latitude, longitude
 proteus ctl /tmp/proteus.sock location "https://www.google.com/maps/@48.8584,2.2945,15z"  # or a geo: link
 proteus ctl /tmp/proteus.sock route walk.gpx 5         # follow a GPX track at 5 km/h
@@ -466,8 +470,8 @@ Honest list, most important first:
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
 - **Not yet tried for real:** physical gamepads, one or several, unplugged and plugged back in (the
-  guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (the
-  same install was checked through `proteus ctl ... install`), and a split set of several APKs of one
+  guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (what it does
+  was checked through `proteus ctl ... add`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).
 - **An image of this project's own.** Building Android needs a large Linux machine this project does
   not have, so it runs Google's unmodified test image, trimmed at each boot, not stripped.

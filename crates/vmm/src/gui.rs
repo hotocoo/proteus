@@ -5,8 +5,9 @@
 //! Work that takes a while (installing, the guest's shell, recording) runs on its own thread and
 //! reports back with a `Notice`, so the window keeps drawing.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use egui::{RichText, Ui, Vec2};
@@ -21,6 +22,7 @@ use crate::input::{
 };
 use crate::pause::PAUSE;
 use crate::settings_ui::{Action, Form};
+use crate::shared::lock;
 use crate::style::{self, icons, icons::Icon};
 use crate::window::Notice;
 use crate::{adb, instance};
@@ -353,6 +355,8 @@ pub struct Gui {
     instance: Option<String>,
     pub open: Option<Panel>,
     status: String,
+    /// Files still to be added; `None` while no thread is adding.
+    adding: Arc<Mutex<Option<VecDeque<PathBuf>>>>,
     /// The status as last shown and since when, so it can go away after a while.
     status_seen: std::cell::RefCell<(String, Instant)>,
     /// Frames the guest showed per second, as last counted.
@@ -414,6 +418,7 @@ impl Gui {
             instance,
             open: None,
             status: String::new(),
+            adding: Arc::default(),
             status_seen: std::cell::RefCell::new((String::new(), Instant::now())),
             fps: None,
             low_fps: None,
@@ -500,6 +505,30 @@ impl Gui {
         if let Err(err) = started {
             self.status = err.to_string();
         }
+    }
+
+    /// Installs or copies `paths`, after any already on their way, and says once how all went.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>) {
+        self.status = text::WORKING.to_owned();
+        let adding = Arc::clone(&self.adding);
+        match &mut *lock(&adding) {
+            Some(queue) => return queue.extend(paths),
+            idle => *idle = Some(paths.into()),
+        }
+        let next = Arc::clone(&adding);
+        self.guest(
+            move |controller| {
+                controller.add_files(std::iter::from_fn(|| {
+                    let mut queue = lock(&next);
+                    let path = queue.as_mut().and_then(VecDeque::pop_front);
+                    if path.is_none() {
+                        *queue = None;
+                    }
+                    path
+                }))
+            },
+            Notice::Status,
+        );
     }
 
     /// Runs `command` in the guest's shell on its own thread; `done` turns what it printed into
@@ -1408,6 +1437,27 @@ mod tests {
             .execute(&Command::Record(macro_file.to_owned()))
             .unwrap();
         Arc::new(controller)
+    }
+
+    #[test]
+    fn a_drop_ends_in_one_status_that_names_the_failures() {
+        let (sender, said) = std::sync::mpsc::channel();
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(move |notice| {
+            let _ = sender.send(notice);
+        });
+        let mut gui = Gui::new(Arc::new(Controller::default()), notify, None, None);
+        gui.add_files(vec!["a.jpg".into(), "b.apk".into()]);
+        gui.notice(said.recv().unwrap());
+        assert_ne!(gui.status, text::WORKING);
+        assert!(
+            gui.status.contains(crate::copy::CTL_NO_ADB),
+            "{}",
+            gui.status
+        );
+        // The thread is done, so the next drop starts one of its own.
+        gui.add_files(vec!["c.jpg".into()]);
+        gui.notice(said.recv().unwrap());
+        assert!(gui.status.starts_with("c.jpg"), "{}", gui.status);
     }
 
     #[test]
