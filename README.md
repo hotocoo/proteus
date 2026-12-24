@@ -19,10 +19,10 @@ not redistribute it), makes an instance with the Gaming settings fitted to this 
 MacBook Air, 6 CPUs and 4 GB) and starts it. It asks for 7 GB of free disk before it downloads. If something fails, the
 window says what to do, and pressing again carries on without downloading what already arrived.
 
-Tried: the download, resuming and each failure against a stand-in server on this computer, and setting
-up and booting a real instance, headless, from an image already there, and asking Google for one byte
-of the package (it answers with its length, so a cut download can carry on). Not tried: the one-press
-download from Google itself, the button in a real window, and Windows or Linux.
+Tried: the download from Google itself, stopped at 404 MB, carried on, and compared with an image
+downloaded by hand (every file the same), and a new instance made from it (Android up in 8 seconds on
+an M4 Max, headless); each failure against a stand-in server on this computer. Not tried: the button in
+a real window, and Windows or Linux.
 
 **Set it up myself** gives the usual pages: **Download Android**, or by hand: open
 <https://ci.android.com/builds/submitted/16644040/aosp_cf_arm64_only_phone-userdebug/latest>,
