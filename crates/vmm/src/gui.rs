@@ -706,7 +706,8 @@ impl Gui {
         if seen.0 != self.status {
             *seen = (self.status.clone(), Instant::now());
         }
-        let left = crate::config::STATUS_SHOWN.checked_sub(seen.1.elapsed())?;
+        let reading = config::STATUS_SHOWN_PER_CHARACTER * self.status.chars().count() as u32;
+        let left = (config::STATUS_SHOWN + reading).checked_sub(seen.1.elapsed())?;
         (!self.status.is_empty()).then_some((self.status.as_str(), left))
     }
 

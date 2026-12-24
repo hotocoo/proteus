@@ -464,7 +464,11 @@ const RECORDING_EXTENSION: &str = "mp4";
 pub const TOOLBAR_WIDTH: f32 = 112.0;
 /// How long a status message stays up, and how far above the window's bottom edge it sits.
 pub const STATUS_SHOWN: Duration = Duration::from_secs(4);
+/// How much longer it stays for each character of it, so that a long one can be read.
+pub const STATUS_SHOWN_PER_CHARACTER: Duration = Duration::from_millis(40);
 pub const STATUS_OFFSET: [f32; 2] = [0.0, -16.0];
+/// The most of the picture's width it takes.
+pub const STATUS_WIDTH: f32 = 0.8;
 /// How near the picture's right edge, in points, the pointer brings out the toolbar's handle (the
 /// toolbar itself opens and closes only when the handle is clicked), and how far past the handle
 /// it must move for it to go back.
