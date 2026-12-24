@@ -182,6 +182,10 @@ const PASTE_KEY: &str = "input keyevent 279";
 /// Reads Android's clipboard: `IClipboard.getPrimaryClip` (transaction 4) as the shell's package.
 /// The text is in the reply only, so the command `adbd` logs holds none of it.
 const CLIP_GET: &str = "service call clipboard 4 s16 com.android.shell i32 -1 i32 0 i32 0";
+/// How `service call` begins a reply.
+const CLIP_REPLY_HEAD: &str = "Result: Parcel(";
+/// A `ClipDescription`'s time (8 bytes), styled flag and classification (4 each).
+const CLIP_DESCRIPTION_FIXED: usize = 16;
 /// Shows Android's on-screen keyboard beside a hardware one, or stops showing it, and prints
 /// which (`1` shown).
 const ON_SCREEN_KEYBOARD_TOGGLE: &str = "k=show_ime_with_hard_keyboard; \
@@ -1382,7 +1386,7 @@ fn clip_command(clipboard: &str) -> String {
 fn parcel_words(printed: &str) -> Option<Vec<u32>> {
     let body = printed
         .trim_end()
-        .strip_prefix("Result: Parcel(")?
+        .strip_prefix(CLIP_REPLY_HEAD)?
         .strip_suffix(')')?;
     let mut words = Vec::new();
     for line in body.lines() {
@@ -1484,7 +1488,7 @@ fn clip_text(printed: &str) -> Option<Result<String, NoText>> {
         }
     }
     parcel.bundle()?;
-    parcel.bytes(16)?;
+    parcel.bytes(CLIP_DESCRIPTION_FIXED)?;
     parcel.bundle()?;
     // No icon, at least one item, and the kind of its text.
     (parcel.int()? == 0 && parcel.int()? > 0).then_some(())?;

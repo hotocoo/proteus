@@ -5,6 +5,7 @@
 //! frame is turned and scaled) is a plain function with tests, because the rest can only be checked
 //! by eye.
 
+use egui::text_selection::LabelSelectionState;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1493,7 +1494,16 @@ impl App {
                 self.send(Command::Rotate([0.0, 0.0, degrees]));
             }
             Shortcut::Screenshot => self.gui.screenshot(),
-            Shortcut::Copy => self.gui.copy(),
+            // Text selected in the controls is egui's own to copy.
+            Shortcut::Copy => {
+                let selected = self.shown.as_ref().and_then(|shown| {
+                    let ctx = &shown.painter.ctx;
+                    ctx.with_plugin(|labels: &mut LabelSelectionState| labels.has_selection())
+                });
+                if selected != Some(true) {
+                    self.gui.copy();
+                }
+            }
             Shortcut::Paste => {
                 let text = self.shown.as_mut().and_then(|s| s.painter.clipboard_text());
                 self.gui.paste(text);
