@@ -47,6 +47,11 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Same, once either side has finished sending: the flow is only waiting for the other side to follow.
 const TCP_HALF_CLOSED_TIMEOUT: Duration = Duration::from_secs(120);
+/// A relayed connection silent for this long is asked whether its other end is still there, this
+/// often, and given up after this many questions without an answer.
+pub const KEEPALIVE_IDLE_SECS: i32 = 60;
+pub const KEEPALIVE_INTERVAL_SECS: i32 = 10;
+pub const KEEPALIVE_PROBES: i32 = 6;
 /// How soon the loop looks again while the guest is not draining the frames queued for it.
 const RX_FULL_RETRY: Duration = Duration::from_millis(5);
 /// A UDP port mapping unused for this long is released.

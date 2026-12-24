@@ -689,7 +689,8 @@ impl Gpu3d {
     /// Refuses a new resource id once `MAX_LIVE_RESOURCES` are alive, or once the renderer would
     /// hold more than `MAX_LIVE_BYTES` across all of them. A re-created id frees its old charge.
     fn admit(&self, resource: u32, bytes: u64) -> Result<(), u32> {
-        if resource == 0 {
+        // One the guest still has mapped cannot be made again: its memory would go from under it.
+        if resource == 0 || self.mapped.contains_key(&resource) {
             return Err(RESP_ERR_INVALID_RESOURCE_ID);
         }
         if self.live.len() >= MAX_LIVE_RESOURCES && !self.live.contains_key(&resource) {
@@ -1277,6 +1278,11 @@ mod tests {
         assert_eq!(
             run(&mut gpu, CMD_MAP_BLOB, 7, &map),
             Err(RESP_ERR_INVALID_PARAMETER)
+        );
+        // So is making it again while it is mapped.
+        assert_eq!(
+            run(&mut gpu, CMD_CREATE_BLOB, 7, &blob),
+            Err(RESP_ERR_INVALID_RESOURCE_ID)
         );
         // ...and leaves the renderer's mapping, which the guest still uses, alone.
         assert!(!log.0.lock().unwrap().contains(&"unmapped 11".to_owned()));

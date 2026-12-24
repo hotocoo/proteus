@@ -261,6 +261,65 @@ fn plain_bytes_flow_both_ways_and_the_guests_close_reaches_the_host_as_end_of_st
 }
 
 #[test]
+fn a_small_message_does_not_wait_for_the_guest_to_acknowledge_the_one_before() {
+    let mut rig = Rig::new();
+    let guest = rig.connect();
+    rig.send(guest, b"hi");
+    let mut host = rig.accept();
+    rig.host_reads(&mut host, 2);
+    // As Linux does, only longer, so that a busy machine is not taken for the wait.
+    let ack_delay = Duration::from_secs(2);
+    rig.socket(guest)
+        .set_ack_delay(Some(smoltcp::time::Duration::from_millis(2000)));
+    let mut got = Vec::new();
+    let began = Instant::now();
+    for sent in 1..=5 {
+        host.write_all(b"m").unwrap();
+        rig.until("a message", |rig| {
+            rig.received(guest, &mut got);
+            got.len() >= sent
+        });
+    }
+    assert!(began.elapsed() < ack_delay, "{:?}", began.elapsed());
+}
+
+#[test]
+fn what_the_guest_sent_before_closing_still_arrives_when_the_host_has_closed_its_side() {
+    let mut rig = Rig::new();
+    let guest = rig.connect();
+    rig.send(guest, b"hi");
+    let mut host = rig.accept();
+    rig.host_reads(&mut host, 2);
+    // The host reads nothing for now, until some of the upload is stuck here on its way.
+    let stuck = |rig: &Rig| {
+        rig.worker.flows.values().any(|flow| {
+            let socket = rig.worker.sockets.get::<tcp::Socket>(flow.handle);
+            !flow.host_writable && socket.recv_queue() > 0
+        })
+    };
+    let mut sent = 0;
+    // The system's buffers grow as they fill, so only what stays stuck is.
+    let mut since = Instant::now();
+    rig.until("the host's buffers to fill", |rig| {
+        if !stuck(rig) {
+            since = Instant::now();
+            if rig.socket(guest).send_queue() == 0 {
+                sent += rig.socket(guest).send_slice(&[7; 4096]).unwrap();
+            }
+        }
+        since.elapsed() >= SETTLE
+    });
+    // The guest closes and that arrives; then the host closes its side, still without reading.
+    rig.socket(guest).close();
+    rig.run_for(SETTLE);
+    host.shutdown(std::net::Shutdown::Write).unwrap();
+    rig.run_for(SETTLE);
+    let mut got = Vec::new();
+    rig.until("the whole upload", |_| drain(&mut host, &mut got));
+    assert_eq!(got.len(), sent);
+}
+
+#[test]
 fn a_host_connection_that_breaks_reaches_the_guest_as_a_reset_not_a_clean_end() {
     let mut rig = Rig::new();
     let guest = rig.connect();

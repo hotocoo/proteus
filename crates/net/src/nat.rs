@@ -32,8 +32,9 @@ use smoltcp::wire::{
 };
 
 use crate::config::{
-    ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, LOOKUP_WAIT, MAX_ADB_FLOWS,
-    MAX_SOCKET_ERRORS, NetConfig,
+    ADB_PORT_ATTEMPTS, AdbForward, HOST_ADDRS_REFRESH, KEEPALIVE_IDLE_SECS,
+    KEEPALIVE_INTERVAL_SECS, KEEPALIVE_PROBES, LOOKUP_WAIT, MAX_ADB_FLOWS, MAX_SOCKET_ERRORS,
+    NetConfig,
 };
 use crate::dns::{self, Answer};
 use crate::frames::{self, Echo, Ingress, UdpDatagram};
@@ -363,6 +364,8 @@ struct Worker {
     /// Reused buffers for one guest frame and one host datagram.
     frame: Vec<u8>,
     datagram: Vec<u8>,
+    /// The last turn ended with frames of the guest's still waiting.
+    guest_pending: bool,
 }
 
 /// Raises this process's limit on open files to `wanted` if it is lower. macOS starts apps with
@@ -409,6 +412,73 @@ pub(crate) fn set_buffer(socket: &UdpSocket, option: libc::c_int, size: usize) {
             size_of::<libc::c_int>() as libc::socklen_t,
         )
     };
+}
+
+/// Has the system ask now and then whether the other end of an idle connection is still there. The
+/// guest cannot tell: its own questions are answered here. Without it, an app waiting for a push
+/// after the network changed, or the computer slept, waits until `tcp_idle_timeout`.
+fn keep_alive(stream: &TcpStream) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        #[cfg(target_os = "macos")]
+        let idle = libc::TCP_KEEPALIVE;
+        #[cfg(target_os = "linux")]
+        let idle = libc::TCP_KEEPIDLE;
+        for (level, option, value) in [
+            (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+            (libc::IPPROTO_TCP, idle, KEEPALIVE_IDLE_SECS),
+            (
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPINTVL,
+                KEEPALIVE_INTERVAL_SECS,
+            ),
+            (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, KEEPALIVE_PROBES),
+        ] {
+            // SAFETY: the descriptor is open, and `value` is a live `c_int` of the length given.
+            // If refused, the connection is as before.
+            unsafe {
+                libc::setsockopt(
+                    stream.as_raw_fd(),
+                    level,
+                    option,
+                    (&raw const value).cast(),
+                    size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock;
+        for (level, option, value) in [
+            (WinSock::SOL_SOCKET, WinSock::SO_KEEPALIVE, 1),
+            (
+                WinSock::IPPROTO_TCP,
+                WinSock::TCP_KEEPIDLE,
+                KEEPALIVE_IDLE_SECS,
+            ),
+            (
+                WinSock::IPPROTO_TCP,
+                WinSock::TCP_KEEPINTVL,
+                KEEPALIVE_INTERVAL_SECS,
+            ),
+            (WinSock::IPPROTO_TCP, WinSock::TCP_KEEPCNT, KEEPALIVE_PROBES),
+        ] {
+            // SAFETY: the socket is open, and `value` is a live `i32` of the length given. If
+            // refused (before Windows 10 1709), the connection is as before.
+            unsafe {
+                WinSock::setsockopt(
+                    stream.as_raw_socket() as WinSock::SOCKET,
+                    level,
+                    option,
+                    (&raw const value).cast(),
+                    size_of::<i32>() as i32,
+                )
+            };
+        }
+    }
 }
 
 /// Binds the loopback port `adb` connects to, moving up a little if the wanted one is taken.
@@ -508,6 +578,7 @@ impl Worker {
             next_token: FIRST_DYNAMIC_TOKEN,
             next_ephemeral: *EPHEMERAL_PORTS.start(),
             frame: Vec::with_capacity(MAX_FRAME_LEN),
+            guest_pending: false,
             datagram: vec![0u8; MAX_DATAGRAM_LEN],
             cfg,
         })
@@ -541,7 +612,13 @@ impl Worker {
 
     fn new_socket(&self) -> tcp::Socket<'static> {
         let buffer = || tcp::SocketBuffer::new(vec![0u8; self.cfg.tcp_buffer_len]);
-        tcp::Socket::new(buffer(), buffer())
+        let mut socket = tcp::Socket::new(buffer(), buffer());
+        // The guest is a step away, so nothing is saved by holding a game's small messages back:
+        // held, each waits for the guest's delayed acknowledgement of the one before (40 ms on
+        // Linux). Nor is it made to wait for this end's.
+        socket.set_nagle_enabled(false);
+        socket.set_ack_delay(None);
+        socket
     }
 
     fn udp_to_guest(&mut self, src: SocketAddrV4, guest_port: u16, payload: &[u8]) {
@@ -574,7 +651,13 @@ impl Worker {
 
     fn ingress(&mut self) {
         let mut frame = std::mem::take(&mut self.frame);
-        while self.link.next_from_guest(&mut frame) {
+        // Bounded, so that a guest that sends without pause does not keep the turn from the rest.
+        self.guest_pending = true;
+        for _ in 0..self.cfg.max_queued_frames {
+            if !self.link.next_from_guest(&mut frame) {
+                self.guest_pending = false;
+                break;
+            }
             self.handle_guest_frame(&frame);
         }
         self.frame = frame;
@@ -1290,6 +1373,7 @@ impl Worker {
             {
                 Ok(_) => {
                     let _ = host.set_nodelay(true);
+                    keep_alive(host);
                     flow.phase = Phase::Relaying;
                 }
                 Err(err) if err.kind() == ErrorKind::NotConnected => {
@@ -1398,7 +1482,12 @@ impl Worker {
                 socket.abort();
                 return false;
             }
-        } else if flow.host_eof && socket.may_send() {
+        } else if flow.host_eof
+            && socket.may_send()
+            // The guest has closed too, and what it sent before is not all with the host yet: the
+            // connection would end here and take that with it.
+            && !(socket.state() == tcp::State::CloseWait && socket.can_recv())
+        {
             socket.close();
         }
         // States in which the guest has sent its FIN and everything before it has been received.
@@ -1494,7 +1583,10 @@ impl Worker {
         let now = Instant::now();
         // With the guest not draining its queue the stack's "now" would spin the loop; look again
         // after a short pause instead.
-        let stack = if self.wire.to_guest.len() >= self.cfg.max_queued_frames {
+        let stack = if self.guest_pending {
+            // It does not say so again until all it sent was taken.
+            Some(Duration::ZERO)
+        } else if self.wire.to_guest.len() >= self.cfg.max_queued_frames {
             Some(self.cfg.rx_full_retry)
         } else if !self.wire.to_stack.is_empty() {
             // Left over from when that queue was full; the stack does not count them.
