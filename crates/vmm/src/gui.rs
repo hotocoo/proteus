@@ -1450,7 +1450,7 @@ mod tests {
         gui.notice(said.recv().unwrap());
         assert_ne!(gui.status, text::WORKING);
         assert!(
-            gui.status.contains(crate::copy::CTL_NO_ADB),
+            gui.status.contains(crate::copy::ADD_NO_ADB),
             "{}",
             gui.status
         );

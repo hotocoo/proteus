@@ -619,6 +619,7 @@ pub fn ctl_record_failed(said: &str) -> String {
 
 pub const GUI_FILL_THREAD: &str = "window shape";
 
+pub const ADD_NO_ADB: &str = "files cannot be added while this instance has no network";
 /// What a file is saved as if its name leaves nothing usable.
 pub const ADDED_UNNAMED: &str = "file";
 

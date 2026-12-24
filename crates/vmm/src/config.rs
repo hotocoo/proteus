@@ -860,6 +860,9 @@ pub const GUEST_SHARED_STORAGE: &str = "/sdcard";
 pub const GUEST_DOWNLOADS: &str = "/sdcard/Download";
 /// Has Android's media library take in the file named after it, for Files and Gallery.
 pub const MEDIA_SCAN: &str = "content call --uri content://media/ --method scan_file --arg";
+/// Characters Android's shared storage refuses in a file name, and what stands in for them.
+pub const ADDED_NAME_REFUSED: [char; 9] = ['"', '*', '/', ':', '<', '>', '?', '\\', '|'];
+pub const ADDED_NAME_STAND_IN: char = '_';
 /// Longest name an added file is saved under, leaving room below the file system's 255 bytes for
 /// the number that tells two of a name apart.
 pub const ADDED_NAME_MAX_BYTES: usize = 200;

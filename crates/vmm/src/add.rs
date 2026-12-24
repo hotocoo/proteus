@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering;
 
 use crate::adb::quote;
 use crate::config::{
-    ADD_FAILURES_SHOWN, ADDED_EXTENSION_MAX_BYTES, ADDED_NAME_MAX_BYTES, GUEST_DOWNLOADS,
-    MEDIA_SCAN,
+    ADD_FAILURES_SHOWN, ADDED_EXTENSION_MAX_BYTES, ADDED_NAME_MAX_BYTES, ADDED_NAME_REFUSED,
+    ADDED_NAME_STAND_IN, GUEST_DOWNLOADS, MEDIA_SCAN,
 };
 use crate::ctl::Controller;
 use crate::pause::PAUSE;
@@ -37,13 +37,12 @@ fn safe_name(name: &str) -> (String, String) {
     let mut safe: String = name
         .chars()
         .map(|c| match c {
-            '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|' => '_',
-            c if c.is_control() => '_',
+            c if ADDED_NAME_REFUSED.contains(&c) || c.is_control() => ADDED_NAME_STAND_IN,
             c => c,
         })
         .collect();
     if safe.starts_with('.') {
-        safe.replace_range(..1, "_");
+        safe.replace_range(..1, &ADDED_NAME_STAND_IN.to_string());
     }
     if safe.is_empty() {
         safe = copy::ADDED_UNNAMED.to_owned();
@@ -132,7 +131,7 @@ impl Controller {
         }
         let port = self.adb_port.load(Ordering::SeqCst);
         if port == 0 {
-            return Err(copy::CTL_NO_ADB.to_owned());
+            return Err(copy::ADD_NO_ADB.to_owned());
         }
         if !self.has_booted(port) {
             return Err(copy::PAUSE_BOOTING.to_owned());
