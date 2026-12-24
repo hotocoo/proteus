@@ -314,6 +314,9 @@ impl Command {
                     | Self::Wait(_)
                     | Self::Record(_)
                     | Self::RecordStop
+                    | Self::Video(None)
+                    | Self::Replay(_)
+                    | Self::Clip(_)
                     | Self::Screenshot(_)
                     | Self::WindowShot(_)
                     | Self::WindowClick { .. }
@@ -1022,10 +1025,11 @@ impl Controller {
     /// Lets a paused guest go on, and puts its clock right. True if it was paused.
     pub fn resume(&self) -> bool {
         let was = PAUSE.resume(hv::ticks);
+        // Even if not paused: a pause that ended while it was being marked leaves its marker.
+        if let Some(marker) = self.marker.get() {
+            let _ = std::fs::remove_file(marker);
+        }
         if was {
-            if let Some(marker) = self.marker.get() {
-                let _ = std::fs::remove_file(marker);
-            }
             self.window_told();
             let port = self.adb_port.load(Ordering::SeqCst);
             if port != 0 {
@@ -1288,14 +1292,14 @@ impl Controller {
         Ok(())
     }
 
-    /// Waits, in short steps so that a cancelled macro stops soon.
-    fn wait(&self, duration: Duration) -> Result<(), String> {
-        let until = Instant::now() + duration;
+    /// Waits, in short steps so that a cancelled macro stops soon, by the clock `now`.
+    fn wait(&self, duration: Duration, now: impl Fn() -> Instant) -> Result<(), String> {
+        let until = now() + duration;
         loop {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err(copy::CTL_MACRO_CANCELLED.to_owned());
             }
-            let left = until.saturating_duration_since(Instant::now());
+            let left = until.saturating_duration_since(now());
             if left.is_zero() {
                 return Ok(());
             }
@@ -1453,7 +1457,7 @@ impl Controller {
                 if self.playing.load(Ordering::SeqCst) == 0 {
                     self.cancel.store(false, Ordering::SeqCst);
                 }
-                self.wait(duration)
+                self.wait(duration, Instant::now)
             }
             Command::Run { ref path, times } => {
                 let commands = read_macro(path)?;
@@ -1463,8 +1467,11 @@ impl Controller {
                 let mut held: Vec<Command> = Vec::new();
                 let played = (0..times).try_for_each(|_| {
                     commands.iter().try_for_each(|(made, command)| {
-                        // A macro holds still with the guest.
+                        // A macro holds still with the guest, and so do its waits.
                         PAUSE.wait();
+                        if let Command::Wait(duration) = *command {
+                            return self.wait(duration, || PAUSE.now());
+                        }
                         if self.cancel.load(Ordering::SeqCst) {
                             return Err(copy::CTL_MACRO_CANCELLED.to_owned());
                         }
@@ -1473,7 +1480,15 @@ impl Controller {
                             (Some(made), Some(now)) => made.convert(command.clone(), now)?,
                             _ => command.clone(),
                         };
-                        self.execute(&command)?;
+                        let mut done = self.execute(&command);
+                        // Paused just then: done once the guest goes on, unless cancelled.
+                        while done.as_ref().is_err_and(|why| why == copy::CTL_PAUSED)
+                            && !self.cancel.load(Ordering::SeqCst)
+                        {
+                            PAUSE.wait();
+                            done = self.execute(&command);
+                        }
+                        done?;
                         if let Some(release) = command.release() {
                             held.retain(|other| *other != release);
                             if !command.is_release() {
@@ -1623,8 +1638,8 @@ fn set_clock(port: u16, due: &Arc<AtomicBool>) {
     let set = move || {
         loop {
             // Paused again already: the time is read when the guest can take it.
-            PAUSE.wait();
             let pauses = PAUSE.count();
+            PAUSE.wait();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();

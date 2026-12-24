@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::copy;
+use crate::pause::PAUSE;
 
 use devices::virtio::console::ConsoleHandle;
 
@@ -311,7 +312,7 @@ impl Location {
     /// `None` stops where it is. Fails if no position has been set yet.
     pub fn walk(&self, heading: Option<(f64, f64)>) -> Result<(), String> {
         let mut plan = self.plan();
-        let now = Instant::now();
+        let now = PAUSE.now();
         let here = plan.as_ref().ok_or(copy::LOCATION_NOT_SET)?.at(now).fix;
         *plan = Some(match heading {
             Some((bearing, km_per_hour)) => Plan::Walk {
@@ -332,13 +333,13 @@ impl Location {
         *self.plan() = Some(Plan::Route {
             points,
             speed: metres_per_second(km_per_hour),
-            since: Instant::now(),
+            since: PAUSE.now(),
         });
         Ok(())
     }
 
     fn get(&self) -> Option<Moving> {
-        self.plan().as_ref().map(|plan| plan.at(Instant::now()))
+        self.plan().as_ref().map(|plan| plan.at(PAUSE.now()))
     }
 }
 

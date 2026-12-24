@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::config::{PAUSE_TIMEOUT, STOP_KICK_INTERVAL};
 use crate::shared::lock;
@@ -24,6 +24,9 @@ struct State {
     frozen_at: Option<u64>,
     /// Ticks the guest has not seen, over all pauses.
     skipped: u64,
+    /// The same in time: since when this pause lasts, and how long the ones before it did.
+    since: Option<Instant>,
+    rested: Duration,
     kick: Option<Kick>,
     /// Pauses begun.
     count: u64,
@@ -74,6 +77,14 @@ impl Pause {
     #[cfg(any(test, target_arch = "aarch64"))]
     pub fn skipped(&self) -> u64 {
         lock(&self.state).skipped
+    }
+
+    /// Now, on a clock that stands still while the guest does.
+    pub fn now(&self) -> Instant {
+        let state = lock(&self.state);
+        let now = Instant::now();
+        let rested = state.rested + state.since.map_or(Duration::ZERO, |since| now - since);
+        now.checked_sub(rested).unwrap_or(now)
     }
 
     /// The machine that runs now, or `None` as it ends.
@@ -144,6 +155,7 @@ impl Pause {
         // Read only now: a later reading than any the guest has made, so its counter cannot
         // step back.
         state.frozen_at = Some(ticks());
+        state.since = Some(Instant::now());
         true
     }
 
@@ -152,6 +164,9 @@ impl Pause {
         let mut state = lock(&self.state);
         if let Some(since) = state.frozen_at.take() {
             state.skipped += ticks().saturating_sub(since);
+        }
+        if let Some(since) = state.since.take() {
+            state.rested += since.elapsed();
         }
         let was = self.wanted.swap(false, Ordering::SeqCst);
         state.watchers.iter().for_each(Thread::unpark);
@@ -183,6 +198,22 @@ mod tests {
         assert!(woken(), "by the pause");
         assert!(pause.resume(|| 0));
         assert!(woken(), "by the resume");
+    }
+
+    #[test]
+    fn its_clock_stands_still_while_paused() {
+        let pause = Pause::default();
+        pause.machine(Some(Arc::new(|| {})));
+        let nap = Duration::from_millis(20);
+        let began = pause.now();
+        assert!(pause.pause(|| 0));
+        let paused = pause.now();
+        thread::sleep(nap);
+        assert_eq!(pause.now(), paused);
+        assert!(pause.resume(|| 0));
+        thread::sleep(nap);
+        assert!(pause.now() >= paused + nap && paused >= began);
+        assert!(Instant::now() - pause.now() >= nap, "behind by the pause");
     }
 
     #[test]

@@ -8,7 +8,7 @@ index 726438b..b2cef99 100644
  
 +    // Proteus: a whole frame read into one buffer of the caller's goes there straight from the
 +    // staging buffer. A stop in mLinear is one more copy of every frame the window shows.
-+    if (mResourceType == VirtioGpuResourceType::COLOR_BUFFER && mCreateArgs && iovs &&
++    if (mResourceType == VirtioGpuResourceType::COLOR_BUFFER && mCreateArgs && iovs && offset == 0 &&
 +        iovs->size() == 1 && box->x == 0 && box->y == 0 && box->w == mCreateArgs->width &&
 +        box->h == mCreateArgs->height) {
 +        const auto format = ToGfxstreamFormat(mCreateArgs->format);

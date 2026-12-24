@@ -241,9 +241,9 @@ fn opened((ring, owned): (rtrb::Producer<i16>, Arc<Owned>)) -> Output {
 /// A sink that takes nothing while the guest is paused. Taken then, the guest's whole buffer would
 /// come back while it stands still, and its driver stops for good (`CATCH_UP` in
 /// `devices::virtio::snd`).
-pub struct Pausing(pub Box<dyn AudioSink>);
+pub struct Pausing<T: ?Sized>(pub Box<T>);
 
-impl AudioSink for Pausing {
+impl AudioSink for Pausing<dyn AudioSink> {
     fn start(&mut self) {
         self.0.start();
     }
@@ -252,6 +252,24 @@ impl AudioSink for Pausing {
         PAUSE.wait();
         self.0.play(frames);
         // Paused meanwhile: these are not handed back either.
+        PAUSE.wait();
+    }
+}
+
+/// A microphone gives nothing while the guest is paused either: its recording buffers would all
+/// come back full at once when it goes on, which Android takes as lost sound.
+impl AudioSource for Pausing<dyn AudioSource> {
+    fn start(&mut self, format: Format) {
+        self.0.start(format);
+    }
+
+    fn stop(&mut self) {
+        self.0.stop();
+    }
+
+    fn read(&mut self, frames: &mut [u8]) {
+        PAUSE.wait();
+        self.0.read(frames);
         PAUSE.wait();
     }
 }

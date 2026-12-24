@@ -981,7 +981,9 @@ pub fn run_in(
         };
         let mut card = Sound::new(Box::new(crate::audio::Pausing(sink)));
         if config.microphone {
-            card = card.with_microphone(Box::new(crate::audio::Microphone::default()));
+            let microphone: Box<dyn devices::virtio::snd::AudioSource> =
+                Box::new(crate::audio::Microphone::default());
+            card = card.with_microphone(Box::new(crate::audio::Pausing(microphone)));
         }
         attach(slot, Box::new(card))?;
     }
