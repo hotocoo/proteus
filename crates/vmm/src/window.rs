@@ -219,6 +219,22 @@ fn handle_wanted(inside: f32, shown: bool, busy: bool) -> bool {
     }
 }
 
+/// Says `status` at the bottom of the room left for the picture.
+fn status_ui(ui: &egui::Ui, status: &str) {
+    let room = ui.available_rect_before_wrap();
+    // Its own area for each line: egui keeps an area's size, and would squeeze a long line into the
+    // width of a short one before it.
+    egui::Area::new(ui.scope_id().with((copy::STATUS_ID, status)))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(room.center_bottom() + egui::Vec2::from(crate::config::STATUS_OFFSET))
+        .interactable(false)
+        .default_width(room.width() * crate::config::STATUS_WIDTH)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(status));
+        });
+}
+
 /// The small handle at the picture's right edge, `edge`, that shows or hides the toolbar beside
 /// it: where it is drawn, and whether it was clicked.
 fn toolbar_handle_ui(ui: &egui::Ui, edge: egui::Rect, open: bool) -> (egui::Rect, bool) {
@@ -945,15 +961,7 @@ impl App {
             // A pop-up over the bottom of the picture that goes away by itself, so that it never
             // takes room from the game or hides it for long.
             if let Some((status, left)) = gui.status() {
-                egui::Area::new(ui.scope_id().with(copy::STATUS_ID))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::CENTER_BOTTOM, crate::config::STATUS_OFFSET)
-                    .interactable(false)
-                    .show(ui.ctx(), |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.label(status);
-                        });
-                    });
+                status_ui(ui, status);
                 ui.ctx().request_repaint_after(left);
             }
             egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -2296,6 +2304,22 @@ mod tests {
 
     const FORMAT_BGRX: u32 = 2;
     const FORMAT_RGBA: u32 = 67;
+
+    #[test]
+    fn a_long_status_after_a_short_one_is_not_squeezed_into_its_width() {
+        use egui_kittest::kittest::Queryable;
+        let long = "Saved /Users/someone/Desktop/proteus-1798103707539.mp4";
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 900.0))
+            .build_ui_state(|ui, said: &mut &str| status_ui(ui, said), "Recording…");
+        harness.run();
+        *harness.state_mut() = long;
+        harness.run();
+        let shown = harness.get_by_label(long).rect();
+        assert!(shown.width() > 4.0 * shown.height(), "{shown:?}");
+        assert!((shown.center().x - 450.0).abs() < 10.0, "{shown:?}");
+        assert!(shown.max.y < 900.0, "{shown:?}");
+    }
 
     #[test]
     fn picture_fills_the_side_that_runs_out_first_and_is_centred() {
