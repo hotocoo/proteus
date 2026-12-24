@@ -238,7 +238,8 @@ The socket is created for your user only. Anyone who can connect to it controls 
 
 The pause button on the toolbar, **Pause** in the launcher, or `proteus ctl <socket> pause`
 freezes Android where it is: it uses no processor until you click the dimmed picture,
-**Resume**, or `ctl ... resume`. Android's own clock for timers stands still meanwhile, and the
+**Resume**, or `ctl ... resume`. A playing macro and a walk on the map wait too, and a video can still
+be stopped and saved. Android's own clock for timers stands still meanwhile, and the
 time of day is set from the computer's afterwards. Online games lose their connection on a long
 pause. While paused, `ctl` commands that need Android (shell, taps, install) are refused; closing
 the window or `shutdown` continues Android first and shuts it down properly. Android must have
@@ -330,7 +331,8 @@ the GPU did not start, Android is slow to boot (5 minutes), Android has no inter
 with a blocklist), or storage in Android or on the computer is almost full (looked at once a minute).
 None of the buttons deletes anything. **Save report** writes one text file to the Desktop with the
 version, the instance's options and Proteus's own log lines; home-folder paths, the account name and
-email addresses are masked, and Android's console and what was typed are not included.
+email addresses are masked, and Android's console and what was typed are not included. A first start
+that fails shows the same sentence and button on the setup page.
 
 Tried: the failures above provoked headless on a Mac with Apple silicon (no internet by cutting it
 inside Android, the GPU note on a build without GPU support). Not tried: the buttons in a
