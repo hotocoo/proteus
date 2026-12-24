@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "arch"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "hv",
  "vm-fdt",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "devices"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "libc",
  "log",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "gfx"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "devices",
  "rutabaga_gfx",
@@ -1331,7 +1331,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hv"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "devices",
  "libc",
@@ -3391,7 +3391,7 @@ checksum = "503041e3dca68fbd5425c04e4c2ad63c57a31da5b6eb13aaafbcaaf2b9cdc74f"
 
 [[package]]
 name = "vmm"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arch",
  "block2 0.6.2",
