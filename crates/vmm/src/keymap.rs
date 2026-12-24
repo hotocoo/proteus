@@ -229,6 +229,8 @@ struct Look {
     /// Whether the mouse is the map's (turning the view) rather than a pointer.
     on: bool,
     hold: bool,
+    /// Whether the key is down and so frees the pointer (`hold`).
+    held: bool,
     /// Whether a menu key freed the pointer (rather than the look key).
     menu: bool,
     /// Where the finger is, once it is down; it goes down with the mouse's first move.
@@ -626,6 +628,7 @@ impl Mapper {
                     finger: finger()?,
                     on: entry.start,
                     hold: entry.hold,
+                    held: false,
                     menu: false,
                     at: None,
                 })
@@ -740,12 +743,58 @@ impl Mapper {
     pub fn carry_over(&mut self, old: &Self) {
         self.enabled = old.enabled;
         if let (Some(look), Some(old)) = (&mut self.look, &old.look) {
-            (look.on, look.menu) = (old.on, old.menu);
+            (look.on, look.menu, look.held) = (old.on, old.menu, old.held);
         }
     }
 
-    /// Lifts every finger the map has down.
+    /// Whether the map acts on keys and the wheel now: switched on, and Android not typing.
+    pub fn active(&self) -> bool {
+        self.enabled && !self.typing
+    }
+
+    /// Whether the map has this key or button down, so that its release is the map's to get.
+    pub fn holds(&self, code: u16) -> bool {
+        let among = |keys: &[u16; 4], held: &[bool; 4]| {
+            keys.iter()
+                .zip(held)
+                .any(|(key, held)| *key == code && *held)
+        };
+        let tap = |(tap, finger): (&Tap, &Option<u32>)| tap.key == code && finger.is_some();
+        self.taps.iter().zip(&self.tapping).any(tap)
+            || self.sticks.iter().any(|s| among(&s.keys, &s.held))
+            || self.walk.iter().any(|w| among(&w.keys, &w.held))
+            || self.tilt.iter().any(|t| among(&t.keys, &t.held))
+            || self.look.iter().any(|l| l.key == code && l.held)
+    }
+
+    /// Lets go of everything the map holds: its fingers, a tilt and a walk.
     pub fn release(&mut self) -> Vec<Touch> {
+        let mut touches = self.lift_fingers();
+        if let Some(tilt) = &mut self.tilt
+            && std::mem::take(&mut tilt.held).contains(&true)
+        {
+            touches.push(tilt.pose());
+        }
+        if let Some(walk) = &mut self.walk
+            && std::mem::take(&mut walk.held).contains(&true)
+        {
+            touches.push(Touch::Walk {
+                bearing: None,
+                km_per_hour: walk.km_per_hour,
+            });
+        }
+        // A held key whose release is missed (focus went elsewhere) must not keep the pointer
+        // free. One that was not down leaves the mouse with whoever had it.
+        if let Some(look) = &mut self.look
+            && std::mem::take(&mut look.held)
+        {
+            look.on = true;
+        }
+        touches
+    }
+
+    /// Lifts every finger the map has down. A key still held presses again only once let go.
+    pub fn lift_fingers(&mut self) -> Vec<Touch> {
         let mut touches = Vec::new();
         for tapping in &mut self.tapping {
             if let Some(finger) = tapping.take() {
@@ -761,29 +810,12 @@ impl Mapper {
                 });
             }
         }
-        if let Some(tilt) = &mut self.tilt
-            && std::mem::take(&mut tilt.held).contains(&true)
+        if let Some(look) = &mut self.look
+            && look.at.take().is_some()
         {
-            touches.push(tilt.pose());
-        }
-        if let Some(walk) = &mut self.walk
-            && std::mem::take(&mut walk.held).contains(&true)
-        {
-            touches.push(Touch::Walk {
-                bearing: None,
-                km_per_hour: walk.km_per_hour,
+            touches.push(Touch::Lift {
+                finger: look.finger,
             });
-        }
-        if let Some(look) = &mut self.look {
-            if look.at.take().is_some() {
-                touches.push(Touch::Lift {
-                    finger: look.finger,
-                });
-            }
-            // A held key whose release is missed (focus went elsewhere) must not keep the pointer free.
-            if look.hold {
-                look.on = true;
-            }
         }
         touches
     }
@@ -893,6 +925,7 @@ impl Mapper {
         };
         look.on = on;
         look.menu = false;
+        look.held = look.hold && down;
         Some(match (on, look.at.take()) {
             (false, Some(_)) => vec![Touch::Lift {
                 finger: look.finger,
@@ -1465,6 +1498,65 @@ mod tests {
             map.key(code("Space"), true),
             Some(vec![place(1, 1100, 600)])
         );
+    }
+
+    #[test]
+    fn the_map_says_which_keys_it_holds_and_lifting_fingers_keeps_a_tilt() {
+        let text = r#"
+            [[tap]]
+            key = "KeyB"
+            at = [100, 200]
+            [[stick]]
+            up = "KeyW"
+            down = "KeyS"
+            left = "KeyA"
+            right = "KeyD"
+            center = [300, 900]
+            radius = 100
+            [tilt]
+            up = "ArrowUp"
+            down = "ArrowDown"
+            left = "ArrowLeft"
+            right = "ArrowRight"
+            angle = 20
+        "#;
+        let mut map = Mapper::parse(text, (720, 1280)).unwrap();
+        let keys = ["KeyB", "KeyS", "ArrowLeft"].map(code);
+        for key in keys {
+            assert!(!map.holds(key));
+            map.key(key, true).unwrap();
+            assert!(map.holds(key));
+        }
+        assert!(!map.holds(code("KeyW")));
+        // The screen turned: no finger stays where it was, and the tilt that turned it does.
+        assert_eq!(map.lift_fingers().len(), 2);
+        assert!(!map.holds(keys[0]) && !map.holds(keys[1]) && map.holds(keys[2]));
+        assert_eq!(map.key(keys[1], false), Some(Vec::new()));
+        assert_eq!(map.release(), [Touch::Tilt { x: 0, z: 0 }]);
+        assert!(!map.holds(keys[2]));
+        assert!(map.active());
+        map.set_typing(true);
+        assert!(!map.active());
+    }
+
+    #[test]
+    fn a_hold_look_takes_the_mouse_back_only_if_its_key_was_down() {
+        let text = |start| {
+            format!(
+                "[look]\nkey = \"AltLeft\"\ncenter = [360, 600]\nradius = 100\nhold = true\n\
+                 start = {start}\n"
+            )
+        };
+        let key = code("AltLeft");
+        // Never started: losing the window's focus does not start it.
+        let mut map = Mapper::parse(&text(false), (720, 1280)).unwrap();
+        map.release();
+        assert!(!map.wants_pointer());
+        let mut map = Mapper::parse(&text(true), (720, 1280)).unwrap();
+        map.key(key, true);
+        assert!(!map.wants_pointer() && map.holds(key));
+        map.release();
+        assert!(map.wants_pointer() && !map.holds(key));
     }
 
     #[test]

@@ -621,8 +621,27 @@ impl App {
         }
     }
 
+    /// How far the device was turned about the screen's axis with the turn buttons.
+    fn device_degrees(&self) -> f64 {
+        f64::from(self.device_turns) * DEGREES_PER_TURN
+    }
+
+    /// Whether the key map has this key down, so that its release is owed to the map.
+    fn map_holds(&self, code: u16) -> bool {
+        self.mapper.as_ref().is_some_and(|map| map.holds(code))
+    }
+
+    /// Forgets the taps a key map press has still to come: they were meant for the screen then.
+    fn drop_later_taps(&self) {
+        if let Some(taps) = &self.later_taps {
+            let _ = taps.send(Vec::new());
+        }
+    }
+
     /// Gives a key or mouse button to the key map. Returns false if the map has no use for it.
     fn mapped(&mut self, code: u16, down: bool) -> bool {
+        // The wheel's finger may still be down from while the map stood aside.
+        self.lift_wheel();
         let touches = self.mapper.as_mut().and_then(|map| map.key(code, down));
         let Some(touches) = touches else {
             return false;
@@ -642,7 +661,10 @@ impl App {
                 }
                 Touch::Place { finger, x, y } => Command::Touch { finger, x, y },
                 Touch::Lift { finger } => Command::Lift { finger },
-                Touch::Tilt { x, z } => Command::Rotate([f64::from(x), 0.0, f64::from(z)]),
+                // On top of the quarter turns the device was given.
+                Touch::Tilt { x, z } => {
+                    Command::Rotate([f64::from(x), 0.0, self.device_degrees() + f64::from(z)])
+                }
                 Touch::Walk {
                     bearing,
                     km_per_hour,
@@ -1127,7 +1149,15 @@ impl App {
                     Some(path) => {
                         self.gui.set_keymap_path(&path);
                         self.remember_layout(&path);
-                        self.use_keymap(Some(path));
+                        // Another app may have come to the front meanwhile: its own map then.
+                        let owner = profiles::layout_of(&path).map(|(owner, _)| owner);
+                        let front = self.foreground.clone();
+                        match front.filter(|front| owner.is_some_and(|owner| owner != front)) {
+                            Some(package) if self.follows(&path) => self.follow(&package),
+                            _ => {
+                                self.use_keymap(Some(path));
+                            }
+                        }
                     }
                     // Discarded: the app in front gets its map back.
                     None => {
@@ -1156,8 +1186,14 @@ impl App {
         }
     }
 
-    /// Starts using the key map at `path`, or none, lifting the old map's fingers first.
-    fn use_keymap(&mut self, path: Option<PathBuf>) {
+    /// Whether the map at `path` is one of those that follow the app in front.
+    fn follows(&self, path: &std::path::Path) -> bool {
+        self.profiles.is_some() && path.parent() == self.profiles.as_deref()
+    }
+
+    /// Starts using the key map at `path`, or none, lifting the old map's fingers first. False if
+    /// it cannot be used, which is said; the old one stays then.
+    fn use_keymap(&mut self, path: Option<PathBuf>) -> bool {
         // A map's fingers may include the wheel's.
         self.lift_wheel();
         let mapper = match &path {
@@ -1168,11 +1204,12 @@ impl App {
                 }
                 Err(why) => {
                     self.gui.set_status(why);
-                    return;
+                    return false;
                 }
             },
             None => None,
         };
+        self.drop_later_taps();
         if let Some(old) = self.mapper.as_mut() {
             let touches = old.release();
             self.apply(&touches);
@@ -1181,6 +1218,7 @@ impl App {
         self.gui.set_keymap_in_use(self.keymap_in_use.as_deref());
         self.mapper = mapper;
         self.set_typing(self.typing);
+        true
     }
 
     /// Android has another logical size: the map's positions, or the editor's, move with the
@@ -1499,7 +1537,7 @@ impl App {
             Shortcut::Turn(clockwise) => {
                 let step = if clockwise { 1 } else { QUARTER_TURNS - 1 };
                 self.device_turns = (self.device_turns + step) % QUARTER_TURNS;
-                let degrees = f64::from(self.device_turns) * DEGREES_PER_TURN;
+                let degrees = self.device_degrees();
                 // The sensors take the short way to this angle, so 0 to 270 is a quarter back.
                 self.send(Command::Rotate([0.0, 0.0, degrees]));
             }
@@ -1538,6 +1576,12 @@ impl App {
     /// the same scale.
     fn rotated(&mut self, turns: u8) {
         self.touch(false);
+        // The map's fingers too: moved on from where they are, they would jump over the screen.
+        self.lift_wheel();
+        if let Some(map) = self.mapper.as_mut() {
+            let touches = map.lift_fingers();
+            self.apply(&touches);
+        }
         self.frame_waiting = true;
         self.turns = turns;
         let (Some(shown), Some((rect, drawn))) = (&self.shown, self.picture) else {
@@ -1584,9 +1628,9 @@ impl App {
         };
         let path = profiles::map_for(dir, package);
         eprintln!("{}", copy::keymap_switched(package, path.as_deref()));
-        match path {
-            Some(path) => self.use_keymap(Some(path)),
-            None => self.use_keymap(None),
+        // One that cannot be used still ends the last app's, which is not for this one.
+        if path.is_none() || !self.use_keymap(path) {
+            self.use_keymap(None);
         }
     }
 
@@ -1709,6 +1753,7 @@ impl App {
             let touches = map.release();
             self.apply(&touches);
         }
+        self.drop_later_taps();
         self.touch(false);
         self.lift_wheel();
         self.modifiers = ModifiersState::empty();
@@ -1724,6 +1769,15 @@ impl App {
     }
 
     fn key(&mut self, key: KeyCode, down: bool) {
+        // Whatever takes keys now (a shortcut, the editor), the map gets the release of one it
+        // has down, or its finger would stay.
+        if let Some(code) = linux_key(key)
+            && !down
+            && self.map_holds(code)
+        {
+            self.mapped(code, false);
+            return;
+        }
         // A key the guest has down still gets its release, below.
         if !release_owed(&self.held, key, down)
             && let Some(editor) = self.editor.as_mut()
@@ -2000,6 +2054,10 @@ impl ApplicationHandler<Notice> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                // The mouse's finger comes up with its button, whoever has the button by now.
+                if !pressed && button == MouseButton::Left {
+                    self.touch(false);
+                }
                 let over_picture = self.pointer_pixel().is_some();
                 if let Some(editor) = self.editor.as_mut() {
                     // A button other than the left (which clicks the panel) binds while the
@@ -2036,11 +2094,9 @@ impl ApplicationHandler<Notice> for App {
                     });
                 }
                 // The left button is the finger, unless the key map has the mouse or the button.
-                if !taken && !self.grabbed && button == MouseButton::Left {
-                    if pressed && !over_picture {
-                        return;
-                    }
-                    self.touch(pressed);
+                if pressed && over_picture && !taken && !self.grabbed && button == MouseButton::Left
+                {
+                    self.touch(true);
                 }
             }
             WindowEvent::CursorLeft { .. } => self.touch(false),
@@ -2075,7 +2131,7 @@ impl ApplicationHandler<Notice> for App {
                     MouseScrollDelta::LineDelta(_, lines) => Scroll::Turns(f64::from(lines)),
                     MouseScrollDelta::PixelDelta(moved) => Scroll::Pixels(moved.y),
                 };
-                match self.mapper.as_mut() {
+                match self.mapper.as_mut().filter(|map| map.active()) {
                     Some(map) => {
                         let touches = map.scroll(scroll);
                         self.apply(&touches);
@@ -2090,7 +2146,9 @@ impl ApplicationHandler<Notice> for App {
                 };
                 let down = event.state == ElementState::Pressed;
                 // A release of a key the guest has down always goes, even into a text field.
-                let owed = !down && linux_key(key).is_some_and(|code| self.held.contains(&code));
+                let owed = !down
+                    && linux_key(key)
+                        .is_some_and(|code| self.held.contains(&code) || self.map_holds(code));
                 if typing && !owed {
                     return;
                 }

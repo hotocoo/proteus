@@ -64,7 +64,7 @@ Usage: proteus --kernel <file> [options]
   --gamepads <n>          Give the guest n gamepads (1 to 4) even with fewer host pads plugged in
   --no-gamepad            No gamepad, even with a host pad plugged in
   --sync <socket or instance>  Send this instance's touches, keys and pad moves to another
-                          one as well (repeatable); give them the same display size
+                          one as well (repeatable), moved to its window's shape
   --no-net                Give the guest no network device
   --blocklist <file>      Block the domains in this list: trackers, ads (repeatable)
   --allowlist <file>      Keep these domains reachable even if a blocklist names them (repeatable)

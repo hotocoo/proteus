@@ -306,7 +306,8 @@ takes its own adb port). Tried on macOS/APFS: boot, clone, both booted at once w
 copy without shared blocks has unit tests on macOS only; Linux and Windows copies were not run.
 
 To play several at once, start one with `--sync <instance or socket>` (repeatable): its touches,
-keys and gamepad moves are sent to the others as well. Give them all the same display size.
+keys and gamepad moves are sent to the others as well. Touches are moved to the same place on a window of
+another size or shape, as macros are; one held the other way (landscape for portrait) gets none.
 
 ### Restore points
 

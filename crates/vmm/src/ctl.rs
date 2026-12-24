@@ -160,6 +160,8 @@ const MACRO_SIZE_WORD: &str = "proteus-size";
 /// Starts a line a follower is sent: the command has already been synced once, so it is carried out
 /// and not passed on, which keeps two instances that follow each other from echoing forever.
 const SYNC_PREFIX: &str = "sync ";
+/// Between a synced command and the screen its positions are on, as `Shown::sizes` writes it.
+const SYNC_SCREEN: char = '\t';
 /// Only one screen recording at a time, as they share a file in the guest.
 static SCREENRECORDING: Mutex<()> = Mutex::new(());
 const WORD_DOWN: &str = "down";
@@ -320,6 +322,9 @@ impl Command {
                     | Self::Wait(_)
                     | Self::Record(_)
                     | Self::RecordStop
+                    // How the device is held and where it is are kept here, and read later.
+                    | Self::Rotate(_)
+                    | Self::Walk(None)
                     | Self::Video(None)
                     | Self::Replay(_)
                     | Self::Clip(_)
@@ -679,11 +684,16 @@ impl Shown {
     }
 
     fn line(self) -> String {
-        let mut line = format!("{MACRO_SIZE} {} {}", self.full.0, self.full.1);
+        format!("{MACRO_SIZE} {}", self.sizes())
+    }
+
+    /// What `parse` reads.
+    fn sizes(self) -> String {
+        let mut sizes = format!("{} {}", self.full.0, self.full.1);
         if let Some((width, height)) = self.logical {
-            line += &format!(" {width} {height}");
+            sizes += &format!(" {width} {height}");
         }
-        line
+        sizes
     }
 
     /// `command`, recorded on this screen, with its positions moved to where they are on `now`.
@@ -815,13 +825,18 @@ impl Followers {
 
     /// Hands a command to every follower. It does not wait for them: a follower that is behind
     /// misses the command, unless it lets go of something: missed, that would stay held there.
-    fn send(&self, command: &Command) {
+    ///
+    /// `shown` is the screen its positions are on, as a follower's may have another shape.
+    fn send(&self, command: &Command, shown: Option<Shown>) {
+        let on = shown.map_or(String::new(), |shown| {
+            format!("{SYNC_SCREEN}{}", shown.sizes())
+        });
         for (sender, waiting) in &self.0 {
             if waiting.load(Ordering::SeqCst) >= SYNC_QUEUE && !command.is_release() {
                 continue;
             }
             waiting.fetch_add(1, Ordering::SeqCst);
-            let _ = sender.send(format!("{SYNC_PREFIX}{command}"));
+            let _ = sender.send(format!("{SYNC_PREFIX}{command}{on}"));
         }
     }
 }
@@ -1288,7 +1303,7 @@ impl Controller {
         let shown = self.shown().filter(|_| positional);
         self.perform(command)?;
         if forward && command.is_input() {
-            self.followers.send(command);
+            self.followers.send(command, shown);
         }
         let mut recording = self
             .recording
@@ -1518,6 +1533,12 @@ impl Controller {
                             PAUSE.wait();
                             done = self.execute(&command);
                         }
+                        // Let go already, by the player or before the recording began: as wanted.
+                        if matches!(command, Command::Lift { .. })
+                            && done.as_ref().is_err_and(|why| why == copy::CTL_BAD_TOUCH)
+                        {
+                            done = Ok(());
+                        }
                         done?;
                         if let Some(release) = command.release() {
                             held.retain(|other| *other != release);
@@ -1610,11 +1631,19 @@ pub fn serve(controller: &Controller, mut reader: impl BufRead, mut writer: impl
             continue;
         }
         // A line a follower is sent is carried out here and not forwarded again.
-        let synced = line.strip_prefix(SYNC_PREFIX);
-        let done = match parse(synced.unwrap_or(&line)) {
+        let synced = line.strip_prefix(SYNC_PREFIX).map(|line| {
+            line.split_once(SYNC_SCREEN)
+                .map_or((line, None), |(line, sizes)| (line, Shown::parse(sizes)))
+        });
+        let done = match parse(synced.map_or(line.as_str(), |(line, _)| line)) {
             Some(command) if synced.is_some() => {
                 if command.is_input() {
-                    controller.run(&command, false)
+                    let made = synced.and_then(|(_, made)| made);
+                    match made.zip(controller.shown()) {
+                        Some((made, now)) => made.convert(command, now),
+                        None => Ok(command),
+                    }
+                    .and_then(|command| controller.run(&command, false))
                 } else {
                     Err(copy::CTL_BAD_SYNC.to_owned())
                 }
@@ -1854,6 +1883,12 @@ mod tests {
         }
     }
 
+    /// What followers were sent, without the screen each position is on.
+    fn commands(followed: &mpsc::Receiver<String>) -> Vec<String> {
+        let command = |line: String| line.split(SYNC_SCREEN).next().unwrap().to_owned();
+        followed.try_iter().map(command).collect()
+    }
+
     fn replies(controller: &Controller, commands: &str) -> Vec<String> {
         let mut output = Vec::new();
         serve(controller, commands.as_bytes(), &mut output);
@@ -1863,7 +1898,16 @@ mod tests {
 
     #[test]
     fn a_paused_guest_takes_only_what_leaves_it_alone_or_lets_go() {
-        for line in ["resume", "shutdown", "stop", "pause", "lift 1"] {
+        for line in [
+            "resume",
+            "shutdown",
+            "stop",
+            "pause",
+            "lift 1",
+            "rotate 0 0 0",
+            "walk stop",
+            "video stop",
+        ] {
             assert!(parse(line).unwrap().works_paused(), "{line}");
         }
         for line in ["tap 1 1", "shell id", "touch 1 1 1", "shake"] {
@@ -2376,8 +2420,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("proteus-macro-held-{}.txt", std::process::id()));
         let run = format!("run {}\n", path.display());
-        let sent =
-            |followed: &mpsc::Receiver<String>| -> Vec<String> { followed.try_iter().collect() };
+        let sent = commands;
 
         // Cancelled part of the way: the finger, key and stick still held come up.
         let held = "touch 1 5 5\nkey 30 down\npad lx 1\nkey 31 down\nkey 31 up\n";
@@ -2415,13 +2458,14 @@ mod tests {
         let (sender, followed) = mpsc::channel();
         let followers = Followers(vec![(sender, Arc::default())]);
         for _ in 0..=SYNC_QUEUE {
-            followers.send(&Command::Touch {
+            let touch = Command::Touch {
                 finger: 1,
                 x: 5,
                 y: 5,
-            });
+            };
+            followers.send(&touch, None);
         }
-        followers.send(&Command::Lift { finger: 1 });
+        followers.send(&Command::Lift { finger: 1 }, None);
         let lines: Vec<String> = followed.try_iter().collect();
         assert_eq!(lines.len(), SYNC_QUEUE + 1);
         assert_eq!(lines.last().unwrap(), "sync lift 1");
@@ -2433,7 +2477,7 @@ mod tests {
         let mut controller = controller(None);
         controller.followers = Followers(vec![(sender, Arc::default())]);
         assert_eq!(replies(&controller, "tap 1 2\n"), [copy::CTL_OK]);
-        assert_eq!(followed.try_recv().unwrap(), "sync tap 1 2");
+        assert_eq!(commands(&followed), ["sync tap 1 2"]);
         // What a follower is sent is run and ends there, and only input is taken that way.
         let answers = replies(&controller, "sync tap 1 2\nsync screenshot x.png\n");
         assert_eq!(
@@ -2444,6 +2488,46 @@ mod tests {
             ]
         );
         assert!(followed.try_recv().is_err());
+    }
+
+    #[test]
+    fn synced_touches_land_in_the_same_place_on_a_screen_of_another_shape() {
+        let shaped = |logical| {
+            let screen = Arc::new(Screen::default());
+            screen.set_logical(logical);
+            screen.set_turns(1);
+            let (sender, followed) = mpsc::channel();
+            let mut controller = controller(Some(screen));
+            controller.followers = Followers(vec![(sender, Arc::default())]);
+            (controller, followed)
+        };
+        let (leader, sent) = shaped(None);
+        assert_eq!(replies(&leader, "tap 4 4\n"), [copy::CTL_OK]);
+        let line = sent.try_recv().unwrap();
+        assert_eq!(line, "sync tap 4 4\t48 64");
+        // As a macro is moved there, see below; recorded, it says where it landed.
+        let (follower, _) = shaped(Some((48, 48)));
+        let path = std::env::temp_dir().join(format!("proteus-synced-{}.txt", std::process::id()));
+        let lines = format!("record {}\n{line}\nrecord-stop\n", path.display());
+        assert_eq!(replies(&follower, &lines), [copy::CTL_OK; 3]);
+        let recorded = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(recorded.contains("\ntap 3 11\n"), "{recorded}");
+        // Held the other way there is no such place, and a screen not told is taken as the same.
+        assert_eq!(
+            replies(&follower, "sync tap 4 4\t64 48\nsync tap 4 4\n"),
+            [
+                copy::ctl_error(&copy::CTL_MACRO_TURNED),
+                copy::CTL_OK.to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_macro_goes_on_past_letting_go_of_what_is_not_held() {
+        let (answer, sent) = played("lift 3\ntap 4 4\n", None, 1);
+        assert_eq!(answer, copy::CTL_OK);
+        assert_eq!(sent, ["sync tap 4 4"]);
     }
 
     /// What a controller with `logical` size and `turns` sends its followers when it plays `text`.
@@ -2463,7 +2547,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let answer = replies(&controller, &format!("run {}\n", path.display())).remove(0);
         std::fs::remove_file(&path).unwrap();
-        (answer, followed.try_iter().collect())
+        (answer, commands(&followed))
     }
 
     #[test]
