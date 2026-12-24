@@ -300,13 +300,19 @@ impl Launcher {
             let args = instance::args(&self.env.instances, name).unwrap_or_default();
             self.watch.problems(name, false, &args)
         });
+        // The remedy goes on with the setup too, so its button stands alone.
+        let remedy = problems.iter().any(|problem| problem.fix.is_some());
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(tune::PAGE_PAD);
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(tune::SETUP_WIDTH);
-                    fix = trouble::show(ui, &problems);
-                    press = self.setup_card(ui);
+                    fix = ui
+                        .with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            trouble::show(ui, &problems)
+                        })
+                        .inner;
+                    press = self.setup_card(ui, remedy);
                 });
             });
         });
@@ -326,12 +332,29 @@ impl Launcher {
         }
         match trouble::apply(&self.env.instances, name, fix) {
             Ok(()) => self.press(),
-            Err(err) => self.setup.said = err.to_string(),
+            Err(err) => self.status = err.to_string(),
         }
     }
 
-    /// The card; whether its button was pressed.
-    fn setup_card(&mut self, ui: &mut Ui) -> bool {
+    /// The card, unless a `remedy` is offered in its place, and the way to the usual pages;
+    /// whether the card's button was pressed.
+    fn setup_card(&mut self, ui: &mut Ui, remedy: bool) -> bool {
+        let press = !remedy && self.setup_offer(ui);
+        ui.add_space(tune::GAP);
+        let quiet = if self.entries.is_empty() {
+            text::SETUP_BY_HAND
+        } else {
+            text::SETUP_TO_LIST
+        };
+        // Leaving while it works would hide what it is doing.
+        if matches!(self.setup.phase, Phase::Idle | Phase::Starting(..)) && ui.link(quiet).clicked()
+        {
+            self.setup.by_hand = true;
+        }
+        press
+    }
+
+    fn setup_offer(&self, ui: &mut Ui) -> bool {
         let gold = style::color(style::palette(ui.visuals()).accent);
         let mut press = false;
         style::well_card(ui, |ui| {
@@ -371,17 +394,6 @@ impl Launcher {
                 }
             });
         });
-        ui.add_space(tune::GAP);
-        let quiet = if self.entries.is_empty() {
-            text::SETUP_BY_HAND
-        } else {
-            text::SETUP_TO_LIST
-        };
-        // Leaving while it works would hide what it is doing.
-        if matches!(self.setup.phase, Phase::Idle | Phase::Starting(..)) && ui.link(quiet).clicked()
-        {
-            self.setup.by_hand = true;
-        }
         press
     }
 }
@@ -697,6 +709,14 @@ pub mod tests {
                 ..Default::default()
             }];
             shot(&mut harness, "failed-after-create");
+            #[cfg(unix)]
+            {
+                let launcher = harness.state_mut();
+                let crash = std::os::unix::process::ExitStatusExt::from_raw(libc::SIGSEGV);
+                launcher.watch.ended(&dir, "phone", crash);
+                launcher.setup.said.clear();
+                shot(&mut harness, "crashed");
+            }
             let launcher = harness.state_mut();
             launcher.setup.made = None;
             launcher.setup.by_hand = true;
