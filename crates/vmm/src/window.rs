@@ -539,6 +539,8 @@ struct App {
     /// Guest key codes sent down and not yet up, so each gets its up even if the window loses
     /// focus or a shortcut modifier comes between.
     held: HashSet<u16>,
+    /// Files dropped on the window since the loop last went round.
+    dropped: Vec<PathBuf>,
     /// How far the device is turned about the screen's axis, in quarter turns clockwise.
     device_turns: u8,
     /// What the user asked for when the window closed: a restart, maybe after a factory reset.
@@ -1907,6 +1909,10 @@ impl ApplicationHandler<Notice> for App {
         let Some(shown) = &self.shown else {
             return;
         };
+        if !self.dropped.is_empty() {
+            self.gui.add_files(std::mem::take(&mut self.dropped));
+            shown.window.request_redraw();
+        }
         let next_count = self.counted + crate::config::FRAME_RATE_PERIOD;
         let mut wake = Some(
             shown
@@ -2051,20 +2057,8 @@ impl ApplicationHandler<Notice> for App {
                 }
                 self.sync_pointer();
             }
-            // An install takes a while; the window keeps drawing meanwhile.
-            WindowEvent::DroppedFile(path) => {
-                let controller = Arc::clone(&self.controller);
-                self.gui.set_status(copy::gui::WORKING);
-                let installing = std::thread::Builder::new()
-                    .name(copy::INSTALL_THREAD.into())
-                    .spawn(move || match controller.execute(&Command::Install(path)) {
-                        Ok(()) => eprintln!("{}", copy::INSTALLED),
-                        Err(why) => eprintln!("{}", copy::fatal(&why)),
-                    });
-                if let Err(err) = installing {
-                    log::error!("{}", copy::thread(&err));
-                }
-            }
+            // One event per file of a drop: taken together in `about_to_wait`.
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             // egui counts its whole central panel, the picture's too, as using the wheel.
             WindowEvent::MouseWheel { delta, .. }
                 if !used || self.grabbed || self.pointer_pixel().is_some() =>
@@ -2240,6 +2234,7 @@ impl WindowLoop {
             failed: None,
             modifiers: ModifiersState::empty(),
             held: HashSet::new(),
+            dropped: Vec::new(),
             device_turns: 0,
             exit: crate::Exit::Closed,
             side_shown: 0.0,

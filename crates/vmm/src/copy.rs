@@ -93,6 +93,9 @@ Usage: proteus --kernel <file> [options]
   clip <file>                            Save the last 30 seconds (Mac only)
   install <file or folder>               Install an APK, a folder of split APKs, or an
                                          .apks/.xapk archive with its OBB files
+  add <file or folder>                   As dropping it on the window: an app is installed,
+                                         another file goes to Android's Download folder.
+                                         Several at once: separate them with tabs
   push <file> <guest path>               Copy a file into Android, such as /data/local/tmp/x
   location <lat> <lon> [<metres>]        Put the device at this position on Earth
   location <map link>                    The same, from a geo: or map link with coordinates
@@ -616,9 +619,41 @@ pub fn ctl_record_failed(said: &str) -> String {
     format!("the screen could not be recorded: {said}")
 }
 
-pub const INSTALL_THREAD: &str = "install";
 pub const GUI_FILL_THREAD: &str = "window shape";
-pub const INSTALLED: &str = "installed the dropped app";
+
+pub const ADD_NO_ADB: &str = "files cannot be added while this instance has no network";
+/// What a file is saved as if its name leaves nothing usable.
+pub const ADDED_UNNAMED: &str = "file";
+
+pub fn added_app(name: &str) -> String {
+    format!("Installed {name}.")
+}
+
+pub fn added_file(saved: &str) -> String {
+    format!("{saved} is in Android's Download folder.")
+}
+
+pub fn added_apps(count: usize) -> String {
+    match count {
+        1 => "1 app installed.".to_owned(),
+        _ => format!("{count} apps installed."),
+    }
+}
+
+pub fn added_files(count: usize) -> String {
+    match count {
+        1 => "1 file is in Android's Download folder.".to_owned(),
+        _ => format!("{count} files are in Android's Download folder."),
+    }
+}
+
+pub fn add_failed(name: &str, why: &str) -> String {
+    format!("{name} was not added: {why}")
+}
+
+pub fn add_failed_more(count: usize) -> String {
+    format!("{count} more were not added.")
+}
 
 pub fn install_refused(said: &str) -> String {
     format!("Android refused the app: {said}")
@@ -1448,7 +1483,7 @@ pub mod gui {
         )
     }
     pub const INSTALL_HINT: &str =
-        "Drop APK, split-APK folder, .apks or .xapk files on the window, or choose one here.";
+        "Drop apps on the window to install them; other files go to Android's Download folder.";
     pub const INSTALL_PATH_HINT: &str = "Choose an .apk, .apks or .xapk";
     pub const INSTALL_PATH_NAME: &str = "App file to install";
     pub const MAP_LINK_NAME: &str = "Map link";

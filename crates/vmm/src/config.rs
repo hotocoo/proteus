@@ -857,6 +857,20 @@ pub const ADB_CHUNK: usize = 64 * 1024;
 pub const STORAGE_SCREEN: &str = "am start -a android.settings.INTERNAL_STORAGE_SETTINGS";
 /// The guest's shared storage, where OBB files go.
 pub const GUEST_SHARED_STORAGE: &str = "/sdcard";
+/// Where files that are not apps go when they are added.
+pub const GUEST_DOWNLOADS: &str = "/sdcard/Download";
+/// Has Android's media library take in the file named after it, for Files and Gallery.
+pub const MEDIA_SCAN: &str = "content call --uri content://media/ --method scan_file --arg";
+/// Characters Android's shared storage refuses in a file name, and what stands in for them.
+pub const ADDED_NAME_REFUSED: [char; 9] = ['"', '*', '/', ':', '<', '>', '?', '\\', '|'];
+pub const ADDED_NAME_STAND_IN: char = '_';
+/// Longest name an added file is saved under, leaving room below the file system's 255 bytes for
+/// the number that tells two of a name apart.
+pub const ADDED_NAME_MAX_BYTES: usize = 200;
+/// A longer ending than this is taken as part of the name, not as the file's type.
+pub const ADDED_EXTENSION_MAX_BYTES: usize = 16;
+/// How many failed files the status line names before it only counts the rest.
+pub const ADD_FAILURES_SHOWN: usize = 3;
 /// Where the guest writes a screen recording before it is copied out.
 pub const GUEST_RECORDING: &str = "/data/local/tmp/proteus-screenrecord.mp4";
 /// Longest recording the guest's `screenrecord` makes, and the default length.

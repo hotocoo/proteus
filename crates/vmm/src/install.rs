@@ -17,6 +17,10 @@ use crate::config::GUEST_SHARED_STORAGE;
 use crate::copy;
 
 const APK_EXTENSION: &str = "apk";
+/// Archives of APKs: one of these is installed, so that a damaged one says why.
+const APP_ARCHIVE_EXTENSIONS: [&str; 3] = ["apks", "xapk", "apkm"];
+/// A plain archive, installed only if it has an app in it.
+const ZIP_EXTENSION: &str = "zip";
 /// Where OBB files sit inside an archive, and so in the guest's shared storage.
 const OBB_PREFIX: &str = "Android/obb/";
 const SUCCESS: &str = "Success";
@@ -248,6 +252,18 @@ pub fn is_apk(name: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(APK_EXTENSION))
+}
+
+/// Whether `path` is to be installed rather than copied. A folder or an app's extension always is,
+/// so that a damaged app says why; a `.zip` only if there is an app in it.
+pub fn is_app(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+    path.is_dir()
+        || [APK_EXTENSION]
+            .iter()
+            .chain(&APP_ARCHIVE_EXTENSIONS)
+            .any(|app| extension == *app)
+        || (extension == ZIP_EXTENSION && parts(path).is_ok())
 }
 
 /// Works out what installing `path` means: which APKs, and which OBB files.
@@ -483,6 +499,31 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn apps_are_installed_and_other_files_are_not() {
+        let dir = std::env::temp_dir().join(format!("proteus-is-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert!(is_app(&dir));
+        assert!(is_app(&written("A.APK", b"damaged")));
+        assert!(is_app(&written("a.xapk", b"damaged")));
+        assert!(is_app(&written(
+            "a.zip",
+            &zip(&[("base.apk", b"x", false)])
+        )));
+        assert!(!is_app(&written(
+            "save.zip",
+            &zip(&[("slot", b"x", false)])
+        )));
+        assert!(!is_app(&written("broken.zip", b"damaged")));
+        assert!(!is_app(&written("photo.jpg", b"x")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_guest_path_is_in_its_folder_and_a_top_level_one_in_the_root() {
