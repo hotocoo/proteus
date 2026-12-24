@@ -3,10 +3,11 @@
 //! and what runs but not as it should; the launcher turns both into words and a button.
 #![cfg_attr(not(host_board), allow(dead_code))]
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::{self, ErrorKind};
+use std::collections::{BTreeSet, HashMap};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use egui::Ui;
 
@@ -95,12 +96,15 @@ impl Failure {
                 Self::Stopped
             });
         }
-        Some(
-            status
-                .code()
-                .and_then(Self::numbered)
-                .unwrap_or(Self::Unknown),
-        )
+        Some(status.code().map_or(Self::Unknown, Self::from_code))
+    }
+
+    /// The failure an exit `code` stands for. Windows gives what crashed a negative one.
+    fn from_code(code: i32) -> Self {
+        if code == config::PANIC_EXIT || (cfg!(windows) && code < 0) {
+            return Self::Crashed;
+        }
+        Self::numbered(code).unwrap_or(Self::Unknown)
     }
 }
 
@@ -379,8 +383,8 @@ pub struct Watch {
     failed: HashMap<String, (Failure, String)>,
     /// What each instance's state file said last.
     seen: HashMap<String, State>,
-    /// Instances to start once they are down.
-    restarting: HashSet<String>,
+    /// Instances to start once they are down, and when that was asked.
+    restarting: HashMap<String, Instant>,
 }
 
 impl Watch {
@@ -423,12 +427,20 @@ impl Watch {
     }
 
     pub fn restart(&mut self, name: &str) {
-        self.restarting.insert(name.to_owned());
+        self.restarting.insert(name.to_owned(), Instant::now());
     }
 
-    /// Whether `name` waits to be started and is down now.
+    /// `name` is to stop and not come back by itself.
+    pub fn stay_down(&mut self, name: &str) {
+        self.restarting.remove(name);
+    }
+
+    /// Whether `name` waits to be started and is down now. A restart that took too long to go
+    /// down is forgotten: hours later it would only surprise.
     pub fn due(&mut self, name: &str, down: bool) -> bool {
-        down && self.restarting.remove(name)
+        self.restarting
+            .retain(|_, asked| asked.elapsed() < config::RESTART_PATIENCE);
+        down && self.restarting.remove(name).is_some()
     }
 
     /// The adb port `name` really listens on, when it is running and said.
@@ -485,12 +497,23 @@ impl Watch {
 /// The last lines of the instance's log that are this program's own. Everything else there
 /// (Android's console, what apps print, typed text) is left out, not searched.
 fn tail(root: &Path, name: &str) -> String {
-    let Ok(path) = instance::log(root, name) else {
-        return String::new();
+    own_lines(&log_end(root, name))
+}
+
+/// The end of the instance's log, which Android's console can make very long.
+pub fn log_end(root: &Path, name: &str) -> String {
+    let read = || -> io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(instance::log(root, name)?)?;
+        let from = file
+            .metadata()?
+            .len()
+            .saturating_sub(config::REPORT_LOG_BYTES);
+        file.seek(SeekFrom::Start(from))?;
+        let mut end = Vec::new();
+        file.read_to_end(&mut end)?;
+        Ok(end)
     };
-    own_lines(&String::from_utf8_lossy(
-        &std::fs::read(path).unwrap_or_default(),
-    ))
+    String::from_utf8_lossy(&read().unwrap_or_default()).into_owned()
 }
 
 fn own_lines(log: &str) -> String {
@@ -501,7 +524,7 @@ fn own_lines(log: &str) -> String {
                 && !config::REPORT_SKIPPED_LEVELS
                     .iter()
                     .any(|level| line.starts_with(level)))
-                || line.contains(config::PANIC_MARK)
+                || (line.starts_with(config::PANIC_START) && line.contains(config::PANIC_MARK))
         })
         .collect();
     let from = kept.len().saturating_sub(config::REPORT_LOG_LINES);

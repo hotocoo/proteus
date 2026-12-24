@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use crate::{config, copy, instance, update};
 
-/// In the work folder: Google's page, the answer's headers and the package's whole length.
+/// In the work folder: Google's page, the answer's headers, and the package's whole length and name.
 const PAGE_FILE: &str = "page";
 const HEADERS_FILE: &str = "headers";
 const PACKAGE_SIZE_FILE: &str = "size";
@@ -124,6 +124,12 @@ impl Source {
         images.join(Path::new(&self.package).with_extension(""))
     }
 
+    /// What the size file says of this package at `length` bytes. With its name, so that what an
+    /// older Proteus left of another build is never taken for this one's.
+    fn stamp(&self, length: u64) -> String {
+        format!("{length} {}", self.package)
+    }
+
     /// Bytes of an earlier, cut-off download of it.
     pub fn part(images: &Path) -> u64 {
         size(&package(images))
@@ -149,20 +155,18 @@ pub fn download_from(
         return Ok(folder);
     }
     let work = images.join(config::IMAGE_WORK_DIR);
+    let unpacked = work.join(config::IMAGE_UNPACK_DIR);
+    // Before any look at the free room, as a cut-off unpacking can hold gigabytes of it.
+    let _ = std::fs::remove_dir_all(&unpacked);
     std::fs::create_dir_all(&work).map_err(copy::setup_unfinished)?;
     let package = package(images);
     let whole = work.join(PACKAGE_SIZE_FILE);
-    let known = std::fs::read_to_string(&whole)
-        .ok()
-        .and_then(|text| text.parse::<u64>().ok());
     // A whole package needs no connection at all.
-    if known != Some(size(&package)) {
+    if !says(&whole, &source.stamp(size(&package))) {
         fetch_package(source, &work, &package, &whole, &lock, progress)?;
     }
     check_room(images, config::IMAGE_UNPACKED_BYTES)?;
 
-    let unpacked = work.join(config::IMAGE_UNPACK_DIR);
-    let _ = std::fs::remove_dir_all(&unpacked);
     std::fs::create_dir_all(&unpacked).map_err(copy::setup_unfinished)?;
     progress.begin(Stage::Unpacking, 0, config::IMAGE_UNPACKED_BYTES);
     unpack(&package, &unpacked, &lock, progress)?;
@@ -170,9 +174,43 @@ pub fn download_from(
         let _ = std::fs::remove_file(&package);
         return Err(copy::DOWNLOAD_BROKEN.to_owned());
     }
-    std::fs::rename(&unpacked, &folder).map_err(copy::setup_unfinished)?;
+    install(&unpacked, &folder).map_err(copy::setup_unfinished)?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(folder)
+}
+
+/// Gives back the room a cut-off unpacking holds, unless a download is at work there.
+pub fn tidy(images: &Path) {
+    if let Ok(_lock) = update::lock(images, copy::IMAGE_BUSY) {
+        let unpacked = images.join(config::IMAGE_WORK_DIR);
+        let _ = std::fs::remove_dir_all(unpacked.join(config::IMAGE_UNPACK_DIR));
+    }
+}
+
+/// Moves the unpacked files to `folder`, each safely on the disk first. The folder may be there
+/// with other files in it (someone's Android data, even), which stay. The system image goes
+/// last: a folder that has it is whole.
+fn install(unpacked: &Path, folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(unpacked)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            // Windows flushes only a file opened for writing.
+            let file = std::fs::File::options().write(true).open(entry.path())?;
+            file.sync_all()?;
+        }
+        names.push(entry.file_name());
+    }
+    names.sort_by_key(|name| name == config::SYSTEM_IMAGE);
+    for name in names {
+        std::fs::rename(unpacked.join(&name), folder.join(&name))?;
+    }
+    Ok(())
+}
+
+fn says(file: &Path, stamp: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text == stamp)
 }
 
 /// Gets the rest of the package, with a fresh address: Google's run out.
@@ -231,10 +269,11 @@ fn fetch_package(
     )?;
     let headers = std::fs::read_to_string(&headers).map_err(copy::setup_unfinished)?;
     let total = total_size(&headers).ok_or_else(|| copy::DOWNLOAD_REFUSED.to_owned())?;
-    std::fs::write(whole, total.to_string()).map_err(copy::setup_unfinished)?;
-    if size(package) > total {
+    let stamp = source.stamp(total);
+    if package.exists() && (size(package) > total || !says(whole, &stamp)) {
         std::fs::remove_file(package).map_err(copy::setup_unfinished)?;
     }
+    std::fs::write(whole, stamp).map_err(copy::setup_unfinished)?;
     let have = size(package);
     if have < total {
         let images = work.parent().unwrap_or(work);
@@ -350,7 +389,8 @@ fn unpack(
     if status == Some(0) {
         return Ok(());
     }
-    if progress.cancel.load(Ordering::SeqCst) {
+    // Stopped here, or killed by the system: the package is not to blame.
+    if progress.cancel.load(Ordering::SeqCst) || status.is_none() {
         return Err(copy::DOWNLOAD_STOPPED.to_owned());
     }
     // A full disk is not the package's fault: it is kept. Anything else and it is bad, and
@@ -531,6 +571,30 @@ pub mod tests {
             folder
         );
         assert_eq!(site.sent.load(Ordering::SeqCst), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_another_build_left_is_not_used_and_other_files_in_the_folder_stay() {
+        let dir = scratch("image-other");
+        let site = site(stand_in(&dir, 50_000));
+        let images = dir.join("images");
+        let work = images.join(config::IMAGE_WORK_DIR);
+        // An older Proteus fetched another build whole; the unpacking after it was cut off.
+        std::fs::create_dir_all(work.join(config::IMAGE_UNPACK_DIR)).unwrap();
+        std::fs::write(package(&images), [7; 900]).unwrap();
+        std::fs::write(work.join(PACKAGE_SIZE_FILE), "900 other.zip").unwrap();
+        // The image's folder lost its system image, and holds an Android's data.
+        let folder = site.source.folder(&images);
+        std::fs::create_dir_all(folder.join("proteus-data")).unwrap();
+        std::fs::write(folder.join("proteus-data/userdata.img"), "mine").unwrap();
+        tidy(&images);
+        assert!(!work.join(config::IMAGE_UNPACK_DIR).exists());
+        let got = download_from(&site.source, &images, &Progress::default()).unwrap();
+        assert_eq!(got, folder);
+        assert_eq!(size(&folder.join(config::SYSTEM_IMAGE)), 50_000);
+        let kept = std::fs::read_to_string(folder.join("proteus-data/userdata.img")).unwrap();
+        assert_eq!(kept, "mine");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

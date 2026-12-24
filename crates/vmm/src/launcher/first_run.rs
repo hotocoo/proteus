@@ -16,6 +16,7 @@ use crate::config::{self, style as tune};
 use crate::copy::gui as text;
 use crate::image_download::{self, Progress, Source, Stage};
 use crate::settings::Settings;
+use crate::trouble::{self, Fix};
 use crate::{copy, instance, style};
 
 /// What the setup touches, so a test can give it a scratch folder and stand-ins.
@@ -87,6 +88,7 @@ pub struct Setup {
 fn prepare(env: &Env, progress: &Progress) -> Result<String, String> {
     (env.check)()?;
     let images = env.images();
+    image_download::tidy(&images);
     let here = env
         .source
         .folder(&images)
@@ -154,8 +156,7 @@ fn time_left(done: u64, base: u64, total: u64, elapsed: std::time::Duration) -> 
 
 /// The last line an instance that quit printed.
 fn last_words(root: &Path, name: &str) -> String {
-    let log = instance::log(root, name).and_then(std::fs::read_to_string);
-    log.unwrap_or_default()
+    trouble::log_end(root, name)
         .lines()
         .rev()
         .find(|line| !line.trim().is_empty())
@@ -201,6 +202,7 @@ impl Launcher {
     /// Starts `name`, unless it runs already, and watches for Android to boot.
     fn boot(&mut self, name: &str) {
         if !self.started.contains_key(name) {
+            self.watch.starting(&self.env.instances, name);
             match (self.env.start)(name) {
                 Ok(child) => {
                     self.started.insert(name.to_owned(), child);
@@ -247,21 +249,23 @@ impl Launcher {
                 let name = self.setup.made.clone().unwrap_or_default();
                 let ended = match self.started.get_mut(&name).map(Child::try_wait) {
                     Some(Ok(None)) => None,
-                    Some(Ok(Some(status))) => Some(status.success()),
+                    Some(Ok(Some(status))) => Some(Some(status)),
                     // Already collected: its log says which it was.
-                    Some(Err(_)) | None => Some(false),
+                    Some(Err(_)) | None => Some(None),
                 };
                 if job.is_finished() {
                     self.setup.made = None;
                     self.setup.by_hand = true;
                     self.status = text::SETUP_DONE.to_owned();
-                } else if let Some(clean) = ended {
+                } else if let Some(status) = ended {
                     progress.cancel.store(true, Ordering::SeqCst);
                     self.started.remove(&name);
-                    self.setup.said = if clean {
-                        text::SETUP_CLOSED.to_owned()
-                    } else {
-                        text::setup_did_not_start(&last_words(&self.env.instances, &name))
+                    let root = &self.env.instances;
+                    self.setup.said = match status {
+                        // The card says what went wrong, with a button for it.
+                        Some(status) if self.watch.ended(root, &name, status) => String::new(),
+                        Some(_) => text::SETUP_CLOSED.to_owned(),
+                        None => text::setup_did_not_start(&last_words(root, &name)),
                     };
                 } else {
                     if since.elapsed() > config::SETUP_BOOT_TIMEOUT {
@@ -289,17 +293,40 @@ impl Launcher {
 
     pub(super) fn setup_page(&mut self, ui: &mut Ui) {
         let mut press = false;
+        let mut fix = None;
+        let idle = matches!(self.setup.phase, Phase::Idle);
+        let made = self.setup.made.clone().filter(|_| idle);
+        let problems = made.as_deref().map_or_else(Vec::new, |name| {
+            let args = instance::args(&self.env.instances, name).unwrap_or_default();
+            self.watch.problems(name, false, &args)
+        });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(tune::PAGE_PAD);
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(tune::SETUP_WIDTH);
+                    fix = trouble::show(ui, &problems);
                     press = self.setup_card(ui);
                 });
             });
         });
         if press {
             self.press();
+        }
+        if let (Some(fix), Some(name)) = (fix, made) {
+            self.setup_fix(&name, fix);
+        }
+    }
+
+    /// Does what the button beside a failed first start offers, and starts again here.
+    fn setup_fix(&mut self, name: &str, fix: Fix) {
+        if matches!(fix, Fix::Report | Fix::ChooseImage) {
+            self.fix(name, fix);
+            return;
+        }
+        match trouble::apply(&self.env.instances, name, fix) {
+            Ok(()) => self.press(),
+            Err(err) => self.setup.said = err.to_string(),
         }
     }
 
@@ -516,6 +543,45 @@ pub mod tests {
         harness.get_by_label(text::SETUP_TO_LIST).click();
         harness.run();
         harness.get_by_label(text::LAUNCHER_SUBTITLE);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_first_start_that_crashes_offers_its_remedy_and_starts_again_with_it() {
+        let dir = scratch("first-run-crash");
+        let mut env = env(&dir);
+        env.start = |_| {
+            std::process::Command::new("sh")
+                .args(["-c", "kill -SEGV $$"])
+                .spawn()
+                .map_err(|err| err.to_string())
+        };
+        let folder = env.source.folder(&env.images());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(config::SYSTEM_IMAGE), [1]).unwrap();
+        let root = env.instances.clone();
+        let mut harness = harness(launcher(env), (720.0, 600.0));
+        harness.run_steps(2);
+        harness.get_by_label(text::SETUP_BUTTON).click();
+        harness.step();
+        until(&mut harness, |setup| {
+            matches!(setup.phase, Phase::Idle) && setup.made.is_some()
+        });
+        harness.step();
+        let gpu = || {
+            let args = instance::args(&root, config::DEFAULT_INSTANCE).unwrap();
+            Settings::from_args(&args).gpu
+        };
+        assert!(gpu());
+        harness.get_by_label(copy::trouble::WITHOUT_GPU).click();
+        harness.step();
+        assert!(!gpu(), "the remedy is saved");
+        harness.step();
+        until(&mut harness, |setup| matches!(setup.phase, Phase::Idle));
+        harness.step();
+        // Without the GPU to blame, only another try is left.
+        harness.get_by_label(copy::trouble::TRY_AGAIN);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

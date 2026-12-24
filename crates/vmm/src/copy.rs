@@ -748,6 +748,22 @@ pub const POINT_BEFORE_BACK_MARK: &str = "saved before going back";
 pub const POINT_SERVERS: &str = "Online games keep your progress on their own servers, so going back \
     does not undo that.";
 
+/// Said when going back was decided but a file could not be moved yet.
+pub fn back_unfinished(err: &dyn Display) -> String {
+    format!(
+        "going back is not finished yet ({err}); Proteus finishes it the next time it opens this \
+         instance"
+    )
+}
+
+pub fn dropping_point(number: u64) -> String {
+    format!("Deleting restore point {number}.")
+}
+
+pub fn point_dropped(number: u64) -> String {
+    format!("Restore point {number} deleted.")
+}
+
 pub fn point_saved(number: u64) -> String {
     format!("Restore point {number} saved.")
 }
@@ -925,7 +941,8 @@ pub mod trouble {
         the details; it is a file on your Desktop and is not sent anywhere.";
     pub const CPU_DRAWING: &str =
         "This computer's GPU did not start, so Android draws slowly on the CPU.";
-    pub const SLOW_BOOT: &str = "Android is taking much longer than usual to start.";
+    pub const SLOW_BOOT: &str = "Android is taking much longer than usual to start. The \
+        first start, and one after changing the storage size, can take several minutes.";
     pub const NO_NETWORK: &str = "Android has no internet connection.";
     pub const STORAGE_LOW: &str = "This phone's storage is almost full.";
     pub const HOST_DISK_LOW: &str =

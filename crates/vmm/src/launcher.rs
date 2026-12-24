@@ -367,7 +367,7 @@ impl Launcher {
         for (name, running) in &listed {
             let ours = self.started.contains_key(name);
             self.watch.look(&root, name, *running, ours);
-            if self.watch.due(name, !running && !ours) {
+            if self.watch.due(name, !running && !ours && !self.held(name)) {
                 due.push(name.clone());
             }
         }
@@ -406,6 +406,10 @@ impl Launcher {
     /// Does what the button beside a problem of the instance `name` offers.
     fn fix(&mut self, name: &str, fix: trouble::Fix) {
         use trouble::Fix;
+        // Its files are being copied or put back: no start and no change of options meanwhile.
+        if self.held(name) && fix != Fix::Report {
+            return;
+        }
         let root = self.env.instances.clone();
         match fix {
             Fix::ChooseImage => {
@@ -428,10 +432,12 @@ impl Launcher {
             }
             Fix::ForceRestart => {
                 self.status = match guest_stop(name) {
-                    Ok(()) => text::stopping(name),
+                    Ok(()) => {
+                        self.watch.restart(name);
+                        text::stopping(name)
+                    }
                     Err(why) => why,
                 };
-                self.watch.restart(name);
             }
             Fix::Start
             | Fix::BuiltInKernel
@@ -885,7 +891,11 @@ impl Launcher {
             ui.add_space(tune::GAP);
             let args = instance::args(&self.env.instances, &entry.name).unwrap_or_default();
             let problems = self.watch.problems(&entry.name, entry.running, &args);
-            if let Some(fix) = trouble::show(ui, &problems) {
+            let free = !self.held(&entry.name);
+            if let Some(fix) = ui
+                .add_enabled_ui(free, |ui| trouble::show(ui, &problems))
+                .inner
+            {
                 act = Some((entry.name.clone(), Act::Fix(fix)));
             }
             let adb_port = match self.watch.adb_port(&entry.name) {
@@ -1079,6 +1089,7 @@ impl Launcher {
                 self.listed_at = None;
             }
             Act::Stop => {
+                self.watch.stay_down(name);
                 self.status = stop(&self.env.instances, name);
                 self.listed_at = None;
             }
@@ -1358,10 +1369,26 @@ impl Launcher {
                 });
                 self.points = None;
             }
-            Some(Do::Drop(number)) => {
-                let dropped = instance::drop_point(&root, &name, number);
-                self.status = dropped.err().map(|err| err.to_string()).unwrap_or_default();
-                self.points = PointsView::read(root, &name).ok();
+            Some(Do::Drop(number)) if idle => {
+                let saying = copy::dropping_point(number);
+                // Back to the list, which says that it is at work.
+                if let Some(view) = &mut self.points {
+                    view.ask = None;
+                }
+                let thread = std::thread::spawn({
+                    let name = name.clone();
+                    move || {
+                        instance::drop_point(&root, &name, number)
+                            .map(|()| copy::point_dropped(number))
+                            .map_err(|err| err.to_string())
+                    }
+                });
+                self.copying = Some(Job {
+                    holds: name,
+                    saying,
+                    select: None,
+                    thread,
+                });
             }
             Some(Do::Close) => self.points = None,
             _ if dismissed => self.points = None,
@@ -2149,7 +2176,8 @@ mod tests {
             .last()
             .unwrap()
             .click();
-        harness.run();
+        finish(&mut harness);
+        assert_eq!(harness.state().status, copy::point_dropped(1));
         assert_eq!(instance::point_count(&root, "phone"), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }

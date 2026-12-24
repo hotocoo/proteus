@@ -189,6 +189,15 @@ pub fn point_cost(root: &Path, name: &str) -> Option<u64> {
 fn hold(dir: &Path, step: Step) -> io::Result<(File, Option<File>)> {
     let held = lock(dir)?;
     settle_held(dir, step)?;
+    // What a save, a going back or a deletion that was cut off left: whole copies, on some disks.
+    let points = dir.join(POINTS_DIR);
+    for left in [
+        dir.join(STAGING),
+        points.join(NEW_POINT),
+        points.join(GONE_POINT),
+    ] {
+        remove_if_there(&left)?;
+    }
     if running(&dir.join(super::SOCKET_FILE)) {
         return Err(io::Error::other(copy::INSTANCE_RUNNING));
     }
@@ -256,7 +265,8 @@ fn go_back_steps(dir: &Path, number: u64, step: Step) -> io::Result<()> {
     step()?;
     // Windows cannot rename a folder with an open file in it.
     drop(data);
-    settle_held(dir, step)
+    // Committed: what is left of it is finished by whatever uses the instance next.
+    settle_held(dir, step).map_err(|err| io::Error::other(copy::back_unfinished(&err)))
 }
 
 /// Deletes a restore point, for good.
@@ -329,7 +339,17 @@ mod tests {
         super::super::clone(&root, "a", "b").unwrap();
         assert!(points(&root, "b").unwrap().is_empty());
         assert!(!root.join("b").join(LOCK_FILE).exists());
+        // What a kill left of earlier copies goes with the next use of the points.
+        let left = [
+            dir.join(STAGING),
+            dir.join(POINTS_DIR).join(NEW_POINT),
+            dir.join(POINTS_DIR).join(GONE_POINT),
+        ];
+        for half in &left {
+            std::fs::create_dir_all(half.join("half")).unwrap();
+        }
         drop_point(&root, "a", first).unwrap();
+        assert!(left.iter().all(|half| !half.exists()));
         assert_eq!(points(&root, "a").unwrap().len(), 2);
         assert_eq!(
             go_back(&root, "a", first).unwrap_err().to_string(),

@@ -417,6 +417,14 @@ pub const REPORT_LOG_LINES: usize = 200;
 pub const LOG_PREFIX: &str = "proteus";
 pub const REPORT_SKIPPED_LEVELS: [&str; 2] = ["proteus debug:", "proteus trace:"];
 pub const PANIC_MARK: &str = "panicked at";
+/// How a Rust panic's line begins; one of Android's in the log has a time or a tag before it.
+pub const PANIC_START: &str = "thread '";
+/// The exit status Rust gives a program that panicked.
+pub const PANIC_EXIT: i32 = 101;
+/// How much of the end of an instance's log is read, so a huge one never holds up the window.
+pub const REPORT_LOG_BYTES: u64 = 4 << 20;
+/// How long a restart waits for Android to go down before it is forgotten.
+pub const RESTART_PATIENCE: Duration = Duration::from_secs(90);
 pub const REPORT_SHORTEST_ACCOUNT: usize = 3;
 
 /// Where home folders are, whoever's, and what a message goes on with after a path.

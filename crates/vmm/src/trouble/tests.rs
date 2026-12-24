@@ -99,6 +99,23 @@ fn an_emulator_that_was_killed_or_crashed_is_told_apart_from_one_that_ended() {
         Some(Failure::Crashed)
     );
     assert_eq!(Failure::from_exit(ended(1 << 8)), Some(Failure::Unknown));
+    assert_eq!(Failure::from_code(config::PANIC_EXIT), Failure::Crashed);
+}
+
+#[test]
+fn a_restart_waits_for_the_way_down_unless_it_is_called_off() {
+    let mut watch = Watch::default();
+    watch.restart("a");
+    assert!(!watch.due("a", false));
+    assert!(watch.due("a", true));
+    assert!(!watch.due("a", true), "once");
+    watch.restart("a");
+    watch.stay_down("a");
+    assert!(!watch.due("a", true));
+    if let Some(long_ago) = Instant::now().checked_sub(config::RESTART_PATIENCE) {
+        watch.restarting.insert("a".to_owned(), long_ago);
+        assert!(!watch.due("a", true), "it never went down in time");
+    }
 }
 
 #[test]
@@ -145,6 +162,7 @@ fn a_report_leaves_out_and_masks_what_names_the_person() {
         "proteus: /Users/jo smith/Library/Application Support/x/super.img: No space left\n\
          input text hunter2-typed-secret\n\
          console: clipboard holds s3cret\n\
+         12-24 01:02:03.4 E app: thread 'x' panicked at guest-only-words\n\
          proteus debug: sensor service asked: typed words\n\
          proteus warn: signed in as jo.doe@example.com\n\
          proteus warn: owner jdoe has /home/jdoe/roms\n\
@@ -156,6 +174,7 @@ fn a_report_leaves_out_and_masks_what_names_the_person() {
         "Library",
         "hunter2",
         "s3cret",
+        "guest-only-words",
         "typed words",
         "example.com",
         "jdoe",
