@@ -13,8 +13,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use windows_sys::Win32::System::Hypervisor::*;
-use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows_sys::core::{HRESULT, PCWSTR, w};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows_sys::core::{HRESULT, PCSTR, PCWSTR, s, w};
 
 use crate::x86_64::{GPR_COUNT, Regs, Segment, SystemRegs, Table, apic_id, dead_in_hlt};
 use crate::{
@@ -31,6 +33,31 @@ const LIBRARIES: [PCWSTR; 2] = [w!("winhvplatform.dll"), w!("winhvemulation.dll"
 const IOAPIC_BASE: Gpa = 0xfec0_0000;
 const IOAPIC_SIZE: Gpa = 0x1000;
 const IOAPIC_PINS: usize = 24;
+/// Calls one of the two that stop and restart a partition's time. Looked up when used: a Windows
+/// without them (before 10 1903) would otherwise end the process at the delay-load, not refuse.
+fn partition_time(
+    partition: WHV_PARTITION_HANDLE,
+    call: &'static str,
+    name: PCSTR,
+) -> Result<(), HvError> {
+    type Call = unsafe extern "system" fn(WHV_PARTITION_HANDLE) -> HRESULT;
+    // SAFETY: a NUL-terminated constant; `probe` has already loaded the library for good.
+    let library = unsafe {
+        LoadLibraryExW(
+            LIBRARIES[0],
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    // SAFETY: `name` is a NUL-terminated constant.
+    let found =
+        unsafe { GetProcAddress(library, name) }.ok_or(HvError::Unsupported(copy::WHP_NO_PAUSE))?;
+    // SAFETY: both exports have this signature, and the partition exists.
+    check(call, unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(found)(partition)
+    })
+}
+
 /// vCPUs a partition is created for: one per host thread, as WHP does not overcommit well.
 fn max_vcpus() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
@@ -290,6 +317,16 @@ impl Vm for WhpVm {
 
     fn create_irqchip(&self, _cfg: &IrqchipConfig) -> Result<Arc<Ioapic>, HvError> {
         Ok(Arc::clone(&self.ioapic))
+    }
+
+    /// Partition time covers what the guest reads. Running a vCPU also restarts it.
+    fn hold_clock(&self, hold: bool) -> Result<(), HvError> {
+        let (call, name) = if hold {
+            ("WHvSuspendPartitionTime", s!("WHvSuspendPartitionTime"))
+        } else {
+            ("WHvResumePartitionTime", s!("WHvResumePartitionTime"))
+        };
+        partition_time(self.partition.0, call, name)
     }
 
     fn create_vcpu(&self, index: u32) -> Result<WhpVcpu, HvError> {
@@ -967,6 +1004,11 @@ impl Vcpu for WhpVcpu {
             WHV_REGISTER_VALUE { Reg64: regs.efer },
         ];
         self.set(&SYSTEM_NAMES, &values)
+    }
+
+    /// `hold_clock` has done it; `ticks` stays 0 here.
+    fn skip_time(&mut self, _ticks: u64) -> Result<(), HvError> {
+        Ok(())
     }
 
     fn kicker(&self) -> WhpKick {

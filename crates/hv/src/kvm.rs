@@ -6,12 +6,15 @@
 //! setting `immediate_exit` in its shared run area and then signalling its thread: either the
 //! signal interrupts a running `KVM_RUN`, or the flag stops the next one from entering the guest.
 
+use std::os::fd::AsRawFd;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use kvm_bindings::{
     CpuId, KVM_MAX_CPUID_ENTRIES, KVM_MP_STATE_HALTED, KVM_MP_STATE_INIT_RECEIVED,
-    KVM_MP_STATE_UNINITIALIZED, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN, Msrs,
+    KVM_MP_STATE_UNINITIALIZED, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN,
+    KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, KVMIO, Msrs, kvm_clock_data, kvm_device_attr,
     kvm_dtable, kvm_msr_entry, kvm_regs, kvm_segment, kvm_userspace_memory_region,
 };
 use kvm_ioctls::{Cap, Kvm as KvmSystem, VcpuExit, VcpuFd, VmFd};
@@ -49,6 +52,12 @@ const CPUID_TOPOLOGY: [u32; 2] = [0xb, 0x1f];
 /// patched for that pair, copies 32 bytes or more when asked for fewer: the boot stalls early.
 const MSR_IA32_MISC_ENABLE: u32 = 0x1a0;
 const MISC_ENABLE_FAST_STRING: u64 = 1;
+
+/// The numbers of `KVM_SET_DEVICE_ATTR`, `KVM_GET_DEVICE_ATTR` and `KVM_HAS_DEVICE_ATTR`, which
+/// kvm-ioctls offers for ARM vCPUs only.
+const SET_DEVICE_ATTR: u32 = 0xe1;
+const GET_DEVICE_ATTR: u32 = 0xe2;
+const HAS_DEVICE_ATTR: u32 = 0xe3;
 
 fn failed(call: &'static str) -> impl Fn(kvm_ioctls::Error) -> HvError {
     move |err| HvError::Backend {
@@ -106,6 +115,8 @@ impl HypervisorBackend for Kvm {
             fd: Arc::new(fd),
             cpuid,
             slots: Mutex::new(Vec::new()),
+            clock: Mutex::new(None),
+            tsc_fixed: AtomicBool::new(false),
         })
     }
 }
@@ -144,6 +155,10 @@ pub struct KvmVm {
     fd: Arc<VmFd>,
     cpuid: CpuId,
     slots: Mutex<Vec<Slot>>,
+    /// The kvmclock reading while it is held.
+    clock: Mutex<Option<u64>>,
+    /// A vCPU's TSC offset cannot be changed (Linux before 5.16), so there is no pausing.
+    tsc_fixed: AtomicBool,
 }
 
 impl Vm for KvmVm {
@@ -207,6 +222,26 @@ impl Vm for KvmVm {
         Ok(Arc::new(KvmIrqchip(Arc::clone(&self.fd))))
     }
 
+    /// kvmclock only: each vCPU moves its own TSC back (`Vcpu::skip_time`).
+    fn hold_clock(&self, hold: bool) -> Result<(), HvError> {
+        let mut held = self.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        if hold {
+            if self.tsc_fixed.load(Ordering::Relaxed) {
+                return Err(HvError::Unsupported(copy::KVM_TSC_OFFSET));
+            }
+            let now = self.fd.get_clock().map_err(failed("KVM_GET_CLOCK"))?;
+            *held = Some(now.clock);
+        } else if let Some(clock) = held.take() {
+            // No flags: with KVM_CLOCK_REALTIME the kernel would add the time the pause took.
+            let then = kvm_clock_data {
+                clock,
+                ..Default::default()
+            };
+            self.fd.set_clock(&then).map_err(failed("KVM_SET_CLOCK"))?;
+        }
+        Ok(())
+    }
+
     fn create_vcpu(&self, index: u32) -> Result<KvmVcpu, HvError> {
         install_kick_handler();
         let fd = self
@@ -242,6 +277,9 @@ impl Vm for KvmVm {
         }
         fd.set_lapic(&lapic).map_err(failed("KVM_SET_LAPIC"))?;
         enable_fast_strings(&fd)?;
+        if tsc_offset(&fd, HAS_DEVICE_ATTR, &mut 0).is_err() {
+            self.tsc_fixed.store(true, Ordering::Relaxed);
+        }
         let mut fd = fd;
         let run = std::ptr::addr_of_mut!(fd.get_kvm_run().immediate_exit) as usize;
         // SAFETY: pthread_self has no preconditions; this is the thread that will run the vCPU.
@@ -249,8 +287,25 @@ impl Vm for KvmVm {
         Ok(KvmVcpu {
             fd,
             kick: KvmKick(Arc::new(Mutex::new(Some(Target { run, thread })))),
+            skipped: 0,
         })
     }
+}
+
+/// Asks about, reads or writes what the guest's TSC is ahead of the host's by.
+fn tsc_offset(fd: &VcpuFd, request: u32, offset: &mut u64) -> Result<(), HvError> {
+    let attr = kvm_device_attr {
+        group: KVM_VCPU_TSC_CTRL,
+        attr: u64::from(KVM_VCPU_TSC_OFFSET),
+        addr: std::ptr::from_mut(offset) as u64,
+        ..Default::default()
+    };
+    let request = libc::_IOW::<kvm_device_attr>(KVMIO, request);
+    // SAFETY: `attr` names one u64, `offset`, which the kernel reads or writes during the call.
+    if unsafe { libc::ioctl(fd.as_raw_fd(), request, &attr) } < 0 {
+        return Err(failed("KVM_VCPU_TSC_OFFSET")(kvm_ioctls::Error::last()));
+    }
+    Ok(())
 }
 
 /// Sets the bit firmware would have set, keeping what KVM put in the register.
@@ -308,6 +363,8 @@ impl crate::Kick for KvmKick {
 pub struct KvmVcpu {
     fd: VcpuFd,
     kick: KvmKick,
+    /// The host ticks already hidden from this vCPU's TSC.
+    skipped: u64,
 }
 
 impl Drop for KvmVcpu {
@@ -501,6 +558,19 @@ impl Vcpu for KvmVcpu {
         sregs.cr4 = regs.cr4;
         sregs.efer = regs.efer;
         self.fd.set_sregs(&sregs).map_err(failed("KVM_SET_SREGS"))
+    }
+
+    // shortcut: ticks of the host's TSC, so a host that sleeps during a pause and restarts its TSC
+    // lets the guest see part of that pause; take the delta from KVM_CLOCK_REALTIME if it matters.
+    fn skip_time(&mut self, ticks: u64) -> Result<(), HvError> {
+        let mut offset = 0;
+        tsc_offset(&self.fd, GET_DEVICE_ATTR, &mut offset)?;
+        offset = offset.wrapping_sub(ticks - self.skipped);
+        tsc_offset(&self.fd, SET_DEVICE_ATTR, &mut offset)?;
+        self.skipped = ticks;
+        // Tells the guest's watchdogs that it was stopped. Refused by one without kvmclock.
+        let _ = self.fd.kvmclock_ctrl();
+        Ok(())
     }
 
     fn kicker(&self) -> KvmKick {
