@@ -873,4 +873,30 @@ mod tests {
         );
         assert_eq!(session_number("Failure"), None);
     }
+
+    #[test]
+    fn a_damaged_archive_is_read_or_refused() {
+        let samples = [
+            zip(&[
+                ("base.apk", b"an app, an app, an app", true),
+                ("lib.so", b"x", false),
+            ]),
+            zip(&[
+                ("Android/obb/a/main.obb", &[7; 300], true),
+                ("splits/a.apk", b"", false),
+            ]),
+        ];
+        crate::fuzz::run(3_000, |rng| {
+            let sample = &samples[rng.below(samples.len())];
+            let mut bytes = io::Cursor::new(rng.mutate(sample));
+            let Ok(entries) = zip_entries(&mut bytes) else {
+                return;
+            };
+            for entry in entries.iter().take(8) {
+                if let Ok(reader) = zip_open(&mut bytes, entry) {
+                    let _ = io::copy(&mut reader.take(1 << 16), &mut io::sink());
+                }
+            }
+        });
+    }
 }

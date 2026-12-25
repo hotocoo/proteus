@@ -7,6 +7,8 @@ pub mod aarch64;
 pub mod android;
 pub mod bootconfig;
 mod copy;
+#[cfg(test)]
+mod fuzz;
 pub mod ramdisk;
 pub mod slots;
 /// Built on every host: it is plain data layout, so its tests run anywhere.

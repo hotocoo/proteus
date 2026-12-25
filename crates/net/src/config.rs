@@ -77,8 +77,10 @@ const DHCP_LEASE_SECS: u32 = 24 * 60 * 60;
 /// Lifetime of DNS answers handed to the guest. Short, because the host resolver's own TTLs are not visible.
 const DNS_TTL_SECS: u32 = 60;
 
-/// Send and receive buffer of each relayed TCP flow, in bytes. It must hold a whole TLS ClientHello.
-const TCP_BUFFER_LEN: usize = 64 * 1024;
+/// Send and receive buffer of each relayed TCP flow, in bytes. It must hold a whole TLS ClientHello,
+/// and be no more than a window says without scaling: smoltcp 0.14 takes the unscaled window of its
+/// SYN-ACK for a scaled one, and a guest could then send past a larger buffer and end the emulator.
+const TCP_BUFFER_LEN: usize = u16::MAX as usize;
 /// Limits that bound host memory no matter what the guest does.
 const MAX_TCP_FLOWS: usize = 1024;
 const MAX_UDP_PEERS: usize = 1024;

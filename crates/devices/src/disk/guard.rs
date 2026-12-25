@@ -87,21 +87,27 @@ pub fn recover(image: &Path, side_path: &Path) -> io::Result<()> {
     }
     if tail[8..] == *COMMITTED && image.exists() {
         let count = u64::from_le_bytes(tail[..8].try_into().expect("eight bytes"));
-        let start = count
-            .checked_mul(8)
-            .and_then(|bytes| (end - 16).checked_sub(bytes))
-            .ok_or(io::ErrorKind::InvalidData)?;
-        let mut list = vec![0u8; (end - 16 - start) as usize];
-        read_at(&side, start, &mut list)?;
-        let slots: Vec<(u64, u64)> = list
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|number| u64::from_le_bytes(*number))
-            .zip(0..)
-            .collect();
         let base = File::options().read(true).write(true).open(image)?;
-        apply(&base, base.metadata()?.len(), &side, &slots)?;
+        let len = base.metadata()?.len();
+        // An uncommitted file ends in a block the guest wrote, which may end like a commit. Only
+        // one of the right length, naming blocks of this image, is one.
+        if count.checked_mul(BLOCK + 8).and_then(|n| n.checked_add(16)) == Some(end) {
+            let mut list = vec![0u8; (count * 8) as usize];
+            read_at(&side, count * BLOCK, &mut list)?;
+            let slots: Vec<(u64, u64)> = list
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|number| u64::from_le_bytes(*number))
+                .zip(0..)
+                .collect();
+            if slots
+                .iter()
+                .all(|(number, _)| *number < len.div_ceil(BLOCK))
+            {
+                apply(&base, len, &side, &slots)?;
+            }
+        }
     }
     std::fs::remove_file(side_path)
 }
@@ -404,5 +410,26 @@ mod tests {
         assert_eq!(now[BLOCK as usize..2 * BLOCK as usize], [2; BLOCK as usize]);
         assert_eq!(now[..BLOCK as usize], before[..BLOCK as usize]);
         assert!(!side.exists());
+    }
+
+    #[test]
+    fn guest_data_that_ends_like_a_commit_is_not_taken_for_one() {
+        // How many blocks it says are held, and a block number no image has.
+        for (number, count) in [(0u64, u64::MAX), (0, 1), (u64::MAX, 1)] {
+            let (image, side, mut guard) = guard("forged");
+            let before = std::fs::read(&image).unwrap();
+            guard.command(BEGIN);
+            let mut block = vec![0u8; BLOCK as usize];
+            let tail = block.len() - 24;
+            block[tail..tail + 8].copy_from_slice(&number.to_le_bytes());
+            block[tail + 8..tail + 16].copy_from_slice(&count.to_le_bytes());
+            block[tail + 16..].copy_from_slice(COMMITTED);
+            guard.write(0, &block).unwrap();
+            // Powered off without committing.
+            drop(guard);
+            recover(&image, &side).unwrap();
+            assert_eq!(std::fs::read(&image).unwrap(), before);
+            assert!(!side.exists());
+        }
     }
 }

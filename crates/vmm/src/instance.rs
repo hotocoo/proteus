@@ -996,10 +996,11 @@ mod tests {
             clone(&root, "a", "../b").unwrap_err().to_string(),
             copy::INSTANCE_BAD_NAME
         );
-        // A side file that says committed but lies makes the copy fail at its last step.
-        let mut side = u64::MAX.to_le_bytes().to_vec();
-        side.extend(b"PGROWOK1");
-        std::fs::write(root.join("a/data").join(GROW_SIDE_FILE), side).unwrap();
+        // A side file that cannot be opened makes the copy fail at its last step.
+        // A folder, with a file in it so that it is copied.
+        let side = root.join("a/data").join(GROW_SIDE_FILE);
+        std::fs::create_dir(&side).unwrap();
+        std::fs::write(side.join("in"), "x").unwrap();
         assert!(clone(&root, "a", "b").is_err());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
         std::fs::remove_dir_all(&root).unwrap();

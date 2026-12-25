@@ -231,7 +231,10 @@ fn gpx_points(text: &str, element: &str) -> Result<Vec<Fix>, String> {
         let body = if tag.ends_with('/') {
             ""
         } else {
+            // Up to the next point: looked for to the end of the file, a closing tag that is
+            // never written takes the square of the points to miss.
             let inside = &after[tag_end + 1..];
+            let inside = &inside[..inside.find(element).unwrap_or(inside.len())];
             let close = format!("</{}", &element[1..]);
             &inside[..inside.find(&close).unwrap_or(inside.len())]
         };
@@ -571,5 +574,38 @@ mod tests {
             .unwrap();
         assert_eq!(console.pending(PORT), 2 * one_answer);
         assert!(requests.tail.len() < REQUEST.len());
+    }
+
+    #[test]
+    fn any_route_or_link_gives_places_on_earth_or_is_refused() {
+        let gpx = "<gpx><trk><trkseg><trkpt lat=\"1.5\" lon='-179.9'><ele>3</ele></trkpt>\
+                   <trkpt lat=\"-1.5\" lon=\"0.1\"/></trkseg></trk><wpt lat=\"90\" lon=\"180\"></wpt></gpx>";
+        let link = "https://maps.example/@3.1,101.6,15z?q=3.1%2C101.6";
+        let on_earth =
+            |fix: Fix| assert!(Fix::new(fix.latitude, fix.longitude, fix.altitude).is_some());
+        crate::fuzz::run(5_000, |rng| {
+            let text = String::from_utf8_lossy(&rng.mutate(gpx.as_bytes())).into_owned();
+            let link = String::from_utf8_lossy(&rng.mutate(link.as_bytes())).into_owned();
+            from_link(&link).into_iter().for_each(on_earth);
+            if let Ok(points) = read_gpx(&text) {
+                let now = Instant::now();
+                let route = Plan::Route {
+                    points,
+                    speed: rng.below(1 << 30) as f64,
+                    since: now,
+                };
+                let at = route.at(now + std::time::Duration::from_secs(rng.next() % 100_000));
+                assert!(at.fix.latitude.is_finite() && at.fix.longitude.is_finite());
+            }
+        });
+    }
+
+    #[test]
+    fn a_route_file_of_unclosed_points_is_read_at_once() {
+        let text = "<trkpt lat=\"1\" lon=\"1\">".repeat(100_000);
+        let began = Instant::now();
+        assert_eq!(read_gpx(&text).unwrap().len(), 100_000);
+        // Seconds are far more than this takes, and far less than it took.
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
     }
 }
