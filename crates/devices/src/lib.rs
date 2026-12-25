@@ -5,6 +5,8 @@ pub mod bus;
 pub mod cmos;
 mod copy;
 pub mod disk;
+#[cfg(test)]
+mod fuzz;
 pub mod rtc;
 pub mod serial;
 pub mod virtio;
