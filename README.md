@@ -236,6 +236,7 @@ proteus ctl /tmp/proteus.sock shell am force-stop com.example.game   # any comma
 proteus ctl /tmp/proteus.sock pad a down               # gamepad: buttons, sticks lx ly rx ry, triggers lt rt
 proteus ctl /tmp/proteus.sock window-screenshot win.png    # the window, toolbar and panels included
 proteus ctl /tmp/proteus.sock window-click 745 584         # click the window, as the mouse would
+proteus ctl /tmp/proteus.sock window-key KeyW down         # a key of the window's key map; `up` lets go
 proteus ctl /tmp/proteus.sock window-scroll 860 700 -10    # turn the mouse wheel there
 proteus ctl /tmp/proteus.sock window-resize 1280 720       # resize the window; Android takes its shape
 proteus ctl /tmp/proteus.sock shutdown                     # shut Android down, then switch off
@@ -288,7 +289,7 @@ one place to another in a set time. Leaving the window, pausing,
 turning the screen or switching the map lifts it, as it does every finger of the map. A **gamepad** can feed a map, for games that only know touch: its buttons work as keys do, its
 sticks as a stick or to turn the view (the right one also aims a held skill). While such a map is
 on, and its window is in front, the gamepad belongs to the map and Android's gamepad is left alone;
-Android still sees one plugged in. Tried with unit tests only, not with a real gamepad.
+Android still sees one plugged in. Not tried with a real gamepad.
 An older Proteus refuses a map that has a kind of control it does not know.
 
 To have the map follow the app in front, put maps in a folder named after the apps' package names
@@ -506,9 +507,9 @@ Honest list, most important first:
 - **No Bluetooth or phone network.** The board has neither, so Bluetooth is switched off at boot.
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
-- **Not yet tried for real:** key maps' aimed skills, repeats, kept taps, swipes and gamepad
-  sources in a window with a game (unit tests; the touches of skills, cancel, repeat, kept taps
-  and swipes, not of gamepad sources, were also replayed into a headless guest with `ctl`); physical gamepads, one or several, unplugged and plugged back in (the
+- **Not yet tried for real:** key maps' aimed skills, repeats, kept taps and swipes in a game, or
+  with a hand on the mouse and keyboard (in a real window, driven by `window-key` and `window-move`,
+  Android got the right touches at the right times, over a pause too); a gamepad's sticks in a key map; physical gamepads, one or several, unplugged and plugged back in (the
   guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (what it does
   was checked through `proteus ctl ... add`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).

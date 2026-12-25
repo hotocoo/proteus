@@ -143,6 +143,8 @@ const WORD_CANCEL: &str = "cancel";
 const WORD_SHELL: &str = "shell";
 const WORD_WINDOW_SHOT: &str = "window-screenshot";
 const WORD_WINDOW_CLICK: &str = "window-click";
+const WORD_WINDOW_MOVE: &str = "window-move";
+const WORD_WINDOW_KEY: &str = "window-key";
 const WORD_WINDOW_SCROLL: &str = "window-scroll";
 const WORD_WINDOW_RESIZE: &str = "window-resize";
 const WORD_WINDOW_FULLSCREEN: &str = "window-fullscreen";
@@ -249,6 +251,17 @@ pub enum Command {
         x: f64,
         y: f64,
     },
+    /// Move the mouse pointer to a point of the window.
+    WindowMove {
+        x: f64,
+        y: f64,
+    },
+    /// Press or let go of a key, mouse button or gamepad button of the window's key map, by its
+    /// key map code.
+    WindowKey {
+        code: u16,
+        down: bool,
+    },
     /// Turn the mouse wheel over a point of the window by this many lines (positive is up).
     WindowScroll {
         x: f64,
@@ -331,6 +344,8 @@ impl Command {
                     | Self::Screenshot(_)
                     | Self::WindowShot(_)
                     | Self::WindowClick { .. }
+                    | Self::WindowMove { .. }
+                    | Self::WindowKey { .. }
                     | Self::WindowScroll { .. }
                     | Self::WindowResize { .. }
                     | Self::WindowFullscreen
@@ -429,6 +444,12 @@ impl std::fmt::Display for Command {
             Self::Shell(command) => write!(f, "{WORD_SHELL} {command}"),
             Self::WindowShot(path) => write!(f, "{WORD_WINDOW_SHOT} {}", path.display()),
             Self::WindowClick { x, y } => write!(f, "{WORD_WINDOW_CLICK} {x} {y}"),
+            Self::WindowMove { x, y } => write!(f, "{WORD_WINDOW_MOVE} {x} {y}"),
+            Self::WindowKey { code, down } => {
+                let name = input::key_or_button_name(*code).unwrap_or_default();
+                let way = if *down { WORD_DOWN } else { WORD_UP };
+                write!(f, "{WORD_WINDOW_KEY} {name} {way}")
+            }
             Self::WindowScroll { x, y, lines } => write!(f, "{WORD_WINDOW_SCROLL} {x} {y} {lines}"),
             Self::WindowResize { width, height } => {
                 write!(f, "{WORD_WINDOW_RESIZE} {width} {height}")
@@ -476,6 +497,9 @@ pub fn parse(line: &str) -> Option<Command> {
         (WORD_ROTATE, Some(&[x, y, z])) => return Some(Command::Rotate([x, y, z])),
         (WORD_WINDOW_CLICK, Some(&[x, y])) if x.is_finite() && y.is_finite() => {
             return Some(Command::WindowClick { x, y });
+        }
+        (WORD_WINDOW_MOVE, Some(&[x, y])) if x.is_finite() && y.is_finite() => {
+            return Some(Command::WindowMove { x, y });
         }
         (WORD_WINDOW_RESIZE, Some(&[width, height]))
             if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 =>
@@ -611,6 +635,16 @@ pub fn parse(line: &str) -> Option<Command> {
                 path: path.into(),
                 to: to.to_owned(),
             })
+        }
+        (WORD_WINDOW_KEY, _) => {
+            let (name, way) = rest.split_once(char::is_whitespace)?;
+            let down = match way.trim() {
+                WORD_DOWN => true,
+                WORD_UP => false,
+                _ => return None,
+            };
+            let code = input::key_or_button_code(name)?;
+            Some(Command::WindowKey { code, down })
         }
         (WORD_WINDOW_SHOT, _) if !rest.is_empty() => Some(Command::WindowShot(rest.into())),
         _ => None,
@@ -891,6 +925,16 @@ pub enum WindowRequest {
     Click {
         x: f64,
         y: f64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    Move {
+        x: f64,
+        y: f64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    Key {
+        code: u16,
+        down: bool,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Scroll {
@@ -1426,6 +1470,12 @@ impl Controller {
             }
             Command::WindowClick { x, y } => {
                 self.ask_window(|reply| WindowRequest::Click { x, y, reply })
+            }
+            Command::WindowMove { x, y } => {
+                self.ask_window(|reply| WindowRequest::Move { x, y, reply })
+            }
+            Command::WindowKey { code, down } => {
+                self.ask_window(|reply| WindowRequest::Key { code, down, reply })
             }
             Command::WindowScroll { x, y, lines } => {
                 self.ask_window(|reply| WindowRequest::Scroll { x, y, lines, reply })
@@ -2245,6 +2295,15 @@ mod tests {
             Command::Shutdown,
             Command::WindowShot("w.png".into()),
             Command::WindowClick { x: 1.5, y: 2.0 },
+            Command::WindowMove { x: 1.5, y: 2.0 },
+            Command::WindowKey {
+                code: input::key_or_button_code("KeyW").unwrap(),
+                down: true,
+            },
+            Command::WindowKey {
+                code: input::key_or_button_code("MouseLeft").unwrap(),
+                down: false,
+            },
             Command::WindowFullscreen,
             Command::WindowQuit,
             Command::WindowResize {

@@ -1482,6 +1482,17 @@ impl App {
             WindowRequest::Click { x, y, reply } => {
                 let _ = reply.send(self.click(event_loop, x, y));
             }
+            WindowRequest::Move { x, y, reply } => {
+                let _ = reply.send(self.move_pointer(event_loop, x, y));
+            }
+            WindowRequest::Key { code, down, reply } => {
+                let taken = self.mapped(code, down);
+                let _ = reply.send(if taken {
+                    Ok(())
+                } else {
+                    Err(copy::CTL_KEY_NOT_MAPPED.to_owned())
+                });
+            }
             WindowRequest::Scroll { x, y, lines, reply } => {
                 let _ = reply.send(self.scroll(event_loop, x, y, lines));
             }
@@ -1554,6 +1565,18 @@ impl App {
         Ok(())
     }
 
+    /// Moves the pointer to `(x, y)` points through the same path the mouse takes.
+    fn move_pointer(&mut self, event_loop: &ActiveEventLoop, x: f64, y: f64) -> Result<(), String> {
+        let shown = self.shown.as_ref().ok_or(copy::CTL_NO_PICTURE)?;
+        let (id, scale) = (shown.window.id(), shown.window.scale_factor());
+        let moved = WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(x * scale, y * scale),
+        };
+        self.window_event(event_loop, id, moved);
+        Ok(())
+    }
+
     /// Clicks the window at `(x, y)` points through the same path the mouse takes: egui sees
     /// it first, and the guest gets it if it lands on the picture.
     fn click(&mut self, event_loop: &ActiveEventLoop, x: f64, y: f64) -> Result<(), String> {
@@ -1599,17 +1622,10 @@ impl App {
         y: f64,
         lines: f64,
     ) -> Result<(), String> {
-        let Some(shown) = &self.shown else {
-            return Err(copy::CTL_NO_PICTURE.to_owned());
-        };
+        self.move_pointer(event_loop, x, y)?;
+        let shown = self.shown.as_ref().ok_or(copy::CTL_NO_PICTURE)?;
         let id = shown.window.id();
-        let scale = shown.window.scale_factor();
         let device_id = DeviceId::dummy();
-        let moved = WindowEvent::CursorMoved {
-            device_id,
-            position: PhysicalPosition::new(x * scale, y * scale),
-        };
-        self.window_event(event_loop, id, moved);
         let wheel = WindowEvent::MouseWheel {
             device_id,
             delta: MouseScrollDelta::LineDelta(0.0, lines as f32),

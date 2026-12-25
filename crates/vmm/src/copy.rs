@@ -108,6 +108,9 @@ Usage: proteus --kernel <file> [options]
                                          printed, such as `am force-stop <package>`
   window-screenshot <file>               Save what the window shows, controls included, as a PNG
   window-click <x> <y>                   Click the window at a point, in points from its top left
+  window-move <x> <y>                    Move the mouse pointer there
+  window-key <name> down|up              Press or let go of a key of the window's key map, named as
+                                         in its file (KeyW, MouseLeft, PadA)
   window-resize <w> <h>                  Resize the window, in points, as dragging its edge would
   window-fullscreen                      Full screen (Game Mode on a Mac) or back to a window
   window-quit                            Quit as the system's own Quit does (Cmd+Q on a Mac)
@@ -538,6 +541,7 @@ pub const CTL_NO_WINDOW: &str = "this emulator has no window";
 pub const CTL_WINDOW_SILENT: &str = "the window did not answer";
 pub const CTL_WINDOW_OCCLUDED: &str = "the window is minimized or behind everything: bring it \
                                        forward and try again";
+pub const CTL_KEY_NOT_MAPPED: &str = "the window's key map has no use for that key";
 pub const CTL_NO_PICTURE: &str = "the window has nothing to show yet";
 pub const CTL_NO_ADB: &str = "adb is not up yet (or was turned off with --adb-port 0)";
 pub const CTL_LINE_TOO_LONG: &str = "the command line is longer than the control socket accepts";

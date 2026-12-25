@@ -416,6 +416,17 @@ pub fn pad_button_name(code: u16) -> Option<&'static str> {
     found.map(|(name, _)| *name)
 }
 
+/// The name a key map knows this key, mouse button or gamepad button by.
+pub fn key_or_button_name(code: u16) -> Option<&'static str> {
+    let mut names = BUTTON_NAMES
+        .iter()
+        .chain(&PAD_BUTTON_NAMES)
+        .chain(&KEY_NAMES);
+    names
+        .find(|(_, known)| *known == code)
+        .map(|(name, _)| *name)
+}
+
 /// The code of the key, mouse button or gamepad button with this name, for key maps.
 pub fn key_or_button_code(name: &str) -> Option<u16> {
     let mut buttons = BUTTON_NAMES.iter().chain(&PAD_BUTTON_NAMES);
