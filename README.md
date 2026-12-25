@@ -237,13 +237,13 @@ proteus ctl /tmp/proteus.sock window-click 745 584         # click the window, a
 proteus ctl /tmp/proteus.sock window-scroll 860 700 -10    # turn the mouse wheel there
 proteus ctl /tmp/proteus.sock window-resize 1280 720       # resize the window; Android takes its shape
 proteus ctl /tmp/proteus.sock shutdown                     # shut Android down, then switch off
-proteus ctl /tmp/proteus.sock pause                        # freeze Android; `resume` continues (Mac)
+proteus ctl /tmp/proteus.sock pause                        # freeze Android; `resume` continues
 proteus ctl /tmp/proteus.sock stop                         # switch off at once, like pulling the plug
 ```
 
 The socket is created for your user only. Anyone who can connect to it controls the guest.
 
-### Pause (Mac)
+### Pause
 
 The pause button on the toolbar, **Pause** in the launcher, or `proteus ctl <socket> pause`
 freezes Android where it is: it uses no processor until you click the dimmed picture,
@@ -252,7 +252,16 @@ be stopped and saved. Android's own clock for timers stands still meanwhile, and
 time of day is set from the computer's afterwards. Online games lose their connection on a long
 pause. While paused, `ctl` commands that need Android (shell, taps, install) are refused; closing
 the window or `shutdown` continues Android first and shuts it down properly. Android must have
-finished starting. Linux and Windows have no pause yet.
+finished starting.
+
+Linux (x86_64) pauses the same way and needs Linux 5.16 or newer; an older one says that Android
+could not be paused and keeps it running. CI tries it on real KVM: a tiny guest's two clocks
+(TSC and kvmclock) do not see a pause, and Android paused for 95 s reports no stall or lockup.
+Not tried there: the buttons in a window by hand, and a computer that sleeps during a pause.
+
+Windows is **untried**: no machine we have can run it. It has no Pause button; `ctl ... pause`
+asks the hypervisor to stop the guest's time (Windows 10 1903 or newer), and if that is refused
+Android keeps running.
 
 Tried headless on a Mac: a 15-minute pause (no processor time, a counter in Android carried on,
 no ANR, tombstone or stall in the logs, the clock right and the network up a minute later), 100

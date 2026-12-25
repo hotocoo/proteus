@@ -34,8 +34,12 @@ pub type Host = kvm::Kvm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub type Host = whp::Whp;
 
-/// Whether the interface offers Pause.
-pub const CAN_PAUSE: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+/// Whether the interface offers Pause: where it has been seen to stop the guest's clocks. WHP
+/// implements it too (`ctl pause`), but no machine has run it.
+pub const CAN_PAUSE: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64")
+));
 
 /// The host's counter that the guest's is derived from; 0 where the hypervisor itself stops the
 /// guest's time (`Vm::hold_clock`).
