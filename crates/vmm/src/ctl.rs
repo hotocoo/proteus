@@ -2720,4 +2720,48 @@ mod tests {
             .unwrap()
         );
     }
+
+    #[test]
+    fn any_line_or_macro_is_read_or_refused() {
+        let lines = [
+            "tap 10 20",
+            "swipe 1 2 3 4 500",
+            "touch 0 5 6",
+            "lift 0",
+            "key 30 down",
+            "pad 2 a down",
+            "location 1.5 2 3",
+            "location geo:1,2",
+            "rotate 1 2 3",
+            "window-click 1 2",
+            "route a b.gpx 5",
+            "run a.macro 3",
+            "screenrecord a.mp4 10",
+            "push a b /sdcard/c",
+            "add a.apk\tb.apk",
+            "wait 100",
+            "# size 1080 2400 720 1600",
+            "sync:tap 4000000000 1 @ 1 1",
+        ];
+        let path = std::env::temp_dir().join(format!("proteus-fuzz-macro-{}", std::process::id()));
+        crate::fuzz::run(20_000, |rng| {
+            let mut line = lines[rng.below(lines.len())].as_bytes().to_vec();
+            line = rng.mutate(&line);
+            let line = String::from_utf8_lossy(&line).into_owned();
+            let _ = with_absolute_paths(&line, Path::new("/tmp"));
+            if let Some(command) = parse(&line) {
+                let made = Shown::parse(lines[rng.below(lines.len())]).or(Shown::parse(&line));
+                let now = Shown::parse("65535 1 1 65535");
+                if let (Some(made), Some(now)) = (made, now) {
+                    let _ = made.convert(command.clone(), now);
+                    let _ = now.convert(command, made);
+                }
+            }
+            if rng.below(100) == 0 {
+                std::fs::write(&path, rng.mutate(lines.join("\n").as_bytes())).unwrap();
+                let _ = read_macro(&path);
+            }
+        });
+        let _ = std::fs::remove_file(path);
+    }
 }

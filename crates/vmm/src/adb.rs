@@ -387,4 +387,46 @@ mod tests {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's"), r"'it'\''s'");
     }
+
+    /// Says what it was given to say, and takes whatever it is told.
+    struct Script(io::Cursor<Vec<u8>>);
+
+    impl Read for Script {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.0.read(into)
+        }
+    }
+
+    impl Write for Script {
+        fn write(&mut self, from: &[u8]) -> io::Result<usize> {
+            Ok(from.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn any_answer_from_the_guest_ends_the_command() {
+        let mut said = Vec::new();
+        for (command, arg0, arg1, data) in [
+            (A_CNXN, A_VERSION, 64, &b"device::"[..]),
+            (A_OKAY, 7, LOCAL_ID, b""),
+            (A_OKAY, 7, LOCAL_ID, b""),
+            (A_WRTE, 7, LOCAL_ID, b"printed"),
+            (A_CLSE, 7, LOCAL_ID, b""),
+        ] {
+            write_message(&mut said, command, arg0, arg1, data).unwrap();
+        }
+        crate::fuzz::run(20_000, |rng| {
+            let mut stream = Script(io::Cursor::new(rng.mutate(&said)));
+            let mut source = &b"input for the command"[..];
+            let input = Input {
+                reader: &mut source,
+                length: rng.below(40) as u64,
+            };
+            let _ = exec_on(&mut stream, "true", Some(input), &mut io::sink());
+        });
+    }
 }

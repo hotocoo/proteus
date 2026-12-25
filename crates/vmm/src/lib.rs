@@ -16,6 +16,8 @@ mod copy;
 pub mod ctl;
 pub mod fill;
 pub mod frames;
+#[cfg(test)]
+mod fuzz;
 #[cfg(host_board)]
 pub mod gamepad;
 #[cfg(host_board)]
