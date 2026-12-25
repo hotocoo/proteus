@@ -122,7 +122,7 @@ fn newest(suffix: &str) -> Result<Package, String> {
 
 /// Of the `releases` with a package ending in `suffix`, the one published last (GitHub lists them
 /// by tag text, "alpha.9" before "alpha.13"), and that package. A new release can be out for a
-/// while before it has every system's package.
+/// while before it has every system's package and signature, so one that is whole comes first.
 fn pick(releases: Vec<Release>, suffix: &str) -> Result<Package, String> {
     let mut published = releases
         .into_iter()
@@ -132,7 +132,13 @@ fn pick(releases: Vec<Release>, suffix: &str) -> Result<Package, String> {
     let ours = |asset: &&Asset| asset.name.ends_with(suffix);
     let release = published
         .filter(|release| release.assets.iter().any(|asset| ours(&asset)))
-        .max_by(|a, b| a.published_at.cmp(&b.published_at))
+        .max_by_key(|release| {
+            let signed = release.assets.iter().any(|asset| {
+                let package = asset.name.strip_suffix(SIGNATURE_SUFFIX);
+                package.is_some_and(|package| package.ends_with(suffix))
+            });
+            (signed, release.published_at.clone())
+        })
         .ok_or(copy::UPDATE_NO_ASSET)?;
     let asset = release
         .assets
@@ -723,6 +729,10 @@ mod tests {
                         {"name": "p-linux-x86_64.tar.gz.sig", "browser_download_url": "https://x/s"}]}
         ]"#;
         let releases: Vec<Release> = serde_json::from_str(listing).unwrap();
+        assert_eq!(pick(releases, "-linux-x86_64.tar.gz").unwrap().tag, "v2");
+        // Nor does one whose signature is still on its way.
+        let listing = listing.replace("p-macos-arm64-app.zip", "p-linux-x86_64.tar.gz");
+        let releases: Vec<Release> = serde_json::from_str(&listing).unwrap();
         assert_eq!(pick(releases, "-linux-x86_64.tar.gz").unwrap().tag, "v2");
         assert_eq!(
             pick(Vec::new(), "-linux-x86_64.tar.gz"),

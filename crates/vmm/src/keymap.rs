@@ -380,6 +380,8 @@ struct Look {
     menu: bool,
     /// Where the finger is, once it is down; it goes down with the mouse's first move.
     at: Option<(f64, f64)>,
+    /// Whether the gamepad's stick dragged it last, rather than the mouse.
+    by_pad: bool,
 }
 
 struct Zoom {
@@ -849,6 +851,7 @@ impl Mapper {
                     pad: entry.pad,
                     menu: false,
                     at: None,
+                    by_pad: false,
                 })
             }
             None => None,
@@ -998,6 +1001,8 @@ impl Mapper {
 
     /// Lets go of everything the map holds: its fingers, a tilt and a walk.
     pub fn release(&mut self) -> Vec<Touch> {
+        // Whoever has the gamepad next, where its sticks go is not told here.
+        self.axes = [(0.0, 0.0); 2];
         let mut touches = self.lift_fingers();
         if let Some(tilt) = &mut self.tilt
             && std::mem::take(&mut tilt.held).contains(&true)
@@ -1024,7 +1029,7 @@ impl Mapper {
 
     /// Lifts every finger the map has down. A key still held presses again only once let go.
     pub fn lift_fingers(&mut self) -> Vec<Touch> {
-        self.axes = [(0.0, 0.0); 2];
+        // A stick still pushed keeps its place: it sends no word of an axis that did not move.
         self.turning = None;
         self.pad_down.clear();
         let mut touches: Vec<Touch> = (0..self.taps.len())
@@ -1390,6 +1395,10 @@ impl Mapper {
             axes.1 = value;
         }
         let (x, y) = self.pushed(side);
+        let turns = |look: &Look| look.pad == Some(side);
+        if (x, y) != (0.0, 0.0) && self.turning.is_none() && self.look.as_ref().is_some_and(turns) {
+            self.turning = Some(self.now + KEYMAP_PAD_LOOK_STEP);
+        }
         // A stick let go still releases what it had down before the skill.
         if side == Side::Right && (x, y) != (0.0, 0.0) {
             let mut aiming = Vec::new();
@@ -1407,24 +1416,15 @@ impl Mapper {
         for stick in self.sticks.iter_mut().filter(|s| s.pad == Some(side)) {
             touches.extend(stick.push(x, y));
         }
-        if self
-            .look
-            .as_ref()
-            .is_some_and(|look| look.pad == Some(side))
+        if (x, y) == (0.0, 0.0)
+            && let Some(look) = self.look.as_mut().filter(|look| turns(look))
         {
-            if (x, y) == (0.0, 0.0) {
-                self.turning = None;
-                // With the mouse steering too, the finger is the mouse's to keep.
-                if let Some(look) = &mut self.look
-                    && !look.on
-                    && look.at.take().is_some()
-                {
-                    touches.push(Touch::Lift {
-                        finger: look.finger,
-                    });
-                }
-            } else if self.turning.is_none() {
-                self.turning = Some(self.now + KEYMAP_PAD_LOOK_STEP);
+            self.turning = None;
+            // A finger the mouse moved since is the mouse's to keep.
+            if (look.by_pad || !look.on) && look.at.take().is_some() {
+                touches.push(Touch::Lift {
+                    finger: look.finger,
+                });
             }
         }
         touches
@@ -1462,7 +1462,11 @@ impl Mapper {
             return Vec::new();
         }
         let by = f64::from(radius) * KEYMAP_PAD_LOOK_SPEED * KEYMAP_PAD_LOOK_STEP.as_secs_f64();
-        self.drag(x * by, y * by)
+        let touches = self.drag(x * by, y * by);
+        if let Some(look) = &mut self.look {
+            look.by_pad = true;
+        }
+        touches
     }
 
     /// Lifts the finger of the tap at `index`, if it is down, gives it back and ends what was
@@ -1479,6 +1483,9 @@ impl Mapper {
     pub fn pointer(&mut self, dx: f64, dy: f64) -> Vec<Touch> {
         if !self.wants_pointer() {
             return Vec::new();
+        }
+        if let Some(look) = &mut self.look {
+            look.by_pad = false;
         }
         self.drag(dx, dy)
     }
@@ -2552,6 +2559,41 @@ mod tests {
         assert_eq!(map.pad("rx", 0.0), [Touch::Lift { finger: look }]);
         assert_eq!(map.next_due(), None);
         map.pad("r1", 0.0);
+    }
+
+    #[test]
+    fn a_stick_held_over_through_a_turned_screen_or_a_skill_goes_on_as_it_is_pushed() {
+        let text = format!("{PAD}{}", SKILLS.replace("KeyQ", "PadR1"));
+        let mut map = Mapper::parse(&text, DISPLAY).unwrap();
+        let start = Instant::now();
+        map.tick(start);
+        let stick = map.sticks[0].finger;
+        map.pad("ly", -1.0);
+        map.lift_fingers();
+        // Only the axis that moved is told of; the other is still where it was.
+        let last = map.pad("lx", 0.5).pop().unwrap();
+        assert!(matches!(last, Touch::Place { finger, y, .. } if finger == stick && y < 550));
+        // Pushed while it aims a skill, the right stick turns the view once the skill is cast.
+        map.pad("r1", 1.0);
+        map.pad("rx", 1.0);
+        map.pad("r1", 0.0);
+        assert!(!map.tick(start + KEYMAP_PAD_LOOK_STEP).is_empty());
+    }
+
+    #[test]
+    fn a_view_the_mouse_may_turn_too_is_let_go_by_the_stick_that_moved_it() {
+        let text = PAD.replace("[look]", "[look]\nstart = true");
+        let mut map = Mapper::parse(&text, DISPLAY).unwrap();
+        let start = Instant::now();
+        map.tick(start);
+        let look = map.look.as_ref().unwrap().finger;
+        map.pad("rx", 1.0);
+        map.tick(start + KEYMAP_PAD_LOOK_STEP);
+        assert_eq!(map.pad("rx", 0.0), [Touch::Lift { finger: look }]);
+        map.pad("rx", 1.0);
+        map.tick(start + 2 * KEYMAP_PAD_LOOK_STEP);
+        map.pointer(5.0, 0.0);
+        assert!(map.pad("rx", 0.0).is_empty(), "the mouse has it");
     }
 
     #[test]
