@@ -271,7 +271,8 @@ An **aimed skill** (MOBA games) holds a finger on the skill's button while its k
 it the way the mouse points from your character (the middle of the screen unless set); letting go
 casts, and a cancel key drags it to the game's cancel place first. It reads the pointer, so it aims
 while the pointer is free; with a camera map that holds the mouse, a skill is cast without a drag.
-An older Proteus refuses a map that has a kind of control it does not know.
+A tap can instead **repeat** while its key is held (10 times a second unless the map says, at most
+20). An older Proteus refuses a map that has a kind of control it does not know.
 
 To have the map follow the app in front, put maps in a folder named after the apps' package names
 (`com.example.game.toml`), optionally with a `default.toml` for every other app, and start with

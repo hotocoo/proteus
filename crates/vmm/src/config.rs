@@ -780,6 +780,10 @@ pub const UNNOTED_KEYMAPS: [(usize, u32); 5] = [
 /// How long a key map waits before each `then` tap: long enough for the menu the key's own tap
 /// opened to be on screen (Wuthering Waves' Terminal takes over a second from the finger lifting).
 pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
+/// Taps a second of a repeating key that does not say, and the most it may say: at that, the
+/// finger is still down and up for longer than a frame of a 60 Hz screen each time.
+pub const KEYMAP_REPEAT_RATE: u32 = 10;
+pub const KEYMAP_REPEAT_MAX: u32 = 20;
 /// How far from the character the mouse drags an aimed skill's finger its whole radius, as a
 /// share of the screen's short side, unless the map gives a `reach`.
 pub const KEYMAP_AIM_REACH: f64 = 0.4;

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     EDITOR_LOOK_RADIUS, EDITOR_MARKER_RADIUS, EDITOR_SKILL_RADIUS, EDITOR_STICK_RADIUS,
+    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE,
 };
 use crate::copy::gui as text;
 use crate::gui::Effect;
@@ -435,7 +436,7 @@ impl Editor {
         });
         ui.separator();
         let mut remove_tap = None;
-        for (index, tap) in self.map.tap.iter().enumerate() {
+        for (index, tap) in self.map.tap.iter_mut().enumerate() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(text::tap_line(short_name(&tap.key), tap.at));
                 if ui.small_button(text::REBIND).clicked() {
@@ -445,6 +446,7 @@ impl Editor {
                     remove_tap = Some(index);
                 }
             });
+            ui.push_id(index, |ui| tap_way(ui, &mut tap.rest));
         }
         let mut remove_stick = None;
         for (index, stick) in self.map.stick.iter_mut().enumerate() {
@@ -709,6 +711,48 @@ impl Editor {
             mark(ui, (CHARACTER_MARKER_ID, 0), at, text::CHARACTER_MARK);
         }
     }
+}
+
+/// How a tap's finger behaves, chosen in plain words. A tap that opens a menu (`pointer`,
+/// `then`) is only ever held, so it offers no choice.
+fn tap_way(ui: &mut Ui, rest: &mut toml::Table) {
+    if rest.contains_key("pointer") || rest.contains_key("then") {
+        return;
+    }
+    let repeats = |value: &toml::Value| value.as_bool() != Some(false);
+    let was = if rest.get("repeat").is_some_and(repeats) {
+        TapWay::Repeat
+    } else {
+        TapWay::Held
+    };
+    let mut way = was;
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(&mut way, TapWay::Held, text::HELD);
+        ui.radio_value(&mut way, TapWay::Repeat, text::REPEATS);
+    });
+    if way != was {
+        rest.remove("repeat");
+        if way == TapWay::Repeat {
+            rest.insert("repeat".to_owned(), i64::from(KEYMAP_REPEAT_RATE).into());
+        }
+    }
+    if way == TapWay::Repeat {
+        let mut rate = rest
+            .get("repeat")
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(i64::from(KEYMAP_REPEAT_RATE));
+        let range = 1..=i64::from(KEYMAP_REPEAT_MAX);
+        let slider = egui::Slider::new(&mut rate, range).text(text::TIMES_A_SECOND);
+        if ui.add(slider).changed() {
+            rest.insert("repeat".to_owned(), rate.into());
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TapWay {
+    Held,
+    Repeat,
 }
 
 const OVERLAY_ID: &str = "keymap editor overlay";
@@ -1123,6 +1167,7 @@ mod tests {
     #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
     fn review_the_key_map_editor() {
         let map = "size = [1280, 720]\n[[tap]]\nkey = \"Space\"\nat = [1160, 640]\n\
+                   [[tap]]\nkey = \"KeyF\"\nat = [1060, 640]\nrepeat = 10\n\
                    [[stick]]\nup = \"KeyW\"\ndown = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\n\
                    center = [220, 520]\nradius = 110\n[[skill]]\nkey = \"KeyQ\"\nat = [960, 620]\n\
                    radius = 90\n[aim]\ncenter = [640, 360]\n[cancel]\nkey = \"KeyX\"\n\

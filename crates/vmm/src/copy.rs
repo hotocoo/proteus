@@ -310,6 +310,11 @@ pub fn keymap_bad_speed(max: f64) -> String {
 }
 pub const KEYMAP_BAD_ZOOM: &str =
     "key map: zoom needs a step above zero and smaller than its spread";
+pub fn keymap_bad_repeat(max: u32) -> String {
+    format!("key map: repeat has to be between 1 and {max} times a second")
+}
+pub const KEYMAP_PLAIN_TAP_ONLY: &str =
+    "key map: a tap that repeats or stays down cannot have `then` or `pointer`";
 pub const KEYMAP_BAD_REACH: &str = "key map: reach has to be above zero";
 pub const KEYMAP_BAD_SENSITIVITY: &str = "key map: sensitivity has to be a number above zero";
 pub const KEYMAP_NEEDS_WINDOW: &str =
@@ -1495,6 +1500,9 @@ pub mod gui {
             None => "Aim from the middle of the screen".to_owned(),
         }
     }
+    pub const HELD: &str = "Held";
+    pub const REPEATS: &str = "Again and again";
+    pub const TIMES_A_SECOND: &str = "taps a second";
     pub const REBIND: &str = "Key";
     pub const REMOVE: &str = "Remove";
     pub const RADIUS: &str = "radius";

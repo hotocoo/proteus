@@ -14,6 +14,11 @@
 //! at = [1100, 600]
 //! then = [[900, 400]]       # optional: then these, one by one (an item in the menu it opened)
 //!
+//! [[tap]]                   # tapped again and again while the key is down
+//! key = "KeyF"
+//! at = [1200, 600]
+//! repeat = 10               # times a second, or `true` for the usual rate
+//!
 //! [[stick]]                 # four keys push one finger away from a centre
 //! up = "KeyW"
 //! left = "KeyA"
@@ -67,13 +72,14 @@
 //! The map is a plain state machine from key and pointer events to touches, so that it can be
 //! tested without a window or a guest.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use toml::Value;
 
 use crate::config::{
-    KEYMAP_AIM_REACH, KEYMAP_ANCHOR_ZONES, KEYMAP_CANCEL_HOLD, KEYMAP_HUD_ASPECT, MAX_KMH,
+    KEYMAP_AIM_REACH, KEYMAP_ANCHOR_ZONES, KEYMAP_CANCEL_HOLD, KEYMAP_HUD_ASPECT,
+    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE, MAX_KMH,
 };
 use crate::copy;
 use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
@@ -211,6 +217,15 @@ struct TapEntry {
     /// Tapped one after another once the key is pressed: items in the menu its tap opens.
     #[serde(default)]
     then: Vec<[u32; 2]>,
+    repeat: Option<Repeat>,
+}
+
+/// `repeat = true` for the usual rate, or the rate itself.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum Repeat {
+    Usual(bool),
+    Rate(u32),
 }
 
 #[derive(Deserialize)]
@@ -262,6 +277,25 @@ enum Kind {
     Hold,
     /// Down on a skill's button while the key is, dragged the way the mouse points.
     Skill { radius: u32 },
+    /// Tapping while the key is down: this long down, and as long up.
+    Repeat { half: Duration },
+}
+
+fn kind(entry: &TapEntry) -> Result<Kind, String> {
+    let rate = match entry.repeat {
+        None | Some(Repeat::Usual(false)) => return Ok(Kind::Hold),
+        Some(Repeat::Usual(true)) => KEYMAP_REPEAT_RATE,
+        Some(Repeat::Rate(rate)) => rate,
+    };
+    if !(1..=KEYMAP_REPEAT_MAX).contains(&rate) {
+        return Err(copy::keymap_bad_repeat(KEYMAP_REPEAT_MAX));
+    }
+    if entry.pointer || !entry.then.is_empty() {
+        return Err(copy::KEYMAP_PLAIN_TAP_ONLY.to_owned());
+    }
+    Ok(Kind::Repeat {
+        half: Duration::from_secs(1) / (2 * rate),
+    })
 }
 
 struct Stick {
@@ -391,6 +425,8 @@ pub struct Mapper {
     spare: Vec<u32>,
     /// When each tap has something more to do, on the clock `tick` is given.
     due: Vec<Option<Instant>>,
+    /// The taps whose finger is theirs but up, between two repeats.
+    resting: Vec<bool>,
     now: Instant,
     aim: AimEntry,
     /// The key that cancels the skills being aimed, and where their fingers go to do it.
@@ -661,7 +697,7 @@ impl Mapper {
                     .iter()
                     .map(|&at| position(at, display))
                     .collect::<Result<_, _>>()?,
-                kind: Kind::Hold,
+                kind: kind(entry)?,
             });
         }
         for entry in &file.skill {
@@ -781,6 +817,7 @@ impl Mapper {
             tapping: vec![None; taps.len()],
             spare,
             due: vec![None; taps.len()],
+            resting: vec![false; taps.len()],
             now: Instant::now(),
             aim,
             cancel,
@@ -887,7 +924,6 @@ impl Mapper {
 
     /// Lifts every finger the map has down. A key still held presses again only once let go.
     pub fn lift_fingers(&mut self) -> Vec<Touch> {
-        self.due.fill(None);
         let mut touches: Vec<Touch> = (0..self.taps.len())
             .filter_map(|index| self.let_up(index))
             .collect();
@@ -964,12 +1000,12 @@ impl Mapper {
                 .map(|(step, &(x, y))| Touch::Later { step, x, y });
             let later: Vec<Touch> = later.collect();
             // Being cancelled: the finger lifts on its own, and the key casts nothing.
-            if self.due[index].is_some() {
+            if matches!(kind, Kind::Skill { .. }) && self.due[index].is_some() {
                 return Some(Vec::new());
             }
             let drag = match kind {
                 Kind::Skill { radius } => Some(self.aimed((x, y), radius)),
-                Kind::Hold => None,
+                Kind::Hold | Kind::Repeat { .. } => None,
             };
             let tapping = &mut self.tapping[index];
             return Some(match (*tapping, down) {
@@ -977,6 +1013,9 @@ impl Mapper {
                 (None, true) => match self.spare.pop() {
                     Some(finger) => {
                         *tapping = Some(finger);
+                        if let Kind::Repeat { half } = kind {
+                            self.due[index] = Some(self.now + half);
+                        }
                         // Lands on the button, then drags, as a thumb would.
                         let mut touches = vec![Touch::Place { finger, x, y }];
                         if let Some((x, y)) = drag.filter(|to| *to != (x, y)) {
@@ -1113,9 +1152,24 @@ impl Mapper {
         self.now = now;
         let mut touches = Vec::new();
         for index in 0..self.taps.len() {
-            if self.due[index].is_some_and(|due| due <= now) {
-                self.due[index] = None;
-                touches.extend(self.let_up(index));
+            if self.due[index].is_none_or(|due| due > now) {
+                continue;
+            }
+            self.due[index] = None;
+            let Tap { kind, at, .. } = self.taps[index];
+            match (kind, self.tapping[index]) {
+                (Kind::Repeat { half }, Some(finger)) => {
+                    self.resting[index] = !self.resting[index];
+                    touches.push(if self.resting[index] {
+                        Touch::Lift { finger }
+                    } else {
+                        let (x, y) = at;
+                        Touch::Place { finger, x, y }
+                    });
+                    // From now, not from when it was due: a late loop must not catch up in a burst.
+                    self.due[index] = Some(now + half);
+                }
+                _ => touches.extend(self.let_up(index)),
             }
         }
         touches
@@ -1125,12 +1179,14 @@ impl Mapper {
         self.due.iter().flatten().min().copied()
     }
 
-    /// Lifts the finger of the tap at `index`, if it has one, and gives it back.
+    /// Lifts the finger of the tap at `index`, if it is down, gives it back and ends what was
+    /// waiting.
     fn let_up(&mut self, index: usize) -> Option<Touch> {
         let finger = self.tapping[index].take()?;
         self.spare.push(finger);
         self.spare.sort_unstable_by(|a, b| b.cmp(a));
-        Some(Touch::Lift { finger })
+        self.due[index] = None;
+        (!std::mem::take(&mut self.resting[index])).then_some(Touch::Lift { finger })
     }
 
     /// The mouse moved by this much while it belongs to the map.
@@ -1991,16 +2047,16 @@ mod tests {
             |map| map.key(code("F12"), true).unwrap(),
             |map| map.set_typing(true),
         ];
-        let text = format!("toggle = \"F12\"\n{SKILLS}");
+        let text = format!("toggle = \"F12\"\n{SKILLS}{REPEAT}");
         // Held, and held while being cancelled.
-        for keys in [&["KeyQ"][..], &["KeyQ", "KeyX"]] {
+        for keys in [&["KeyQ"][..], &["KeyQ", "KeyX"], &["KeyF"]] {
             for way in ways {
                 let mut map = Mapper::parse(&text, DISPLAY).unwrap();
                 for name in keys {
                     map.key(code(name), true);
                 }
                 assert_eq!(way(&mut map), [Touch::Lift { finger: 1 }], "{keys:?}");
-                assert!(!map.holds(code("KeyQ")));
+                assert!(!keys.iter().any(|name| map.holds(code(name))));
                 assert_eq!(map.next_due(), None);
                 assert!(map.tick(Instant::now() + KEYMAP_CANCEL_HOLD).is_empty());
             }
@@ -2019,6 +2075,46 @@ mod tests {
         let back = map["skill"][0]["at"].as_array().unwrap();
         for (now, was) in back.iter().zip([1000, 500]) {
             assert!(now.as_integer().unwrap().abs_diff(was) <= 2, "{map}");
+        }
+    }
+
+    const REPEAT: &str = "[[tap]]\nkey = \"KeyF\"\nat = [1200, 600]\nrepeat = 10\n";
+
+    #[test]
+    fn a_repeating_key_taps_at_its_rate_until_let_go() {
+        let mut map = Mapper::parse(REPEAT, DISPLAY).unwrap();
+        let (start, half) = (Instant::now(), Duration::from_millis(50));
+        map.tick(start);
+        let down = place(1, 1200, 600);
+        let up = Touch::Lift { finger: 1 };
+        assert_eq!(map.key(code("KeyF"), true), Some(vec![down]));
+        assert!(map.tick(start).is_empty());
+        assert_eq!(map.tick(start + half), [up]);
+        assert_eq!(map.next_due(), Some(start + 2 * half));
+        // However late it is looked at, one step at a time.
+        assert_eq!(map.tick(start + 9 * half), [down]);
+        assert_eq!(map.next_due(), Some(start + 10 * half));
+        assert_eq!(map.key(code("KeyF"), false), Some(vec![up]));
+        assert_eq!(map.next_due(), None);
+        // Let go between two taps: no second lift.
+        map.key(code("KeyF"), true);
+        map.tick(start + 11 * half);
+        assert_eq!(map.key(code("KeyF"), false), Some(vec![]));
+        assert_eq!(map.next_due(), None);
+    }
+
+    #[test]
+    fn a_repeat_rate_has_a_usual_value_and_a_limit() {
+        let usual = REPEAT.replace("repeat = 10", "repeat = true");
+        let mut map = Mapper::parse(&usual, DISPLAY).unwrap();
+        let start = Instant::now();
+        map.tick(start);
+        map.key(code("KeyF"), true);
+        let half = Duration::from_secs(1) / (2 * KEYMAP_REPEAT_RATE);
+        assert_eq!(map.next_due(), Some(start + half));
+        for bad in ["repeat = 0", "repeat = 21", "repeat = 5\npointer = true"] {
+            let text = REPEAT.replace("repeat = 10", bad);
+            assert!(Mapper::parse(&text, DISPLAY).is_err(), "{bad}");
         }
     }
 }

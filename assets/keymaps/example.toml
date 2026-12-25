@@ -23,6 +23,12 @@ at = [1000, 450]
 key = "MouseLeft"
 at = [1150, 420]
 
+# Tapped again and again while the key is held: times a second (1 to 20), or `true` for 10.
+[[tap]]
+key = "KeyF"
+at = [1150, 500]
+repeat = true
+
 # Four keys push one finger away from a centre: a virtual joystick.
 [[stick]]
 up = "KeyW"
