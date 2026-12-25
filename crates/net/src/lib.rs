@@ -6,6 +6,8 @@ mod copy;
 mod dhcp;
 pub mod dns;
 mod frames;
+#[cfg(test)]
+mod fuzz;
 mod icmp;
 mod nat;
 pub mod policy;

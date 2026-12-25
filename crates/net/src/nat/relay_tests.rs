@@ -3,6 +3,8 @@
 
 use std::io::{ErrorKind, Read, Write};
 
+use smoltcp::wire::{Ipv4Packet, TcpPacket, UdpPacket};
+
 use super::*;
 use crate::policy::{DomainSet, Sinkhole};
 use crate::sni::tests::client_hello_for;
@@ -850,4 +852,111 @@ fn a_closed_port_behind_a_datagram_reaches_the_guest_as_port_unreachable() {
     let replies = icmp_to_guest(&mut worker);
     assert_eq!(replies[0].0, cfg.gateway_ip);
     assert_error(&replies[0].1, icmp::UNREACHABLE, 3, &sent);
+}
+
+/// The guest reaches the test's own listener and nothing else, so that no made-up frame goes out.
+struct OnlyTo(SocketAddrV4);
+
+impl FlowPolicy for OnlyTo {
+    fn dns(&self, qname: &str) -> Verdict {
+        if qname.len().is_multiple_of(2) {
+            Verdict::Allow
+        } else {
+            Verdict::Sinkhole
+        }
+    }
+    fn connect(&self, dst: SocketAddrV4, proto: Proto) -> Verdict {
+        if proto == Proto::Tcp && dst == self.0 {
+            Verdict::Allow
+        } else {
+            Verdict::Sinkhole
+        }
+    }
+    fn tls_sni(&self, _dst: SocketAddrV4, sni: Option<&str>) -> Verdict {
+        if sni.is_some() {
+            Verdict::Sinkhole
+        } else {
+            Verdict::Allow
+        }
+    }
+    fn inspects_dns(&self) -> bool {
+        true
+    }
+}
+
+/// Makes the checksums of a changed frame right again, where it is still whole enough to have any.
+fn sum(frame: &mut [u8]) {
+    let Some(ip) = frame.get_mut(14..) else {
+        return;
+    };
+    let Ok(mut packet) = Ipv4Packet::new_checked(ip) else {
+        return;
+    };
+    if packet.header_len() < 20 {
+        return;
+    }
+    packet.fill_checksum();
+    let (src, dst) = (packet.src_addr().into(), packet.dst_addr().into());
+    match packet.next_header() {
+        IpProtocol::Tcp => {
+            if let Ok(mut tcp) = TcpPacket::new_checked(packet.payload_mut()) {
+                tcp.fill_checksum(&src, &dst);
+            }
+        }
+        IpProtocol::Udp => {
+            if let Ok(mut udp) = UdpPacket::new_checked(packet.payload_mut()) {
+                udp.fill_checksum(&src, &dst);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_guest_sending_damaged_frames_takes_nothing_down() {
+    crate::fuzz::run(4, |rng| {
+        let mut rig = Rig::new();
+        rig.worker.policy = Arc::new(OnlyTo(SocketAddrV4::new(rig.cfg.gateway_ip, rig.port())));
+        let handle = rig.connect();
+        let hello = client_hello_for(ALLOWED);
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        for turn in 0..150 {
+            let socket = rig.socket(handle);
+            if socket.can_send() {
+                let _ = socket.send_slice(&rng.mutate(&hello));
+            }
+            if turn % 40 == 39 {
+                socket.close();
+            }
+            rig.guest.poll(
+                StackInstant::now(),
+                &mut rig.guest_wire,
+                &mut rig.guest_sockets,
+            );
+            seen.extend(rig.guest_wire.to_guest.drain(..));
+            for _ in 0..8 {
+                if seen.is_empty() {
+                    break;
+                }
+                let mut frame = seen[rng.below(seen.len())].clone();
+                if rng.below(3) != 0 {
+                    frame = rng.mutate(&frame);
+                    frame.truncate(MAX_FRAME_LEN);
+                    if rng.below(4) != 0 {
+                        sum(&mut frame);
+                    }
+                }
+                rig.worker.handle_guest_frame(&frame);
+            }
+            seen.truncate(64);
+            rig.step();
+            let _ = rig
+                .listener
+                .accept()
+                .map(|(mut stream, _)| stream.write_all(&hello));
+            assert!(rig.worker.wire.to_stack.len() <= rig.cfg.max_queued_frames);
+            assert!(rig.worker.wire.to_guest.len() <= 2 * rig.cfg.max_queued_frames);
+            assert!(rig.worker.flows.len() + rig.worker.opening.len() <= rig.cfg.max_tcp_flows);
+        }
+    });
 }
