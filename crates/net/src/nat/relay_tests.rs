@@ -3,7 +3,11 @@
 
 use std::io::{ErrorKind, Read, Write};
 
-use smoltcp::wire::{Ipv4Packet, TcpPacket, UdpPacket};
+use smoltcp::phy::ChecksumCapabilities;
+use smoltcp::wire::{
+    ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, Ipv4Packet, TcpControl,
+    TcpPacket, TcpRepr, TcpSeqNumber, UdpPacket,
+};
 
 use super::*;
 use crate::policy::{DomainSet, Sinkhole};
@@ -959,4 +963,89 @@ fn a_guest_sending_damaged_frames_takes_nothing_down() {
             assert!(rig.worker.flows.len() + rig.worker.opening.len() <= rig.cfg.max_tcp_flows);
         }
     });
+}
+
+/// smoltcp's SYN-ACK offers an unscaled window, but it takes that for a scaled one until it has
+/// sent something else: a buffer of over 65535 bytes then accepted data past its end, and the
+/// guest could end the emulator with it (a failed assertion in `enqueue_unallocated`).
+#[test]
+fn data_past_the_buffer_right_after_the_handshake_is_left_out() {
+    const SEGMENT: usize = 1400;
+    let cfg = NetConfig {
+        adb: None,
+        host_loopback: true,
+        ..NetConfig::default()
+    };
+    let mut worker = worker(cfg.clone(), Arc::new(NoResolver));
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let send = |worker: &mut Worker, control, seq: usize, ack, payload: &[u8]| {
+        let segment = TcpRepr {
+            src_port: GUEST_PORT,
+            dst_port: port,
+            control,
+            seq_number: TcpSeqNumber(seq as i32),
+            ack_number: ack,
+            window_len: u16::MAX,
+            // As a guest does; without it neither side scales its window.
+            window_scale: (control == TcpControl::Syn).then_some(0),
+            max_seg_size: None,
+            sack_permitted: false,
+            sack_ranges: [None; 3],
+            timestamp: None,
+            payload,
+        };
+        let mut body = vec![0; segment.buffer_len()];
+        segment.emit(
+            &mut TcpPacket::new_unchecked(&mut body[..]),
+            &cfg.guest_ip.into(),
+            &cfg.gateway_ip.into(),
+            &ChecksumCapabilities::default(),
+        );
+        let frame = frames::ipv4_frame(
+            cfg.guest_mac,
+            cfg.gateway_mac,
+            cfg.guest_ip,
+            cfg.gateway_ip,
+            IpProtocol::Tcp,
+            &body,
+        );
+        worker.handle_guest_frame(&frame);
+        worker.turn();
+    };
+    // The stack learns who the guest is from the guest asking it first.
+    let arp = ArpRepr::EthernetIpv4 {
+        operation: ArpOperation::Request,
+        source_hardware_addr: EthernetAddress(cfg.guest_mac),
+        source_protocol_addr: cfg.guest_ip,
+        target_hardware_addr: EthernetAddress::default(),
+        target_protocol_addr: cfg.gateway_ip,
+    };
+    let mut request = vec![0; 14 + arp.buffer_len()];
+    let mut ethernet = EthernetFrame::new_unchecked(&mut request[..]);
+    ethernet.set_src_addr(EthernetAddress(cfg.guest_mac));
+    ethernet.set_dst_addr(EthernetAddress(frames::BROADCAST_MAC));
+    ethernet.set_ethertype(EthernetProtocol::Arp);
+    arp.emit(&mut ArpPacket::new_unchecked(ethernet.payload_mut()));
+    worker.handle_guest_frame(&request);
+    worker.turn();
+    send(&mut worker, TcpControl::Syn, 0, None, &[]);
+    let ack = loop {
+        let frame = worker.wire.to_guest.pop_front().expect("a SYN-ACK");
+        if let Ok(packet) = Ipv4Packet::new_checked(&frame[14..])
+            && packet.next_header() == IpProtocol::Tcp
+        {
+            let tcp = TcpPacket::new_checked(packet.payload()).unwrap();
+            break Some(tcp.seq_number() + 1);
+        }
+    };
+    send(&mut worker, TcpControl::None, 1, ack, &[]);
+    let data = [7; SEGMENT];
+    // Across the end of the buffer first, then everything before it.
+    let across = cfg.tcp_buffer_len - SEGMENT / 2;
+    send(&mut worker, TcpControl::None, 1 + across, ack, &data);
+    for at in (0..across).step_by(SEGMENT) {
+        let len = SEGMENT.min(across - at);
+        send(&mut worker, TcpControl::None, 1 + at, ack, &data[..len]);
+    }
 }
