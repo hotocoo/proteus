@@ -190,6 +190,20 @@ jobs:
           adb -s 127.0.0.1:5555 shell 'su 0 sh -c "dev=\$(getevent -pl | grep -B1 \"proteus gamepad 4\" | sed -n \"s/.*: //p\" | head -1); timeout 20 getevent -lc 1 \$dev"' | tee "$RUNNER_TEMP/pad.txt"
           grep -q "BTN_" "$RUNNER_TEMP/pad.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
+          # Android turned on its side and back: the picture follows.
+          adb -s 127.0.0.1:5555 shell 'wm dismiss-keyguard; am start -n com.android.settings/.Settings; settings put system accelerometer_rotation 0'
+          for turn in 1 0 3 0; do
+            adb -s 127.0.0.1:5555 shell settings put system user_rotation "$turn"
+            wide=$(( turn % 2 )); is=
+            for _ in $(seq 30); do
+              sleep 1
+              target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/turned.png"
+              is=$(python3 -c 'import struct,sys; w,h=struct.unpack(">II",open(sys.argv[1],"rb").read(24)[16:]); print(int(w>h))' "$RUNNER_TEMP/turned.png")
+              if [ "$is" = "$wide" ]; then break; fi
+            done
+            echo "turned $turn: wide $is"
+            test "$is" = "$wide"
+          done
           # A long pause: no processor time, and Android's clocks stand still. Longer than the
           # guest kernel's lockup and stall limits, so that a clock that moved would be told off.
           inside() { adb -s 127.0.0.1:5555 shell "$@" | tr -d '\r'; }

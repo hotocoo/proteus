@@ -6,7 +6,7 @@
 //! map. Which layout an app uses is remembered in `CHOSEN`, and kept until another is chosen.
 //!
 //! Which app is in front, and whether Android's keyboard is up, is asked of the guest through
-//! `adb` every `FOREGROUND_POLL`.
+//! `adb` every `FOREGROUND_POLL`, as long as the guest draws.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use crate::adb;
 use crate::config::{FOREGROUND_POLL, FOREGROUND_TIMEOUT, UNNOTED_KEYMAPS};
 use crate::copy;
+use crate::frames::Changes;
 use devices::disk::gpt::crc32;
 
 /// The guest command that prints the app in front, in a line like
@@ -172,12 +173,14 @@ pub fn seed(dir: &Path, presets: &Path) -> std::io::Result<usize> {
     Ok(copied)
 }
 
-/// Asks the guest which app is in front every `FOREGROUND_POLL`, and calls `changed` with its
+/// Asks the guest which app is in front every `FOREGROUND_POLL` in which `changes` says it may be
+/// another, and calls `changed` with its
 /// package name whenever that changes, and `typed` whenever Android's keyboard comes up or goes
 /// away, until `done` is set.
 pub fn watch(
     adb_port: Arc<AtomicU16>,
     done: Arc<AtomicBool>,
+    mut changes: Changes,
     changed: impl Fn(String) + Send + 'static,
     typed: impl Fn(bool) + Send + 'static,
 ) -> std::io::Result<JoinHandle<()>> {
@@ -190,14 +193,16 @@ pub fn watch(
                 crate::pause::PAUSE.wait();
                 let port = adb_port.load(Ordering::SeqCst);
                 // Until Android is up there is no answer; that is not worth reporting.
-                if let Ok(printed) =
-                    adb::output_within(port, FOREGROUND_COMMAND, FOREGROUND_TIMEOUT)
-                {
-                    if let Some(package) = foreground_package(&printed)
-                        && package != last
-                    {
-                        last = package.to_owned();
-                        changed(last.clone());
+                if changes.due() {
+                    let printed = adb::output_within(port, FOREGROUND_COMMAND, FOREGROUND_TIMEOUT)
+                        .unwrap_or_default();
+                    match foreground_package(&printed) {
+                        Some(package) if package != last => {
+                            last = package.to_owned();
+                            changed(last.clone());
+                        }
+                        Some(_) => {}
+                        None => changes.missed(),
                     }
                     if let Some(now) = typing(&printed)
                         && now != was_typing

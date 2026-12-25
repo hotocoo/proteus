@@ -4,7 +4,7 @@
 //! open it. The PNG is written without compression, which needs no library and is fast.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use devices::disk::gpt::crc32;
@@ -144,6 +144,8 @@ pub struct Screen {
     demand: Mutex<Demand>,
     /// Told when `Demand::stale` turns false.
     caught_up: Condvar,
+    /// Goes up whenever the guest draws, looked at or not.
+    drawn: AtomicU64,
 }
 
 /// A frame's bytes: in a `Vec`, or in memory the GPU reads where it lies.
@@ -209,6 +211,41 @@ impl HeldFrame {
     }
 }
 
+/// Tells whoever asks the guest about what it shows (which app is in front, which way up) when
+/// that may have changed: only after it drew something. Asking anyway kept an idle guest busy.
+pub struct Changes {
+    screen: Option<Arc<Screen>>,
+    seen: Option<u64>,
+    /// The guest drew just before the last time, so the change may have come after it.
+    again: bool,
+}
+
+impl Changes {
+    /// Without a screen every time is worth asking.
+    pub fn on(screen: Option<Arc<Screen>>) -> Self {
+        Self {
+            screen,
+            seen: None,
+            again: false,
+        }
+    }
+
+    /// Whether to ask now.
+    pub fn due(&mut self) -> bool {
+        let Some(screen) = &self.screen else {
+            return true;
+        };
+        let now = Some(screen.drawn.load(Ordering::Relaxed));
+        let drew = std::mem::replace(&mut self.seen, now) != now;
+        std::mem::replace(&mut self.again, drew) || drew
+    }
+
+    /// The guest did not answer (it is starting, say): the next time is due in any case.
+    pub fn missed(&mut self) {
+        self.again = true;
+    }
+}
+
 #[derive(Default, Clone)]
 struct Latest {
     width: u32,
@@ -263,6 +300,7 @@ impl FrameSink for Screen {
     }
 
     fn wanted(&self) -> bool {
+        self.drawn.fetch_add(1, Ordering::Relaxed);
         let mut demand = lock(&self.demand);
         let wanted = demand.watching != 0 || demand.asked;
         demand.stale |= !wanted;
@@ -311,6 +349,7 @@ impl Screen {
     /// Makes `pixels` the newest frame and tells the listener. Returns the frame before the one
     /// it replaces if no reader still holds that one, or else an empty buffer.
     fn keep(&self, width: u32, height: u32, format: u32, pixels: Pixels) -> Vec<u8> {
+        self.drawn.fetch_add(1, Ordering::Relaxed);
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         latest.width = width;
         latest.height = height;
@@ -514,6 +553,22 @@ mod tests {
             format,
             pixels,
         }
+    }
+
+    #[test]
+    fn the_guest_is_asked_after_it_drew_and_once_more_then_left_alone() {
+        let screen = Arc::new(Screen::default());
+        let mut changes = Changes::on(Some(Arc::clone(&screen)));
+        assert!(changes.due() && changes.due());
+        assert!(!changes.due());
+        screen.present(&frame(FORMAT_BGRX, 1, 1, &[0; 4]));
+        assert!(changes.due() && changes.due() && !changes.due());
+        // Nobody looks at the frame: it is not fetched, but it was drawn.
+        assert!(!screen.wanted());
+        assert!(changes.due() && changes.due() && !changes.due());
+        changes.missed();
+        assert!(changes.due() && !changes.due());
+        assert!(Changes::on(None).due());
     }
 
     #[test]

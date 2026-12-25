@@ -8,29 +8,89 @@
 //! `ROTATION_90`, whose picture lies on the panel turned a quarter clockwise.
 
 use std::borrow::Cow;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use devices::virtio::gpu::{BYTES_PER_PIXEL, Frame};
 
 use crate::adb;
-use crate::config::{ORIENTATION_POLL, ORIENTATION_TIMEOUT};
+use crate::config::{
+    ORIENTATION_FOLLOW, ORIENTATION_PROBE, ORIENTATION_RETRY, ORIENTATION_TIMEOUT,
+};
 use crate::copy;
+use crate::frames::Changes;
 
-/// Prints the display's rotation as `mCurrentOrientation=<turns>`. `grep` reads the whole dump:
-/// stopping at the first match (`-m1`) broke the pipe, and system_server logged a ten-line stack
-/// trace for it every poll.
-const ORIENTATION_COMMAND: &str = "sh -c 'dumpsys display 2>/dev/null | grep mCurrentOrientation='";
-const ORIENTATION_FIELD: &str = "mCurrentOrientation=";
+/// What starts each line that names the display's rotation: `dumpsys display` first, then one
+/// Android logs at every change.
+const ORIENTATION_FIELDS: [&str; 2] = ["mCurrentOrientation=", "Display id=0 rotation changed to "];
 /// Quarter turns in a whole turn.
 const TURNS: u8 = 4;
 
-/// The rotation in what `ORIENTATION_COMMAND` printed.
-pub fn parse(printed: &str) -> Option<u8> {
-    let (_, rest) = printed.split_once(ORIENTATION_FIELD)?;
+/// Prints the display's rotation, then follows Android's log for changes of it until
+/// `time` is over. Asking again and again instead cost an idle instance half of its
+/// host CPU. `-T` starts the log before the rotation is asked, so no change falls between. The
+/// guest ends `logcat` itself: one the host only hangs up on would stay running. `grep` reads the
+/// whole dump: stopping at the first match (`-m1`) broke the pipe, and system_server logged a
+/// ten-line stack trace for it.
+fn follow_command(time: Duration) -> String {
+    format!(
+        "sh -c 't=$(date \"+%m-%d %H:%M:%S.000\"); \
+         dumpsys display 2>/dev/null | grep {}; \
+         timeout {} logcat -b system -v raw -T \"$t\" -e \"^{}\" -s WindowManager:I'",
+        ORIENTATION_FIELDS[0],
+        time.as_secs(),
+        ORIENTATION_FIELDS[1],
+    )
+}
+
+/// The rotation a line of what `follow_command` prints names.
+pub fn parse(line: &str) -> Option<u8> {
+    let (_, rest) = ORIENTATION_FIELDS
+        .iter()
+        .find_map(|field| line.split_once(field))?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok().filter(|turns| *turns < TURNS)
+}
+
+/// Calls `changed` with each new rotation in the lines written to it.
+struct Follower<F> {
+    line: Vec<u8>,
+    last: Arc<AtomicU8>,
+    changed: Arc<Mutex<F>>,
+    /// Set once the log has named a rotation: not every Android image writes that line.
+    logs: Arc<AtomicBool>,
+    /// Whether any rotation was named.
+    answered: bool,
+}
+
+impl<F: Fn(u8)> Write for Follower<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for &byte in bytes {
+            if byte != b'\n' {
+                self.line.push(byte);
+                continue;
+            }
+            let line = String::from_utf8_lossy(&self.line);
+            if line.starts_with(ORIENTATION_FIELDS[1]) {
+                self.logs.store(true, Ordering::SeqCst);
+            }
+            if let Some(turns) = parse(&line) {
+                self.answered = true;
+                if self.last.swap(turns, Ordering::SeqCst) != turns {
+                    (self.changed.lock().unwrap_or_else(PoisonError::into_inner))(turns);
+                }
+            }
+            self.line.clear();
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Size of the picture shown upright, for a panel of `panel` pixels.
@@ -84,31 +144,60 @@ pub fn upright<'a>(frame: &Frame<'a>, turns: u8) -> (u32, u32, Cow<'a, [u8]>) {
     (width, height, Cow::Owned(pixels))
 }
 
-/// Asks the guest which way up its display is every `ORIENTATION_POLL`, and calls `changed` with
-/// the new turns whenever that changes, until `done` is set.
+/// Follows which way up the guest's display is and calls `changed` with the new turns whenever
+/// that changes, until `done` is set. A stream that ends (the time is up, the guest restarted) is
+/// opened again after `ORIENTATION_RETRY`. On an image that does not log its rotation, it is asked
+/// again and again, but only while the guest draws (`changes`).
 pub fn watch(
     adb_port: Arc<AtomicU16>,
     done: Arc<AtomicBool>,
+    mut changes: Changes,
     changed: impl Fn(u8) + Send + 'static,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(copy::ORIENTATION_THREAD.into())
         .spawn(move || {
-            let mut last = 0;
+            let (last, changed) = (Arc::new(AtomicU8::new(0)), Arc::new(Mutex::new(changed)));
+            let logs = Arc::new(AtomicBool::new(false));
             while !done.load(Ordering::SeqCst) {
                 crate::pause::PAUSE.wait();
+                let logging = logs.load(Ordering::SeqCst);
                 let port = adb_port.load(Ordering::SeqCst);
-                // Until Android is up there is no answer; that is not worth reporting.
-                if port != 0
-                    && let Ok(printed) =
-                        adb::output_within(port, ORIENTATION_COMMAND, ORIENTATION_TIMEOUT)
-                    && let Some(turns) = parse(&printed)
-                    && turns != last
-                {
-                    last = turns;
-                    changed(turns);
+                if port != 0 && (logging || changes.due()) {
+                    let time = if logging {
+                        ORIENTATION_FOLLOW
+                    } else {
+                        ORIENTATION_PROBE
+                    };
+                    let mut follower = Follower {
+                        line: Vec::new(),
+                        last: Arc::clone(&last),
+                        changed: Arc::clone(&changed),
+                        logs: Arc::clone(&logs),
+                        answered: false,
+                    };
+                    // On a thread of its own, left behind at the end: a read of a silent stream
+                    // cannot be interrupted, and quitting must not wait for it. Until Android is
+                    // up there is no answer; that is not worth reporting.
+                    let reading = std::thread::spawn(move || {
+                        let idle = time + ORIENTATION_TIMEOUT;
+                        let _ = adb::exec_within(
+                            port,
+                            &follow_command(time),
+                            None,
+                            &mut follower,
+                            idle,
+                        );
+                        follower.answered
+                    });
+                    while !reading.is_finished() && !done.load(Ordering::SeqCst) {
+                        std::thread::sleep(ORIENTATION_RETRY);
+                    }
+                    if reading.is_finished() && !reading.join().unwrap_or(false) {
+                        changes.missed();
+                    }
                 }
-                std::thread::sleep(ORIENTATION_POLL);
+                std::thread::sleep(ORIENTATION_RETRY);
             }
         })
 }
@@ -119,10 +208,35 @@ mod tests {
 
     #[test]
     fn rotation_is_read_from_the_display_service() {
-        assert_eq!(parse("    mCurrentOrientation=1\n"), Some(1));
+        assert_eq!(parse("    mCurrentOrientation=1"), Some(1));
+        let logged = "Display id=0 rotation changed to 2 from 3, lastOrientation=-1";
+        assert_eq!(parse(logged), Some(2));
         assert_eq!(parse("mCurrentOrientation=3"), Some(3));
         assert_eq!(parse("mCurrentOrientation=4"), None);
         assert_eq!(parse("nothing here"), None);
+    }
+
+    #[test]
+    fn each_change_is_told_once_however_the_lines_arrive() {
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&told);
+        let mut follower = Follower {
+            line: Vec::new(),
+            last: Arc::default(),
+            changed: Arc::new(Mutex::new(move |turns| log.lock().unwrap().push(turns))),
+            logs: Arc::default(),
+            answered: false,
+        };
+        follower.write_all(b"    mCurrentOrientation=0\n").unwrap();
+        assert!(!follower.logs.load(Ordering::SeqCst), "asked, not logged");
+        for part in [
+            "mCurrentOrientation=0\nDisplay id=0 rota",
+            "tion changed to 1 from 0\nmCurrentOrientation=1\n",
+        ] {
+            follower.write_all(part.as_bytes()).unwrap();
+        }
+        assert_eq!(*told.lock().unwrap(), [1]);
+        assert!(follower.logs.load(Ordering::SeqCst));
     }
 
     #[test]

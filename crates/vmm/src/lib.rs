@@ -240,6 +240,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
             profiles::watch(
                 std::sync::Arc::clone(&session.controller.adb_port),
                 std::sync::Arc::clone(&done),
+                frames::Changes::on(session.controller.screen.clone()),
                 move |package| foreground(Notice::Foreground(package)),
                 move |typing| typed(Notice::Typing(typing)),
             )
@@ -297,6 +298,7 @@ fn watch_orientation(
     let watch = orientation::watch(
         std::sync::Arc::clone(&session.controller.adb_port),
         std::sync::Arc::clone(done),
+        frames::Changes::on(Some(std::sync::Arc::clone(&screen))),
         move |turns| {
             screen.set_turns(turns);
             changed(turns);
