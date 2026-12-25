@@ -432,6 +432,10 @@ cargo test --workspace
 Tests under `crates/hv/tests` run small guests on the real hypervisor. Set `PROTEUS_SKIP_HV_TESTS=1` on a
 machine that has none, such as a hosted CI runner.
 
+The code that reads what Proteus does not control (boot images, virtio rings, guest network frames, disk
+images, app archives, control lines, routes) also has seeded fuzz tests that run briefly with the rest.
+`PROTEUS_FUZZ=300` runs 300 times as many cases.
+
 `crates/vmm/tests/linux_boot.rs` boots real kernels when these point at files, and reports itself skipped
 otherwise. Its network test binds loopback ports on the host.
 

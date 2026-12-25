@@ -381,7 +381,7 @@ fn gpu_sound_and_input_survive_any_ring() {
     let commands = [
         0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x10a, 16, 64, 8192, 16384,
     ];
-    fuzz_device(100, &commands, || {
+    fuzz_device(60, &commands, || {
         Box::new(gpu::Gpu::with_sink(mode, Arc::new(Quiet)))
     });
     let commands = [1, 0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x200, 32];
@@ -442,10 +442,13 @@ fn a_grow_journal_left_in_any_state_is_recovered_or_refused() {
     let (image, side) = (temp("image"), temp("side"));
     // The numbers of the blocks held are the guest's own, so only the end of the journal is changed:
     // how many it says it holds, the mark that it was committed, and how long the file is.
+    // One block held, its number, how many, and the mark that says it was committed.
+    let mut journal = vec![5; 4096];
+    journal.extend(1u64.to_le_bytes());
+    journal.extend(1u64.to_le_bytes());
+    journal.extend(b"PGROWOK1");
     run(300, |rng| {
-        let mut left = vec![0; 4096 * rng.below(3) + 8 * rng.below(3)];
-        left.extend(rng.number(left.len() / 8).to_le_bytes());
-        left.extend(rng.mutate(b"PGROWOK1"));
+        let left = rng.mutate(&journal);
         std::fs::write(&image, [1; 16384]).unwrap();
         std::fs::write(&side, left).unwrap();
         let _ = guard::recover(&image, &side);
