@@ -571,8 +571,6 @@ struct App {
     gaps: crate::usage::FrameGaps,
     /// Holds guest frames to the display's refreshes, while the display's clock runs.
     pacer: Option<crate::pacing::Pacer<HeldFrame>>,
-    /// Frames go up as soon as they can (`--fast-response`).
-    fast_response: bool,
     /// The display's refresh period, in seconds, as last announced.
     refresh_period: f64,
     /// The guest frame the pacer picked for the window frame being drawn.
@@ -1756,7 +1754,7 @@ impl App {
         }
         self.clock = crate::pacing::DisplayClock::start(Arc::clone(&self.notify));
         if self.clock.is_some() {
-            self.pacer = Some(crate::pacing::Pacer::new(self.fast_response));
+            self.pacer = Some(crate::pacing::Pacer::default());
             self.follow_display(&shown.window);
         }
         // Said once: it stops and starts with every pause and every time the window is hidden.
@@ -2499,7 +2497,6 @@ impl WindowLoop {
             counted: Instant::now(),
             gaps: crate::usage::FrameGaps::default(),
             pacer: None,
-            fast_response: config.fast_response,
             paced: None,
             queued_serial: 0,
             drawn_serial: 0,

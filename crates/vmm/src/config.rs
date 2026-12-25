@@ -674,6 +674,12 @@ pub const WINDOW_DRAWABLES_IN_FLIGHT: u32 = 3;
 /// Guest frames kept for drawing at most (`pacing`): more and the oldest is skipped, so the
 /// picture never falls further behind the guest than this.
 pub const PACING_MAX_QUEUED: usize = 3;
+/// While the guest draws faster than the display shows (120 fps on a 60 Hz display), how many
+/// frames newer than the one drawn may be waiting: each makes the picture that much older, and
+/// one covers for a frame that comes late.
+pub const PACING_SPARE_FASTER: usize = 1;
+/// A guest frame at most this much of a refresh long counts as faster than the display.
+pub const PACING_FASTER: f64 = 0.75;
 /// With no word of a display refresh for this long (its display was unplugged, say), frames are
 /// drawn as they come.
 pub const PACING_CLOCK_LOST: Duration = Duration::from_millis(250);
@@ -1055,8 +1061,6 @@ pub struct Config {
     /// Have a frame wait for GPU pipelines still being built, rather than leave out what they draw
     /// for a few frames (`ASYNC_PIPELINES_VARIABLE`).
     pub wait_for_shaders: bool,
-    /// Show each frame as soon as it can be, rather than at an even pace (Mac).
-    pub fast_response: bool,
     /// Whether the guest gets a gamepad.
     pub gamepad: GamepadMode,
     /// With `GamepadMode::Always`, how many guest pads there are even with no host pads.
@@ -1101,7 +1105,6 @@ impl Config {
             sync: Vec::new(),
             gpu: false,
             wait_for_shaders: false,
-            fast_response: false,
             gamepad: GamepadMode::Auto,
             gamepads: FORCED_GAMEPADS,
             keymap: None,
@@ -1378,7 +1381,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             }
             Long("gpu") => config.gpu = true,
             Long("wait-for-shaders") => config.wait_for_shaders = true,
-            Long("fast-response") => config.fast_response = true,
             Long("sync") => config.sync.push(parser.value()?.into()),
             Long("no-gamepad") => config.gamepad = GamepadMode::Never,
             Long("logcat") => config.logcat = Some(parser.value()?.into()),

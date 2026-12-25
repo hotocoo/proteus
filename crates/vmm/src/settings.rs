@@ -62,8 +62,6 @@ pub struct Settings {
     pub writable_system: bool,
     /// Frames wait for GPU pipelines still being built (`--wait-for-shaders`).
     pub wait_for_shaders: bool,
-    /// Frames go up as soon as they can, not at an even pace (`--fast-response`).
-    pub fast_response: bool,
     /// How much the emulator logs; empty for its default.
     pub log_level: String,
     /// Every other option, in order, values included.
@@ -96,7 +94,6 @@ const KEYMAP_DIR: &str = crate::config::KEYMAP_DIR_OPTION;
 const SYNC: &str = "--sync";
 const WRITABLE_SYSTEM: &str = "--writable-system";
 const WAIT_FOR_SHADERS: &str = "--wait-for-shaders";
-const FAST_RESPONSE: &str = "--fast-response";
 const LOG_LEVEL: &str = "--log-level";
 const SIZE_SEPARATOR: char = 'x';
 
@@ -150,7 +147,6 @@ impl Settings {
             sync: Vec::new(),
             writable_system: false,
             wait_for_shaders: false,
-            fast_response: false,
             log_level: String::new(),
             other: Vec::new(),
         };
@@ -191,7 +187,6 @@ impl Settings {
                 LOG_LEVEL => settings.log_level = value,
                 WRITABLE_SYSTEM => settings.writable_system = true,
                 WAIT_FOR_SHADERS => settings.wait_for_shaders = true,
-                FAST_RESPONSE => settings.fast_response = true,
                 GPU => settings.gpu = true,
                 MUTE => settings.sound = Sound::Muted,
                 NO_SOUND => settings.sound = Sound::Off,
@@ -290,7 +285,6 @@ impl Settings {
             (self.host_loopback, HOST_LOOPBACK),
             (self.writable_system, WRITABLE_SYSTEM),
             (self.wait_for_shaders, WAIT_FOR_SHADERS),
-            (self.fast_response, FAST_RESPONSE),
         ];
         args.extend(
             flags
@@ -343,7 +337,6 @@ mod tests {
             "19.5:9",
             "--writable-system",
             "--wait-for-shaders",
-            "--fast-response",
             "--log-level",
             "info",
         ]);
@@ -360,7 +353,6 @@ mod tests {
         assert_eq!(settings.refresh_hz, 120);
         assert!(settings.gpu);
         assert!(settings.wait_for_shaders);
-        assert!(settings.fast_response);
         assert_eq!(settings.sound, Sound::Muted);
         assert!(settings.microphone);
         assert!(!Settings::from_args(&[]).microphone);

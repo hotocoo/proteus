@@ -14,9 +14,9 @@
 use std::collections::VecDeque;
 
 use crate::config::{
-    PACING_BUFFER_REFRESHES, PACING_CADENCE_FRAMES, PACING_DRAW_TIME, PACING_HOLD_FRAMES,
-    PACING_MAX_GAP, PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT, PACING_SLOWEST,
-    PACING_WHOLE_SLACK,
+    PACING_BUFFER_REFRESHES, PACING_CADENCE_FRAMES, PACING_DRAW_TIME, PACING_FASTER,
+    PACING_HOLD_FRAMES, PACING_MAX_GAP, PACING_MAX_HOLD, PACING_MAX_QUEUED, PACING_PHASE_WEIGHT,
+    PACING_SLOWEST, PACING_SPARE_FASTER, PACING_WHOLE_SLACK,
 };
 
 /// Decides which kept guest frame goes on screen at which display refresh. Times are seconds on
@@ -33,14 +33,14 @@ pub struct Pacer<T> {
     phase: (f64, f64),
     /// Recent waits between the guest's frames.
     gaps: VecDeque<f64>,
+    /// How many frames have come, and which of them was drawn last.
+    arrived: u64,
+    drawn: u64,
     /// The refresh the next frame is due at, while frames keep their cadence, and the frame
     /// length in refreshes that cadence was set with.
     next_due: Option<(f64, u32)>,
     /// The refresh the last frame was drawn for.
     last_shown: Option<f64>,
-    /// Each frame goes up at the first refresh it can, and only the newest is kept
-    /// (`--fast-response`): the least delay, at the price of an even pace.
-    fast: bool,
 }
 
 impl<T> Default for Pacer<T> {
@@ -52,21 +52,15 @@ impl<T> Default for Pacer<T> {
             slot: None,
             phase: (0.0, 0.0),
             gaps: VecDeque::new(),
+            arrived: 0,
+            drawn: 0,
             next_due: None,
             last_shown: None,
-            fast: false,
         }
     }
 }
 
 impl<T> Pacer<T> {
-    pub fn new(fast: bool) -> Self {
-        Self {
-            fast,
-            ..Self::default()
-        }
-    }
-
     /// Guest frame `frame` came at `at`: it is to be drawn now, for refresh `.1`, if returned.
     pub fn frame_arrived(&mut self, at: f64, frame: T) -> Option<(T, f64)> {
         let settled = self
@@ -86,13 +80,11 @@ impl<T> Pacer<T> {
             self.gaps.push_back(gap);
         }
         self.last_arrival = Some(at);
-        if self.fast {
-            self.queued.clear();
-        }
         // Behind by more than the queue holds: the oldest is skipped, so delay never builds up.
         if self.queued.len() == PACING_MAX_QUEUED {
             self.queued.pop_front();
         }
+        self.arrived += 1;
         self.queued.push_back((at, frame));
         self.release(at)
     }
@@ -139,22 +131,47 @@ impl<T> Pacer<T> {
                     || waited >= f64::from(most + 1) * self.period - half
             }
         };
-        if !due && !self.fast {
+        if !due {
             return None;
         }
         self.slot = Some((refresh, true));
         self.last_shown = Some(refresh);
         self.next_due = whole.then_some((refresh + f64::from(hold) * self.period, hold));
+        self.skip_to_pace();
+        self.drawn = self.arrived - (self.queued.len() as u64 - 1);
         self.queued.pop_front().map(|(_, frame)| (frame, refresh))
+    }
+
+    /// With a guest faster than the display, brings the frame to draw to the front: as many after
+    /// the last one as the guest draws in a refresh, so that movement stays even wherever in the
+    /// refresh frames come, and not older than it has to be.
+    fn skip_to_pace(&mut self) {
+        let faster = |gap: &f64| *gap > 0.0 && *gap <= PACING_FASTER * self.period;
+        let Some(gap) = self.usual_gap().filter(faster) else {
+            return;
+        };
+        let wanted = self.drawn + (self.period / gap).round() as u64;
+        while self.queued.len() > 1 {
+            let front = self.arrived - (self.queued.len() as u64 - 1);
+            if front >= wanted && self.queued.len() <= PACING_SPARE_FASTER + 1 {
+                return;
+            }
+            self.queued.pop_front();
+        }
+    }
+
+    /// The usual wait between the guest's last few frames.
+    fn usual_gap(&self) -> Option<f64> {
+        let recent = self.gaps.len().saturating_sub(PACING_HOLD_FRAMES);
+        let mut gaps: Vec<f64> = self.gaps.iter().skip(recent).copied().collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps.get(gaps.len() / 2).copied()
     }
 
     /// The guest's usual frame time in refreshes, from its last few frames: 1 to `PACING_MAX_HOLD`.
     fn frame_length(&self) -> f64 {
-        let recent = self.gaps.len().saturating_sub(PACING_HOLD_FRAMES);
-        let mut gaps: Vec<f64> = self.gaps.iter().skip(recent).copied().collect();
-        gaps.sort_by(f64::total_cmp);
-        let rhythm = |gap: &&f64| **gap <= PACING_SLOWEST.as_secs_f64();
-        let Some(usual) = gaps.get(gaps.len() / 2).filter(rhythm) else {
+        let rhythm = |gap: &f64| *gap <= PACING_SLOWEST.as_secs_f64();
+        let Some(usual) = self.usual_gap().filter(rhythm) else {
             return 1.0;
         };
         (usual / self.period).clamp(1.0, f64::from(PACING_MAX_HOLD))
@@ -588,19 +605,21 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_response_shows_the_newest_frame_at_the_first_refresh_it_can() {
+    fn a_guest_twice_as_fast_as_the_display_shows_fresh_frames_at_an_even_pace() {
         let period = 1.0 / 60.0;
-        let mut pacer = Pacer::new(true);
-        assert_eq!(pacer.refresh(period, period, 0.0), None);
-        assert_eq!(pacer.frame_arrived(0.002, 1), Some((1, period)));
-        // The refresh is taken: of two frames that come before the next, the newer is shown.
-        assert_eq!(pacer.frame_arrived(0.004, 2), None);
-        assert_eq!(pacer.frame_arrived(0.006, 3), None);
-        assert_eq!(
-            pacer.refresh(2.0 * period, period, period),
-            Some((3, 2.0 * period))
-        );
-        assert_eq!(pacer.refresh(3.0 * period, period, 2.0 * period), None);
+        for tenth in 0..20 {
+            let offset = f64::from(tenth) / 20.0 / 120.0;
+            let arrival = |n: usize| n as f64 / 120.0 + offset + 0.0008 * WOBBLE[n % WOBBLE.len()];
+            let shown = play_ahead(period, 4000, arrival, |_| 0.024);
+            let one_a_refresh = shown.windows(2).all(|w| w[1].0 - w[0].0 == 1);
+            let uneven = shown.windows(2).filter(|w| w[1].1 - w[0].1 != 2).count();
+            let oldest = shown
+                .iter()
+                .map(|&(refresh, n)| refresh as f64 * period - arrival(n))
+                .fold(0.0, f64::max);
+            assert!(one_a_refresh && uneven == 0, "offset {offset}: {uneven}");
+            assert!(oldest < 2.5 * period, "offset {offset}: {oldest}");
+        }
     }
 
     #[test]

@@ -43,8 +43,6 @@ Usage: proteus --kernel <file> [options]
                           once in its data folder (for Google apps); otherwise they are read-only
   --phone <name>          Have Android report itself as this phone (galaxy-s26-ultra), so games
                           that only offer their fastest frame rates on phones they know offer them
-  --fast-response         Show each frame as soon as this screen can, rather than at an even pace:
-                          about a refresh sooner, with movement less smooth (Mac)
   --screen-shape <shape>  Shape the window keeps when resized: free (default), 16:9, 18:9, 19:9,
                           19.5:9 or 20:9
   --no-display            Give the guest no display device
@@ -1757,9 +1755,6 @@ pub mod gui {
     pub const FRAME_RATE: &str = "Frame rate";
     pub const FRAME_RATE_HINT: &str = "Android and games run up to this many frames per second. \
         Higher feels smoother and responds faster to touches, and uses more of the computer.";
-    pub const FAST_RESPONSE: &str = "Fastest response";
-    pub const FAST_RESPONSE_HINT: &str = "Shows what you do a little sooner, for games where \
-        every moment counts. Movement may look less smooth.";
     pub fn hz(rate: u32) -> String {
         if rate == crate::config::NATIVE_REFRESH {
             NATIVE_HZ.to_owned()
