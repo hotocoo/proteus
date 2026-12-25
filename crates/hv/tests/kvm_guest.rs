@@ -266,7 +266,6 @@ fn a_paused_guests_clocks_do_not_see_the_pause() {
             assert!(by_tsc < SEEN_AT_MOST_NS && by_clock < SEEN_AT_MOST_NS);
             assert!(by_tsc.abs_diff(by_clock) < APART_AT_MOST_NS);
             assert_ne!(flags & PVCLOCK_GUEST_STOPPED, 0);
-            // The guest clears it when its watchdogs have seen it.
         }
     });
 }
