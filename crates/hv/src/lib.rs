@@ -34,14 +34,21 @@ pub type Host = kvm::Kvm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub type Host = whp::Whp;
 
-/// Whether a paused guest's counter can be stopped on this host, which is what pausing needs.
+/// Whether the interface offers Pause.
 pub const CAN_PAUSE: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
-/// The host's counter that the guest's is derived from, where `CAN_PAUSE`.
+/// The host's counter that the guest's is derived from; 0 where the hypervisor itself stops the
+/// guest's time (`Vm::hold_clock`).
 pub fn ticks() -> u64 {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     return hvf::ticks();
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    // SAFETY: every x86_64 processor has RDTSC, and Linux lets a process use it.
+    return unsafe { std::arch::x86_64::_rdtsc() };
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
     0
 }
 
@@ -157,6 +164,10 @@ pub trait Vm: Send + Sync + 'static {
     /// Once, before the first `create_vcpu` (HVF GIC rule).
     fn create_irqchip(&self, cfg: &IrqchipConfig) -> Result<Arc<Self::Irqchip>, HvError>;
 
+    /// Stops the clocks the VM as a whole keeps for the guest, or lets them go on from where they
+    /// stopped. Only while no vCPU runs. An error when holding means the guest cannot be paused.
+    fn hold_clock(&self, hold: bool) -> Result<(), HvError>;
+
     /// Must be called on the thread that will run this vCPU.
     fn create_vcpu(&self, index: u32) -> Result<Self::Vcpu, HvError>;
 }
@@ -178,7 +189,6 @@ pub trait Vcpu {
     fn kicker(&self) -> Self::Kick;
     /// Makes the guest's counter lag `ticks` behind the host's: time it was paused and never saw.
     /// The total over all pauses, the same for every vCPU.
-    #[cfg(target_arch = "aarch64")]
     fn skip_time(&mut self, ticks: u64) -> Result<(), HvError>;
     /// True if this vCPU is stopped for good as a guest leaves it when it halts the machine
     /// (without ACPI, that is how Linux powers off): never started, or in HLT with interrupts off

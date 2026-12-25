@@ -95,7 +95,7 @@ jobs:
       - name: Open /dev/kvm to this user
         run: sudo chmod 666 /dev/kvm
       - name: Hypervisor tests
-        run: cargo test --locked -p hv
+        run: cargo test --locked -p hv -- --nocapture
       - name: Fetch a test kernel and ramdisk
         # Firecracker's CI images: a BusyBox ramdisk, and a vmlinux from before Firecracker moved to
         # ACPI, so it finds CPUs in the MP table and virtio-mmio devices on its command line, as this
@@ -190,6 +190,34 @@ jobs:
           adb -s 127.0.0.1:5555 shell 'su 0 sh -c "dev=\$(getevent -pl | grep -B1 \"proteus gamepad 4\" | sed -n \"s/.*: //p\" | head -1); timeout 20 getevent -lc 1 \$dev"' | tee "$RUNNER_TEMP/pad.txt"
           grep -q "BTN_" "$RUNNER_TEMP/pad.txt"
           target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" screenshot "$RUNNER_TEMP/screen.png"
+          # A long pause: no processor time, and Android's clocks stand still. Longer than the
+          # guest kernel's lockup and stall limits, so that a clock that moved would be told off.
+          inside() { adb -s 127.0.0.1:5555 shell "$@" | tr -d '\r'; }
+          cpu() { awk '{print $14 + $15}' "/proc/$proteus/stat"; }
+          up() { inside cat /proc/uptime | cut -d. -f1; }
+          echo "clocksource: $(inside cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
+          before=$(up)
+          target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" pause
+          sleep 5
+          used=$(cpu)
+          sleep 90
+          used=$(( $(cpu) - used ))
+          target/release/proteus ctl "$RUNNER_TEMP/proteus.sock" resume
+          sleep 60
+          adb connect 127.0.0.1:5555
+          passed=$(( $(up) - before ))
+          behind=$(( $(date +%s) - $(inside date +%s) ))
+          echo "paused 95 s: $used ticks of processor time in 90; uptime moved $passed s; clock behind $behind s"
+          # 100 ticks a second.
+          test "$used" -lt 500
+          test "$passed" -lt 100
+          test "${behind#-}" -lt 5
+          inside 'su 0 dmesg' > "$RUNNER_TEMP/dmesg.txt"
+          if grep -iE 'soft lockup|rcu.*(stall|self-detected)|clocksource.*unstable|unstable.*clocksource|blocked for more than' \
+            "$RUNNER_TEMP/dmesg.txt" "$RUNNER_TEMP/console.txt"; then
+            echo "the guest saw the pause"; exit 1
+          fi
+          echo "pause test passed"
           # The storage resizers, on x86_64 and the guest kernel (not on the real /data).
           # grow-data.sh grows only an inline-crypto /data: this guest's must be one.
           adb -s 127.0.0.1:5555 shell 'grep " /data f2fs " /proc/mounts' | tee /dev/stderr | grep -q inlinecrypt
@@ -266,6 +294,7 @@ jobs:
             ${{ runner.temp }}/console.txt
             ${{ runner.temp }}/logcat.txt
             ${{ runner.temp }}/screen.png
+            ${{ runner.temp }}/dmesg.txt
             ${{ runner.temp }}/window
             ${{ runner.temp }}/window-gpu
           if-no-files-found: ignore

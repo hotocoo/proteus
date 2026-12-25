@@ -8,6 +8,8 @@ com.apple.security.hypervisor entitlement (packaging/macos/hv.entitlements)";
 #[cfg(target_os = "windows")]
 pub const NO_WHP: &str = "Windows Hypervisor Platform (turn on the HypervisorPlatform feature in \"Turn Windows features on or off\", enable virtualization in the firmware, and restart)";
 #[cfg(target_os = "windows")]
+pub const WHP_NO_PAUSE: &str = "pausing, which needs Windows 10 version 1903 or newer";
+#[cfg(target_os = "windows")]
 pub const NOT_MAPPED: &str = "no mapping at that address with that length";
 #[cfg(target_os = "windows")]
 pub const ALREADY_MAPPED: &str = "that guest address range overlaps an existing mapping";
@@ -79,5 +81,7 @@ pub const KVM_CAPABILITY: &str =
     "a KVM without an in-kernel interrupt controller, user memory, TSS address or immediate exit";
 #[cfg(target_os = "linux")]
 pub const KVM_UNREADABLE: &str = "guest memory that cannot be read";
+#[cfg(target_os = "linux")]
+pub const KVM_TSC_OFFSET: &str = "pausing, which needs Linux 5.16 or newer";
 #[cfg(target_os = "linux")]
 pub const KVM_NOT_MAPPED: &str = "no mapping at that address with that length";

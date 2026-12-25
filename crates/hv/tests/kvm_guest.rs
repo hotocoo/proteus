@@ -43,6 +43,31 @@ const MISC_ENABLE_GUEST: [u8; 14] = [
 /// IA32_MISC_ENABLE's fast-string bit.
 #[cfg(target_os = "linux")]
 const FAST_STRING: u8 = 1;
+/// Where `CLOCK_GUEST` has KVM keep its kvmclock page, and where it stores its TSC.
+#[cfg(target_os = "linux")]
+const PVCLOCK_AT: usize = 0x2000;
+#[cfg(target_os = "linux")]
+const TSC_AT: usize = 0x3000;
+/// mov ecx, 0x4b564d01; mov eax, 0x2001; xor edx, edx; wrmsr;
+/// 1: rdtsc; mov [0x3000], eax; mov [0x3004], edx; mov dx, 0x3fa; out dx, al; jmp 1b
+#[cfg(target_os = "linux")]
+const CLOCK_GUEST: [u8; 34] = [
+    0x66, 0xb9, 0x01, 0x4d, 0x56, 0x4b, 0x66, 0xb8, 0x01, 0x20, 0x00, 0x00, 0x66, 0x31, 0xd2, 0x0f,
+    0x30, 0x0f, 0x31, 0x66, 0xa3, 0x00, 0x30, 0x66, 0x89, 0x16, 0x04, 0x30, 0xba, 0xfa, 0x03, 0xee,
+    0xeb, 0xef,
+];
+/// Long against what a run takes.
+#[cfg(target_os = "linux")]
+const PAUSED_FOR: Duration = Duration::from_secs(2);
+/// The most a guest's clock may move over a pause.
+#[cfg(target_os = "linux")]
+const SEEN_AT_MOST_NS: u64 = 500_000_000;
+/// The most the TSC and kvmclock may disagree about that: Linux drops the TSC over less.
+#[cfg(target_os = "linux")]
+const APART_AT_MOST_NS: u64 = 5_000_000;
+/// `pvclock_vcpu_time_info.flags`: the host stopped this guest.
+#[cfg(target_os = "linux")]
+const PVCLOCK_GUEST_STOPPED: u8 = 1 << 1;
 /// jmp $
 const SPIN_GUEST: [u8; 2] = [0xeb, 0xfe];
 
@@ -176,5 +201,72 @@ fn a_vcpu_starts_with_fast_strings_on_as_firmware_leaves_them() {
             panic!("the guest reported {seen:?}");
         };
         assert_eq!(low[0] & FAST_STRING, FAST_STRING);
+    });
+}
+
+/// The TSC the guest stored, the kvmclock it would have computed from it (ns), and the page's flags.
+#[cfg(target_os = "linux")]
+fn guest_clock(ram: &GuestPage) -> (u64, u64, u8, impl Fn(u64) -> u64 + use<>) {
+    // SAFETY: both addresses are inside the guest's RAM, aligned, and its vCPU is not running.
+    let (tsc, at, system, mul, shift, flags) = unsafe {
+        let base = ram.ptr.as_ptr();
+        let page = base.add(PVCLOCK_AT);
+        (
+            base.add(TSC_AT).cast::<u64>().read_volatile(),
+            page.add(8).cast::<u64>().read_volatile(),
+            page.add(16).cast::<u64>().read_volatile(),
+            page.add(24).cast::<u32>().read_volatile(),
+            page.add(28).cast::<i8>().read_volatile(),
+            page.add(29).read_volatile(),
+        )
+    };
+    assert!(mul != 0, "the guest has no kvmclock");
+    let ns = move |ticks: u64| {
+        let ticks = if shift < 0 {
+            ticks >> -shift
+        } else {
+            ticks << shift
+        };
+        ((u128::from(ticks) * u128::from(mul)) >> 32) as u64
+    };
+    (tsc, system + ns(tsc - at), flags, ns)
+}
+
+/// What `Pause` does, around a nap: the guest's TSC and kvmclock both stand still, and agree.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_paused_guests_clocks_do_not_see_the_pause() {
+    within_deadline(|| {
+        let (vm, mut vcpu, ram) = real_mode(&CLOCK_GUEST);
+        let recorder = Recorder {
+            seen: Mutex::new(Vec::new()),
+            kick: vcpu.kicker(),
+        };
+        assert_eq!(vcpu.run(&recorder).unwrap(), Exit::Kicked);
+        let mut skipped = 0;
+        // Twice: the offsets add up.
+        for _ in 0..2 {
+            let (tsc, clock, ..) = guest_clock(&ram);
+            vm.hold_clock(true).unwrap();
+            let from = hv::ticks();
+            std::thread::sleep(PAUSED_FOR);
+            let gap = hv::ticks() - from;
+            vm.hold_clock(false).unwrap();
+            skipped += gap;
+            vcpu.skip_time(skipped).unwrap();
+            assert_eq!(vcpu.run(&recorder).unwrap(), Exit::Kicked);
+            let (tsc_after, clock_after, flags, ns) = guest_clock(&ram);
+            let (by_tsc, by_clock) = (ns(tsc_after - tsc), clock_after - clock);
+            eprintln!(
+                "paused {} ns; the guest saw {by_tsc} ns by its TSC, {by_clock} ns by kvmclock, \
+                 flags {flags:#x}",
+                ns(gap)
+            );
+            assert!(ns(gap) >= PAUSED_FOR.as_nanos() as u64 * 9 / 10);
+            assert!(by_tsc < SEEN_AT_MOST_NS && by_clock < SEEN_AT_MOST_NS);
+            assert!(by_tsc.abs_diff(by_clock) < APART_AT_MOST_NS);
+            assert_ne!(flags & PVCLOCK_GUEST_STOPPED, 0);
+            // The guest clears it when its watchdogs have seen it.
+        }
     });
 }

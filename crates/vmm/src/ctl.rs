@@ -1036,9 +1036,6 @@ impl Controller {
 
     /// Freezes the guest where it is, until `resume`.
     pub fn pause(&self) -> Result<(), String> {
-        if !hv::CAN_PAUSE {
-            return Err(copy::PAUSE_UNSUPPORTED.to_owned());
-        }
         let closing = lock(&self.closing);
         if *closing {
             return Err(copy::PAUSE_SHUTTING_DOWN.to_owned());

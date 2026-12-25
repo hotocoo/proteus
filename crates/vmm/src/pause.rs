@@ -1,8 +1,9 @@
 //! Freezing the guest and letting it go on. A process runs one machine, so this is process-wide:
 //! the vCPU threads park here, and so does every host thread that polls the guest.
 //!
-//! The guest's counter stands still meanwhile: each vCPU adds the time skipped to its timer offset
-//! before it enters the guest again. Android's clock is set afterwards, by `Controller::resume`.
+//! The guest's clocks stand still meanwhile: the VM holds those it keeps (`Vm::hold_clock`), and
+//! each vCPU hides the time skipped from its counter before it enters the guest again. Android's
+//! clock is set afterwards, by `Controller::resume`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -14,6 +15,8 @@ use crate::shared::lock;
 
 /// Makes every vCPU leave the guest.
 type Kick = Arc<dyn Fn() + Send + Sync>;
+/// Holds the machine's clocks (true) or lets them go on; false if the guest cannot be paused.
+type Clock = Arc<dyn Fn(bool) -> bool + Send + Sync>;
 
 #[derive(Default)]
 struct State {
@@ -28,6 +31,7 @@ struct State {
     since: Option<Instant>,
     rested: Duration,
     kick: Option<Kick>,
+    clock: Option<Clock>,
     /// Pauses begun.
     count: u64,
     /// Threads that hold something to stop while paused: unparked at each change.
@@ -74,7 +78,6 @@ impl Pause {
     }
 
     /// Ticks to hide from the guest's counter.
-    #[cfg(any(test, target_arch = "aarch64"))]
     pub fn skipped(&self) -> u64 {
         lock(&self.state).skipped
     }
@@ -89,7 +92,16 @@ impl Pause {
 
     /// The machine that runs now, or `None` as it ends.
     pub fn machine(&self, kick: Option<Kick>) {
-        lock(&self.state).kick = kick;
+        let mut state = lock(&self.state);
+        if kick.is_none() {
+            state.clock = None;
+        }
+        state.kick = kick;
+    }
+
+    /// The clocks of the machine that runs now.
+    pub fn clock(&self, clock: Option<Clock>) {
+        lock(&self.state).clock = clock;
     }
 
     pub fn enter(&self) -> Inside<'_> {
@@ -147,7 +159,10 @@ impl Pause {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        if !self.paused() || state.parked < state.inside {
+        if !self.paused()
+            || state.parked < state.inside
+            || state.clock.as_ref().is_some_and(|hold| !hold(true))
+        {
             drop(state);
             self.resume(ticks);
             return false;
@@ -164,6 +179,10 @@ impl Pause {
         let mut state = lock(&self.state);
         if let Some(since) = state.frozen_at.take() {
             state.skipped += ticks().saturating_sub(since);
+            // Before any vCPU is let go.
+            if let Some(clock) = &state.clock {
+                clock(false);
+            }
         }
         if let Some(since) = state.since.take() {
             state.rested += since.elapsed();
@@ -214,6 +233,32 @@ mod tests {
         thread::sleep(nap);
         assert!(pause.now() >= paused + nap && paused >= began);
         assert!(Instant::now() - pause.now() >= nap, "behind by the pause");
+    }
+
+    #[test]
+    fn holds_the_clocks_once_per_pause_and_a_refusal_leaves_the_guest_running() {
+        let pause = Pause::default();
+        pause.machine(Some(Arc::new(|| {})));
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let can = Arc::new(AtomicBool::new(false));
+        let (seen, may) = (Arc::clone(&held), Arc::clone(&can));
+        pause.clock(Some(Arc::new(move |hold| {
+            lock(&seen).push(hold);
+            may.load(Ordering::SeqCst)
+        })));
+        assert!(!pause.pause(|| 0), "refused");
+        assert!(!pause.paused() && !pause.resume(|| 0));
+        assert_eq!(*lock(&held), [true], "nothing to let go");
+        can.store(true, Ordering::SeqCst);
+        assert!(pause.pause(|| 0) && pause.pause(|| 0));
+        assert!(pause.resume(|| 0));
+        assert!(!pause.resume(|| 0));
+        assert_eq!(*lock(&held), [true, true, false]);
+        // The next machine brings its own.
+        pause.machine(None);
+        pause.machine(Some(Arc::new(|| {})));
+        assert!(pause.pause(|| 0));
+        assert_eq!(lock(&held).len(), 3);
     }
 
     #[test]

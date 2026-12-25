@@ -547,10 +547,12 @@ pub fn ctl_accept_failed(err: &dyn Display) -> String {
 pub const VIRTIO_MMIO_DEVICE_ARG: &str = "virtio_mmio.device=";
 
 pub const CTL_PAUSED: &str = "Android is paused; resume it first";
-pub const PAUSE_UNSUPPORTED: &str = "pausing works on a Mac only";
+pub fn clock_not_held(err: &impl std::fmt::Display) -> String {
+    format!("could not stop the guest's clock: {err}")
+}
 pub const PAUSE_BOOTING: &str = "Android is still starting; try again in a moment";
 pub const PAUSE_SHUTTING_DOWN: &str = "Android is shutting down";
-pub const PAUSE_FAILED: &str = "Android could not be paused just now; try again";
+pub const PAUSE_FAILED: &str = "Android could not be paused and keeps running";
 pub const CLOCK_THREAD: &str = "clock";
 
 pub fn clock_not_set(err: &std::io::Error) -> String {

@@ -167,6 +167,11 @@ impl Vm for HvfVm {
         Ok(Arc::new(HvfGic { geometry }))
     }
 
+    /// Each vCPU's timer offset is all the guest's time there is (`Vcpu::skip_time`).
+    fn hold_clock(&self, _hold: bool) -> Result<(), HvError> {
+        Ok(())
+    }
+
     fn create_vcpu(&self, index: u32) -> Result<HvfVcpu, HvError> {
         let mut id: ffi::hv_vcpu_t = 0;
         let mut exit: *const ffi::hv_vcpu_exit_t = ptr::null();

@@ -192,6 +192,9 @@ struct Machine {
     progress: Mutex<Progress>,
     progressed: Condvar,
     kickers: Arc<Mutex<Vec<HostKick>>>,
+    /// Ticks of pauses before this machine: its vCPUs' counters never knew of them. Zero on ARM,
+    /// where the offset is from the host's counter and is set to the whole.
+    skipped_before: u64,
     /// Per CPU: the way to start it, until the first `CPU_ON` that names it takes it.
     #[cfg(target_arch = "aarch64")]
     starters: Vec<Mutex<Option<Sender<Start>>>>,
@@ -223,6 +226,11 @@ impl Machine {
             }),
             progressed: Condvar::new(),
             kickers: Arc::default(),
+            skipped_before: if cfg!(target_arch = "x86_64") {
+                PAUSE.skipped()
+            } else {
+                0
+            },
             #[cfg(target_arch = "aarch64")]
             starters: (0..vcpus).map(|_| Mutex::new(None)).collect(),
             #[cfg(target_arch = "aarch64")]
@@ -345,17 +353,19 @@ impl Machine {
 
         let io = BusIo(self);
         let _inside = PAUSE.enter();
-        #[cfg(target_arch = "aarch64")]
         let mut skipped = 0;
         loop {
             PAUSE.park();
             if self.stopping() {
                 return Ok(());
             }
-            #[cfg(target_arch = "aarch64")]
-            if PAUSE.skipped() != skipped {
-                skipped = PAUSE.skipped();
-                vcpu.skip_time(skipped)?;
+            let total = PAUSE.skipped() - self.skipped_before;
+            if total != skipped {
+                skipped = total;
+                // The guest runs on either way; it would only see the pause.
+                if let Err(err) = vcpu.skip_time(total) {
+                    log::warn!("{}", copy::clock_not_held(&err));
+                }
             }
             match vcpu.run(&io)? {
                 Exit::Kicked if self.stopping() => return Ok(()),
@@ -420,6 +430,10 @@ impl Machine {
                 return;
             }
             drop(progress);
+            // Parked CPUs are left alone: nothing about them changes.
+            if PAUSE.paused() {
+                continue;
+            }
             if take_all(&self.halted) {
                 self.request_stop(Ok(Stop::PowerOff));
                 return;
@@ -459,6 +473,12 @@ impl Machine {
         let kickers = Arc::clone(&self.kickers);
         PAUSE.machine(Some(Arc::new(move || {
             lock(&kickers).iter().for_each(Kick::kick);
+        })));
+        let vm = Arc::clone(&self.vm);
+        PAUSE.clock(Some(Arc::new(move |hold| {
+            vm.hold_clock(hold)
+                .inspect_err(|err| log::warn!("{}", copy::clock_not_held(err)))
+                .is_ok()
         })));
         thread::scope(|scope| {
             let boot = power.boot();
