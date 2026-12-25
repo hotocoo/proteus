@@ -272,7 +272,8 @@ it the way the mouse points from your character (the middle of the screen unless
 casts, and a cancel key drags it to the game's cancel place first. It reads the pointer, so it aims
 while the pointer is free; with a camera map that holds the mouse, a skill is cast without a drag.
 A tap can instead **repeat** while its key is held (10 times a second unless the map says, at most
-20), or **stay down** from one press to the next (auto-run, crouch). Leaving the window, pausing,
+20), or **stay down** from one press to the next (auto-run, crouch), and a key can **swipe** from
+one place to another in a set time. Leaving the window, pausing,
 turning the screen or switching the map lifts it, as it does every finger of the map. An older Proteus refuses a map that has a kind of control it does not know.
 
 To have the map follow the app in front, put maps in a folder named after the apps' package names

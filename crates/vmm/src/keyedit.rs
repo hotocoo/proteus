@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     EDITOR_LOOK_RADIUS, EDITOR_MARKER_RADIUS, EDITOR_SKILL_RADIUS, EDITOR_STICK_RADIUS,
-    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE,
+    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE, KEYMAP_SWIPE_MAX_MS, KEYMAP_SWIPE_MS,
 };
 use crate::copy::gui as text;
 use crate::gui::Effect;
@@ -52,6 +52,16 @@ pub struct SkillEntry {
     pub radius: u32,
 }
 
+/// A swipe a key makes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwipeEntry {
+    pub key: String,
+    pub from: [u32; 2],
+    pub to: [u32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u32>,
+}
+
 /// Where the character is, for aiming; the middle of the screen when not said.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AimEntry {
@@ -83,6 +93,8 @@ pub struct MapFile {
     pub aim: Option<AimEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<CancelEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swipe: Vec<SwipeEntry>,
     #[serde(flatten)]
     pub rest: toml::Table,
 }
@@ -114,6 +126,7 @@ impl MapFile {
             || !self.skill.is_empty()
             || self.aim.is_some()
             || self.cancel.is_some()
+            || !self.swipe.is_empty()
             || self.rest.contains_key("zoom")
     }
 
@@ -130,6 +143,7 @@ impl MapFile {
                 .filter_map(|aim| aim.center.as_ref())
                 .all(on)
             && self.cancel.iter().all(|cancel| on(&cancel.at))
+            && self.swipe.iter().all(|s| on(&s.from) && on(&s.to))
     }
 
     /// The screen the positions are of, if the map says.
@@ -174,6 +188,9 @@ enum Waiting {
     CancelPlace,
     CancelKey,
     CharacterPlace,
+    SwipeFrom,
+    SwipeTo([u32; 2]),
+    SwipeKey(usize),
 }
 
 pub struct Editor {
@@ -270,7 +287,11 @@ impl Editor {
     pub fn wants_key(&self) -> bool {
         matches!(
             self.waiting,
-            Waiting::TapKey(_) | Waiting::StickKey(..) | Waiting::SkillKey(_) | Waiting::CancelKey
+            Waiting::TapKey(_)
+                | Waiting::StickKey(..)
+                | Waiting::SkillKey(_)
+                | Waiting::CancelKey
+                | Waiting::SwipeKey(_)
         )
     }
 
@@ -301,6 +322,12 @@ impl Editor {
             Waiting::SkillKey(index) => {
                 if let Some(skill) = self.map.skill.get_mut(index) {
                     skill.key = name.to_owned();
+                }
+                self.waiting = Waiting::Nothing;
+            }
+            Waiting::SwipeKey(index) => {
+                if let Some(swipe) = self.map.swipe.get_mut(index) {
+                    swipe.key = name.to_owned();
                 }
                 self.waiting = Waiting::Nothing;
             }
@@ -359,6 +386,16 @@ impl Editor {
                 });
                 self.waiting = Waiting::CancelKey;
             }
+            Waiting::SwipeFrom => self.waiting = Waiting::SwipeTo(at),
+            Waiting::SwipeTo(from) => {
+                self.map.swipe.push(SwipeEntry {
+                    key: String::new(),
+                    from,
+                    to: at,
+                    ms: None,
+                });
+                self.waiting = Waiting::SwipeKey(self.map.swipe.len() - 1);
+            }
             Waiting::CharacterPlace => {
                 self.map.aim.get_or_insert_default().center = Some(at);
                 self.waiting = Waiting::Nothing;
@@ -376,7 +413,11 @@ impl Editor {
             Waiting::Nothing => text::KEYMAP_EDIT_HINT.to_owned(),
             Waiting::TapPlace | Waiting::StickPlace => text::CLICK_PLACE.to_owned(),
             Waiting::LookPlace => text::CLICK_LOOK.to_owned(),
-            Waiting::TapKey(_) | Waiting::SkillKey(_) => text::PRESS_KEY.to_owned(),
+            Waiting::TapKey(_) | Waiting::SkillKey(_) | Waiting::SwipeKey(_) => {
+                text::PRESS_KEY.to_owned()
+            }
+            Waiting::SwipeFrom => text::CLICK_SWIPE_FROM.to_owned(),
+            Waiting::SwipeTo(_) => text::CLICK_SWIPE_TO.to_owned(),
             Waiting::SkillPlace => text::CLICK_SKILL.to_owned(),
             Waiting::CancelPlace => text::CLICK_CANCEL.to_owned(),
             Waiting::CancelKey => text::PRESS_CANCEL.to_owned(),
@@ -433,6 +474,9 @@ impl Editor {
             if ui.button(text::ADD_SKILL).clicked() {
                 self.waiting = Waiting::SkillPlace;
             }
+            if ui.button(text::ADD_SWIPE).clicked() {
+                self.waiting = Waiting::SwipeFrom;
+            }
         });
         ui.separator();
         let mut remove_tap = None;
@@ -486,6 +530,7 @@ impl Editor {
             self.map.look = None;
         }
         self.skill_rows(ui);
+        self.swipe_rows(ui);
         if let Some(index) = remove_tap {
             self.map.tap.remove(index);
             self.waiting = Waiting::Nothing;
@@ -509,6 +554,36 @@ impl Editor {
                 effects.push(Effect::CloseEditor(None));
             }
         });
+    }
+
+    fn swipe_rows(&mut self, ui: &mut Ui) {
+        let mut remove = None;
+        for (index, swipe) in self.map.swipe.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                let key = short_name(&swipe.key);
+                ui.label(text::swipe_line(key, swipe.from, swipe.to));
+                if ui.small_button(text::REBIND).clicked() {
+                    self.waiting = Waiting::SwipeKey(index);
+                }
+                if ui.small_button(text::REMOVE).clicked() {
+                    remove = Some(index);
+                }
+            });
+            let mut seconds = f64::from(swipe.ms.unwrap_or(KEYMAP_SWIPE_MS)) / 1000.0;
+            let longest = f64::from(KEYMAP_SWIPE_MAX_MS) / 1000.0;
+            let slider =
+                egui::Slider::new(&mut seconds, crate::config::EDITOR_SWIPE_MIN_S..=longest)
+                    .logarithmic(true)
+                    .clamping(egui::SliderClamping::Edits)
+                    .text(text::SWIPE_SECONDS);
+            if ui.add(slider).changed() {
+                swipe.ms = Some((seconds * 1000.0).round() as u32);
+            }
+        }
+        if let Some(index) = remove {
+            self.map.swipe.remove(index);
+            self.waiting = Waiting::Nothing;
+        }
     }
 
     /// The aimed skills and what they share: the cancel key and where the character is.
@@ -703,6 +778,18 @@ impl Editor {
             let center = mark(ui, (SKILL_MARKER_ID, index), &mut skill.at, name);
             painter.circle_stroke(center, skill.radius as f32 * scale, stroke);
         }
+        for (index, swipe) in self.map.swipe.iter_mut().enumerate() {
+            let line = [to_screen(swipe.from), to_screen(swipe.to)];
+            painter.line_segment(line, stroke);
+            let name = short_name(&swipe.key);
+            mark(ui, (SWIPE_FROM_ID, index), &mut swipe.from, name);
+            mark(
+                ui,
+                (SWIPE_TO_ID, index),
+                &mut swipe.to,
+                text::SWIPE_END_MARK,
+            );
+        }
         if let Some(cancel) = self.map.cancel.as_mut() {
             let name = text::cancel_mark(short_name(&cancel.key));
             mark(ui, (CANCEL_MARKER_ID, 0), &mut cancel.at, &name);
@@ -768,6 +855,8 @@ const TAP_MARKER_ID: &str = "keymap editor tap";
 const STICK_MARKER_ID: &str = "keymap editor stick";
 const LOOK_MARKER_ID: &str = "keymap editor look";
 const SKILL_MARKER_ID: &str = "keymap editor skill";
+const SWIPE_FROM_ID: &str = "keymap editor swipe start";
+const SWIPE_TO_ID: &str = "keymap editor swipe end";
 const CANCEL_MARKER_ID: &str = "keymap editor cancel";
 const CHARACTER_MARKER_ID: &str = "keymap editor character";
 
@@ -1179,7 +1268,8 @@ mod tests {
                    [[stick]]\nup = \"KeyW\"\ndown = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\n\
                    center = [220, 520]\nradius = 110\n[[skill]]\nkey = \"KeyQ\"\nat = [960, 620]\n\
                    radius = 90\n[aim]\ncenter = [640, 360]\n[cancel]\nkey = \"KeyX\"\n\
-                   at = [1180, 110]\n";
+                   at = [1180, 110]\n\
+                   [[swipe]]\nkey = \"KeyV\"\nfrom = [880, 200]\nto = [420, 200]\n";
         let mut editor = Editor {
             path: PathBuf::from("MOBA.toml"),
             map: MapFile::parse(map, (1280, 720), None).unwrap(),

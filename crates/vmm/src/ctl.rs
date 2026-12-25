@@ -794,7 +794,7 @@ fn send(device: &InputHandle, events: &[InputEvent]) -> Result<(), String> {
 }
 
 /// A point `step` of `steps` of the way along a line.
-fn along(from: (u32, u32), to: (u32, u32), step: u32, steps: u32) -> (u32, u32) {
+pub(crate) fn along(from: (u32, u32), to: (u32, u32), step: u32, steps: u32) -> (u32, u32) {
     let lerp = |a: u32, b: u32| {
         let moved = (i64::from(b) - i64::from(a)) * i64::from(step) / i64::from(steps);
         (i64::from(a) + moved) as u32

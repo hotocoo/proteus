@@ -589,6 +589,8 @@ pub const EDITOR_MARKER_RGBA: [u8; 4] = [0x18, 0x16, 0x13, 0xd8];
 pub const EDITOR_STICK_RADIUS: u32 = 100;
 /// How far a new aimed skill's finger is dragged from its button, in guest pixels.
 pub const EDITOR_SKILL_RADIUS: u32 = 120;
+/// The quickest swipe the editor's slider offers, in seconds.
+pub const EDITOR_SWIPE_MIN_S: f64 = 0.05;
 /// How far a new camera area reaches from its middle, in guest pixels: room for a long drag.
 pub const EDITOR_LOOK_RADIUS: u32 = 300;
 pub const EDITOR_STICK_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 20..=400;
@@ -784,6 +786,10 @@ pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
 /// finger is still down and up for longer than a frame of a 60 Hz screen each time.
 pub const KEYMAP_REPEAT_RATE: u32 = 10;
 pub const KEYMAP_REPEAT_MAX: u32 = 20;
+/// How long a key's swipe takes when the map does not say, and the longest it may say, in
+/// milliseconds.
+pub const KEYMAP_SWIPE_MS: u32 = 200;
+pub const KEYMAP_SWIPE_MAX_MS: u32 = 5000;
 /// How far from the character the mouse drags an aimed skill's finger its whole radius, as a
 /// share of the screen's short side, unless the map gives a `reach`.
 pub const KEYMAP_AIM_REACH: f64 = 0.4;

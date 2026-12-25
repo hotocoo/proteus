@@ -24,6 +24,12 @@
 //! at = [1200, 500]
 //! keep = true
 //!
+//! [[swipe]]                 # one press draws a finger from one place to another
+//! key = "KeyV"
+//! from = [900, 400]
+//! to = [500, 400]
+//! ms = 200                  # optional: how long it takes, in milliseconds
+//!
 //! [[stick]]                 # four keys push one finger away from a centre
 //! up = "KeyW"
 //! left = "KeyA"
@@ -84,7 +90,8 @@ use toml::Value;
 
 use crate::config::{
     KEYMAP_AIM_REACH, KEYMAP_ANCHOR_ZONES, KEYMAP_CANCEL_HOLD, KEYMAP_HUD_ASPECT,
-    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE, MAX_KMH,
+    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE, KEYMAP_SWIPE_MAX_MS, KEYMAP_SWIPE_MS, MAX_KMH,
+    SWIPE_STEP,
 };
 use crate::copy;
 use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
@@ -159,6 +166,17 @@ struct File {
     skill: Vec<SkillEntry>,
     aim: Option<AimEntry>,
     cancel: Option<CancelEntry>,
+    #[serde(default)]
+    swipe: Vec<SwipeEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwipeEntry {
+    key: String,
+    from: [u32; 2],
+    to: [u32; 2],
+    ms: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -288,6 +306,8 @@ enum Kind {
     Skill { radius: u32 },
     /// Tapping while the key is down: this long down, and as long up.
     Repeat { half: Duration },
+    /// From the tap's place to `to` in `time`, once a press.
+    Swipe { to: (u32, u32), time: Duration },
 }
 
 fn kind(entry: &TapEntry) -> Result<Kind, String> {
@@ -440,6 +460,8 @@ pub struct Mapper {
     due: Vec<Option<Instant>>,
     /// The taps whose finger is theirs but up, between two repeats.
     resting: Vec<bool>,
+    /// When each swipe under way began.
+    since: Vec<Instant>,
     now: Instant,
     aim: AimEntry,
     /// The key that cancels the skills being aimed, and where their fingers go to do it.
@@ -508,7 +530,9 @@ fn each_value(
     map: &mut toml::Table,
     mut act: impl FnMut(&str, &mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    for section in ["tap", "stick", "look", "zoom", "skill", "aim", "cancel"] {
+    for section in [
+        "tap", "stick", "look", "zoom", "skill", "aim", "cancel", "swipe",
+    ] {
         let entries: Vec<&mut Value> = match map.get_mut(section) {
             Some(Value::Array(entries)) => entries.iter_mut().collect(),
             Some(entry) => vec![entry],
@@ -546,7 +570,7 @@ pub fn unfit(map: &mut toml::Table, panel: (u32, u32), logical: Option<(u32, u32
         Ok(())
     };
     let all = each_value(&mut moved, |name, value| match (name, value) {
-        ("at" | "center", value) => inside(value),
+        ("at" | "center" | "from" | "to", value) => inside(value),
         ("then", Value::Array(points)) => points.iter_mut().try_for_each(&inside),
         _ => Ok(()),
     });
@@ -627,7 +651,7 @@ pub fn fit(
     };
     each_value(map, |name, value| {
         match (name, value) {
-            ("at" | "center", value) => point(value)?,
+            ("at" | "center" | "from" | "to", value) => point(value)?,
             ("then", Value::Array(points)) => points.iter_mut().try_for_each(&point)?,
             ("radius" | "spread" | "step" | "reach", Value::Integer(length))
                 if (0..=i64::from(u32::MAX)).contains(length) =>
@@ -721,6 +745,22 @@ impl Mapper {
                 then: Vec::new(),
                 kind: Kind::Skill {
                     radius: entry.radius,
+                },
+            });
+        }
+        for entry in &file.swipe {
+            let ms = entry.ms.unwrap_or(KEYMAP_SWIPE_MS);
+            if !(1..=KEYMAP_SWIPE_MAX_MS).contains(&ms) {
+                return Err(copy::keymap_bad_swipe(KEYMAP_SWIPE_MAX_MS));
+            }
+            taps.push(Tap {
+                key: key(&entry.key, &mut used)?,
+                at: position(entry.from, display)?,
+                pointer: false,
+                then: Vec::new(),
+                kind: Kind::Swipe {
+                    to: position(entry.to, display)?,
+                    time: Duration::from_millis(ms.into()),
                 },
             });
         }
@@ -831,6 +871,7 @@ impl Mapper {
             spare,
             due: vec![None; taps.len()],
             resting: vec![false; taps.len()],
+            since: vec![Instant::now(); taps.len()],
             now: Instant::now(),
             aim,
             cancel,
@@ -1018,12 +1059,13 @@ impl Mapper {
             }
             let drag = match kind {
                 Kind::Skill { radius } => Some(self.aimed((x, y), radius)),
-                Kind::Hold | Kind::Keep | Kind::Repeat { .. } => None,
+                _ => None,
             };
             let tapping = &mut self.tapping[index];
             // A tap that stays down: the next press is its release, and releases are nothing.
             let down = match kind {
-                Kind::Keep if !down => return Some(Vec::new()),
+                // A swipe runs its course, however long the key is down.
+                Kind::Keep | Kind::Swipe { .. } if !down => return Some(Vec::new()),
                 Kind::Keep => tapping.is_none(),
                 _ => down,
             };
@@ -1032,9 +1074,12 @@ impl Mapper {
                 (None, true) => match self.spare.pop() {
                     Some(finger) => {
                         *tapping = Some(finger);
-                        if let Kind::Repeat { half } = kind {
-                            self.due[index] = Some(self.now + half);
-                        }
+                        self.since[index] = self.now;
+                        self.due[index] = match kind {
+                            Kind::Repeat { half } => Some(self.now + half),
+                            Kind::Swipe { .. } => Some(self.now + SWIPE_STEP),
+                            _ => None,
+                        };
                         // Lands on the button, then drags, as a thumb would.
                         let mut touches = vec![Touch::Place { finger, x, y }];
                         if let Some((x, y)) = drag.filter(|to| *to != (x, y)) {
@@ -1187,6 +1232,17 @@ impl Mapper {
                     });
                     // From now, not from when it was due: a late loop must not catch up in a burst.
                     self.due[index] = Some(now + half);
+                }
+                (Kind::Swipe { to, time }, Some(finger)) => {
+                    let gone = now.saturating_duration_since(self.since[index]).min(time);
+                    let ms = |time: Duration| time.as_millis() as u32;
+                    let (x, y) = crate::ctl::along(at, to, ms(gone), ms(time));
+                    touches.push(Touch::Place { finger, x, y });
+                    if gone < time {
+                        self.due[index] = Some(now + SWIPE_STEP);
+                    } else {
+                        touches.extend(self.let_up(index));
+                    }
                 }
                 _ => touches.extend(self.let_up(index)),
             }
@@ -2066,9 +2122,15 @@ mod tests {
             |map| map.key(code("F12"), true).unwrap(),
             |map| map.set_typing(true),
         ];
-        let text = format!("toggle = \"F12\"\n{SKILLS}{REPEAT}{KEEP}");
+        let text = format!("toggle = \"F12\"\n{SKILLS}{REPEAT}{KEEP}{SWIPE}");
         // Held, and held while being cancelled.
-        for keys in [&["KeyQ"][..], &["KeyQ", "KeyX"], &["KeyF"], &["KeyC"]] {
+        for keys in [
+            &["KeyQ"][..],
+            &["KeyQ", "KeyX"],
+            &["KeyF"],
+            &["KeyC"],
+            &["KeyV"],
+        ] {
             for way in ways {
                 let mut map = Mapper::parse(&text, DISPLAY).unwrap();
                 for name in keys {
@@ -2153,5 +2215,31 @@ mod tests {
         assert!(!map.holds(code("KeyC")));
         let both = KEEP.replace("keep = true", "keep = true\nrepeat = true");
         assert!(Mapper::parse(&both, DISPLAY).is_err());
+    }
+
+    const SWIPE: &str = "[[swipe]]\nkey = \"KeyV\"\nfrom = [900, 400]\nto = [500, 200]\nms = 100\n";
+
+    #[test]
+    fn a_swipe_runs_its_course_once_a_press() {
+        let mut map = Mapper::parse(SWIPE, DISPLAY).unwrap();
+        let start = Instant::now();
+        map.tick(start);
+        assert_eq!(map.key(code("KeyV"), true), Some(vec![place(1, 900, 400)]));
+        assert_eq!(map.key(code("KeyV"), false), Some(vec![]));
+        assert_eq!(map.next_due(), Some(start + SWIPE_STEP));
+        assert_eq!(
+            map.tick(start + Duration::from_millis(50)),
+            [place(1, 700, 300)]
+        );
+        assert_eq!(map.key(code("KeyV"), true), Some(vec![]));
+        assert_eq!(
+            map.tick(start + Duration::from_millis(400)),
+            [place(1, 500, 200), Touch::Lift { finger: 1 }]
+        );
+        assert_eq!((map.next_due(), map.holds(code("KeyV"))), (None, false));
+        assert_eq!(map.key(code("KeyV"), false), Some(vec![]));
+        for bad in ["ms = 0", "ms = 60000"] {
+            assert!(Mapper::parse(&SWIPE.replace("ms = 100", bad), DISPLAY).is_err());
+        }
     }
 }

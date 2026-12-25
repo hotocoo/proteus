@@ -35,6 +35,12 @@ key = "KeyC"
 at = [1150, 300]
 keep = true
 
+# One press swipes a finger from one place to another, in `ms` milliseconds (200 when left out).
+[[swipe]]
+key = "KeyV"
+from = [900, 200]
+to = [400, 200]
+
 # Four keys push one finger away from a centre: a virtual joystick.
 [[stick]]
 up = "KeyW"

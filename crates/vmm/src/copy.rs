@@ -313,6 +313,9 @@ pub const KEYMAP_BAD_ZOOM: &str =
 pub fn keymap_bad_repeat(max: u32) -> String {
     format!("key map: repeat has to be between 1 and {max} times a second")
 }
+pub fn keymap_bad_swipe(max: u32) -> String {
+    format!("key map: a swipe's ms has to be between 1 and {max}")
+}
 pub const KEYMAP_PLAIN_TAP_ONLY: &str =
     "key map: a tap that repeats or stays down cannot have `then` or `pointer`";
 pub const KEYMAP_BAD_REACH: &str = "key map: reach has to be above zero";
@@ -1504,6 +1507,17 @@ pub mod gui {
     pub const REPEATS: &str = "Again and again";
     pub const STAYS: &str = "Stays down until pressed again";
     pub const TIMES_A_SECOND: &str = "taps a second";
+    pub const ADD_SWIPE: &str = "Add swipe";
+    pub const CLICK_SWIPE_FROM: &str = "Click where the swipe starts.";
+    pub const CLICK_SWIPE_TO: &str = "Click where the swipe ends.";
+    pub const SWIPE_SECONDS: &str = "seconds it takes";
+    pub const SWIPE_END_MARK: &str = "end";
+    pub fn swipe_line(key: &str, from: [u32; 2], to: [u32; 2]) -> String {
+        format!(
+            "Swipe {key} from {}, {} to {}, {}",
+            from[0], from[1], to[0], to[1]
+        )
+    }
     pub const REBIND: &str = "Key";
     pub const REMOVE: &str = "Remove";
     pub const RADIUS: &str = "radius";
