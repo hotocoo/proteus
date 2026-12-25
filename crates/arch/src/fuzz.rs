@@ -28,7 +28,9 @@ impl Rng {
     }
 
     pub fn bytes(&mut self, most: usize) -> Vec<u8> {
-        (0..self.below(most + 1)).map(|_| self.next() as u8).collect()
+        (0..self.below(most + 1))
+            .map(|_| self.next() as u8)
+            .collect()
     }
 
     /// A number that parsers get wrong more often than others.
@@ -82,7 +84,10 @@ pub fn run(cases: u64, mut case: impl FnMut(&mut Rng)) {
         .ok()
         .and_then(|times| times.parse().ok())
         .unwrap_or(1);
-    let (at, done) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    let (at, done) = (
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let (watched, over) = (Arc::clone(&at), Arc::clone(&done));
     let watchdog = std::thread::spawn(move || {
         let mut before = u64::MAX;
@@ -121,7 +126,15 @@ fn boot_images_give_only_ranges_inside_the_file() {
     boot[40..44].copy_from_slice(&4u32.to_le_bytes());
     let mut vendor = vec![0; bootimg::VENDOR_HEADER_LEN];
     vendor[..8].copy_from_slice(b"VNDRBOOT");
-    for (at, word) in [(8, 4u32), (12, 4096), (24, 900), (2096, 2128), (2100, 80), (2112, 108), (2124, 60)] {
+    for (at, word) in [
+        (8, 4u32),
+        (12, 4096),
+        (24, 900),
+        (2096, 2128),
+        (2100, 80),
+        (2112, 108),
+        (2124, 60),
+    ] {
         vendor[at..at + 4].copy_from_slice(&word.to_le_bytes());
     }
     run(20_000, |rng| {
@@ -140,11 +153,17 @@ fn boot_images_give_only_ranges_inside_the_file() {
 #[test]
 fn ramdisks_that_are_cut_or_changed_are_read_or_refused() {
     let mut archive = cpio::Archive::default();
-    archive.dir("etc").file("etc/fstab", b"a line of it, a line of it");
+    archive
+        .dir("etc")
+        .file("etc/fstab", b"a line of it, a line of it");
     let archive = archive.finish();
     let frame = lz4::stored(&archive);
     // A block with a match, which the writer never makes.
-    let matched = [&[0x02, 0x21, 0x4c, 0x18, 8, 0, 0, 0][..], &[0x4f, b'a', b'b', b'c', b'd', 4, 0, 9]].concat();
+    let matched = [
+        &[0x02, 0x21, 0x4c, 0x18, 8, 0, 0, 0][..],
+        &[0x4f, b'a', b'b', b'c', b'd', 4, 0, 9],
+    ]
+    .concat();
     run(3_000, |rng| {
         let data = rng.bytes(2000);
         assert_eq!(lz4::decompress(&lz4::stored(&data)), Some(data.clone()));
@@ -192,7 +211,12 @@ fn kernels_of_any_shape_are_loaded_or_refused() {
     put(&mut elf, 0x20, &64u64.to_le_bytes());
     put(&mut elf, 0x36, &[56, 0, 1]);
     put(&mut elf, 64, &[1]);
-    for (at, value) in [(0x48, 4096u64), (0x58, 0x10_0000), (0x60, 512), (0x68, 4096)] {
+    for (at, value) in [
+        (0x48, 4096u64),
+        (0x58, 0x10_0000),
+        (0x60, 512),
+        (0x68, 4096),
+    ] {
         put(&mut elf, at, &value.to_le_bytes());
     }
     run(1_000, |rng| {
