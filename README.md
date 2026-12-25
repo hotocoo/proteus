@@ -491,7 +491,9 @@ Honest list, most important first:
 - **No Bluetooth or phone network.** The board has neither, so Bluetooth is switched off at boot.
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
-- **Not yet tried for real:** physical gamepads, one or several, unplugged and plugged back in (the
+- **Not yet tried for real:** key maps' aimed skills, repeats, kept taps, swipes and gamepad
+  sources in a window with a game (unit tests, and their touches replayed into a headless guest
+  with `ctl`); physical gamepads, one or several, unplugged and plugged back in (the
   guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (what it does
   was checked through `proteus ctl ... add`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).
