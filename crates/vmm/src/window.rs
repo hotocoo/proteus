@@ -571,6 +571,8 @@ struct App {
     gaps: crate::usage::FrameGaps,
     /// Holds guest frames to the display's refreshes, while the display's clock runs.
     pacer: Option<crate::pacing::Pacer<HeldFrame>>,
+    /// Frames go up as soon as they can (`--fast-response`).
+    fast_response: bool,
     /// The display's refresh period, in seconds, as last announced.
     refresh_period: f64,
     /// The guest frame the pacer picked for the window frame being drawn.
@@ -1649,7 +1651,7 @@ impl App {
         }
         self.clock = crate::pacing::DisplayClock::start(Arc::clone(&self.notify));
         if self.clock.is_some() {
-            self.pacer = Some(crate::pacing::Pacer::default());
+            self.pacer = Some(crate::pacing::Pacer::new(self.fast_response));
             self.follow_display(&shown.window);
         }
         // Said once: it stops and starts with every pause and every time the window is hidden.
@@ -2294,11 +2296,11 @@ impl WindowLoop {
         self,
         controller: Arc<Controller>,
         guest: (u32, u32),
-        keymap: Option<PathBuf>,
-        profiles: Option<PathBuf>,
-        instance: Option<String>,
-        screen_shape: Option<f32>,
+        config: &crate::config::Config,
     ) -> Result<crate::Exit, VmmError> {
+        let keymap = config.keymap.clone();
+        let profiles = config.keymap_dir.clone();
+        let instance = config.instance.clone();
         guard_quit(&controller);
         let notify = Arc::new(self.notifier());
         let link = self.notifier();
@@ -2340,7 +2342,7 @@ impl WindowLoop {
             shown_part: None,
             space: None,
             logical: None,
-            screen_shape,
+            screen_shape: crate::config::screen_shape(config.screen_shape).flatten(),
             synced: false,
             asking: false,
             // Android may still have a shape from an earlier run; the window finds out once it
@@ -2382,6 +2384,7 @@ impl WindowLoop {
             counted: Instant::now(),
             gaps: crate::usage::FrameGaps::default(),
             pacer: None,
+            fast_response: config.fast_response,
             paced: None,
             queued_serial: 0,
             drawn_serial: 0,

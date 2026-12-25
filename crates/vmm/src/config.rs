@@ -677,6 +677,9 @@ pub const PACING_CLOCK_LOST: Duration = Duration::from_millis(250);
 pub const PACING_CADENCE_FRAMES: usize = 32;
 /// The most display refreshes one guest frame is held for (15 fps on a 120 Hz display).
 pub const PACING_MAX_HOLD: u32 = 8;
+/// Frames that usually come further apart than this are single pictures (a menu, a page turned),
+/// not a rhythm to keep: each is drawn as soon as it can be. Below the slowest games' 20 fps.
+pub const PACING_SLOWEST: Duration = Duration::from_millis(60);
 /// Guest frames the frame length in refreshes is judged from: few, so a change of frame rate
 /// (30 fps loading screens to 60 fps play) is followed within a few frames.
 pub const PACING_HOLD_FRAMES: usize = 8;
@@ -1028,6 +1031,8 @@ pub struct Config {
     /// Have a frame wait for GPU pipelines still being built, rather than leave out what they draw
     /// for a few frames (`ASYNC_PIPELINES_VARIABLE`).
     pub wait_for_shaders: bool,
+    /// Show each frame as soon as it can be, rather than at an even pace (Mac).
+    pub fast_response: bool,
     /// Whether the guest gets a gamepad.
     pub gamepad: GamepadMode,
     /// With `GamepadMode::Always`, how many guest pads there are even with no host pads.
@@ -1072,6 +1077,7 @@ impl Config {
             sync: Vec::new(),
             gpu: false,
             wait_for_shaders: false,
+            fast_response: false,
             gamepad: GamepadMode::Auto,
             gamepads: FORCED_GAMEPADS,
             keymap: None,
@@ -1348,6 +1354,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, ConfigE
             }
             Long("gpu") => config.gpu = true,
             Long("wait-for-shaders") => config.wait_for_shaders = true,
+            Long("fast-response") => config.fast_response = true,
             Long("sync") => config.sync.push(parser.value()?.into()),
             Long("no-gamepad") => config.gamepad = GamepadMode::Never,
             Long("logcat") => config.logcat = Some(parser.value()?.into()),

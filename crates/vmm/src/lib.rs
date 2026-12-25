@@ -244,14 +244,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
             .map_err(VmmError::Thread)?,
         );
         let controller = std::sync::Arc::clone(&session.controller);
-        let shown = window.run(
-            controller,
-            display,
-            config.keymap.clone(),
-            config.keymap_dir.clone(),
-            config.instance.clone(),
-            config::screen_shape(config.screen_shape).flatten(),
-        );
+        let shown = window.run(controller, display, config);
         // However the window ended, the machine does not outlive it.
         session.controller.power.off();
         done.store(true, std::sync::atomic::Ordering::SeqCst);

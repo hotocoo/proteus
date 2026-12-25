@@ -324,6 +324,13 @@ impl Form {
                         }
                     });
                     style::hint(ui, text::FRAME_RATE_HINT);
+                    // Elsewhere frames always go up as they come.
+                    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                        edited |= ui
+                            .checkbox(&mut settings.fast_response, text::FAST_RESPONSE)
+                            .changed();
+                        style::hint(ui, text::FAST_RESPONSE_HINT);
+                    }
                     style::label(ui, text::SCREEN_SHAPE);
                     ui.horizontal_wrapped(|ui| {
                         for (shape, _) in config::SCREEN_SHAPES {

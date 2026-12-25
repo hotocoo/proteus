@@ -120,18 +120,24 @@ fn newest(suffix: &str) -> Result<Package, String> {
     pick(releases, suffix)
 }
 
-/// Of `releases`, the one published last (GitHub lists them by tag text, "alpha.9" before
-/// "alpha.13"), and its package ending in `suffix`.
+/// Of the `releases` with a package ending in `suffix`, the one published last (GitHub lists them
+/// by tag text, "alpha.9" before "alpha.13"), and that package. A new release can be out for a
+/// while before it has every system's package.
 fn pick(releases: Vec<Release>, suffix: &str) -> Result<Package, String> {
-    let release = releases
+    let mut published = releases
         .into_iter()
         .filter(|release| release.published_at.is_some())
+        .peekable();
+    published.peek().ok_or(copy::UPDATE_NO_RELEASE)?;
+    let ours = |asset: &&Asset| asset.name.ends_with(suffix);
+    let release = published
+        .filter(|release| release.assets.iter().any(|asset| ours(&asset)))
         .max_by(|a, b| a.published_at.cmp(&b.published_at))
-        .ok_or(copy::UPDATE_NO_RELEASE)?;
+        .ok_or(copy::UPDATE_NO_ASSET)?;
     let asset = release
         .assets
         .iter()
-        .find(|asset| asset.name.ends_with(suffix))
+        .find(ours)
         .ok_or(copy::UPDATE_NO_ASSET)?;
     let signature_name = format!("{}{SIGNATURE_SUFFIX}", asset.name);
     let signature = release
@@ -704,6 +710,23 @@ mod tests {
         assert_eq!(
             pick(releases, "-windows-x86_64.zip"),
             Err(copy::UPDATE_NO_ASSET.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_newest_release_still_without_this_systems_package_leaves_the_one_before_it() {
+        let listing = r#"[
+            {"tag_name": "v3", "published_at": "2026-03-01T00:00:00Z",
+             "assets": [{"name": "p-macos-arm64-app.zip", "browser_download_url": "https://x/m"}]},
+            {"tag_name": "v2", "published_at": "2026-02-01T00:00:00Z",
+             "assets": [{"name": "p-linux-x86_64.tar.gz", "browser_download_url": "https://x/l"},
+                        {"name": "p-linux-x86_64.tar.gz.sig", "browser_download_url": "https://x/s"}]}
+        ]"#;
+        let releases: Vec<Release> = serde_json::from_str(listing).unwrap();
+        assert_eq!(pick(releases, "-linux-x86_64.tar.gz").unwrap().tag, "v2");
+        assert_eq!(
+            pick(Vec::new(), "-linux-x86_64.tar.gz"),
+            Err(copy::UPDATE_NO_RELEASE.to_owned())
         );
     }
 
