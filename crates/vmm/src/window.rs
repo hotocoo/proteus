@@ -646,6 +646,10 @@ impl App {
 
     /// Gives a key or mouse button to the key map. Returns false if the map has no use for it.
     fn mapped(&mut self, code: u16, down: bool) -> bool {
+        // A frozen guest takes no touch: a press the map remembered would leave it out of step.
+        if down && PAUSE.paused() {
+            return true;
+        }
         // The wheel's finger may still be down from while the map stood aside.
         self.lift_wheel();
         self.tick_map();
@@ -2081,6 +2085,11 @@ impl ApplicationHandler<Notice> for App {
                     self.gui.set_status(copy::gui::COPIED);
                     shown.window.request_redraw();
                 }
+            }
+            // A stick reports far more often than the window needs drawing.
+            Notice::Request(crate::ctl::WindowRequest::Pad(control, value)) => {
+                self.pad(control, value);
+                return;
             }
             Notice::Request(request) => self.request(event_loop, request),
             Notice::Filled { wanted, got } => {

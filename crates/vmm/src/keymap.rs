@@ -1230,11 +1230,12 @@ impl Mapper {
         let radius = f64::from(radius);
         let along = |from: u32, by: f64| (f64::from(from) + by).round().max(0.0) as u32;
         // The gamepad's right stick, while pushed, aims in place of the mouse.
-        let (x, y) = self.axes[Side::Right as usize];
+        let (x, y) = self.pushed(Side::Right);
         if (x, y) != (0.0, 0.0) {
             return (along(at.0, x * radius), along(at.1, y * radius));
         }
-        let Some(mouse) = self.mouse else {
+        // A mouse that is turning the view points nowhere.
+        let Some(mouse) = self.mouse.filter(|_| !self.wants_pointer()) else {
             return at;
         };
         let (left, top, width, height) = self.screen;
@@ -1329,6 +1330,14 @@ impl Mapper {
                 .look
                 .as_ref()
                 .is_some_and(|look| look.pad.is_some() || is_pad_button(look.key))
+            || self
+                .walk
+                .iter()
+                .any(|w| w.keys.iter().any(|&key| is_pad_button(key)))
+            || self
+                .tilt
+                .iter()
+                .any(|t| t.keys.iter().any(|&key| is_pad_button(key)))
     }
 
     /// A gamepad control moved, named and valued as `input::pad_control` has them.
@@ -1380,23 +1389,14 @@ impl Mapper {
         } else {
             axes.1 = value;
         }
-        let (mut x, mut y) = *axes;
-        let length = x.hypot(y);
-        if length < KEYMAP_PAD_DEADZONE {
-            (x, y) = (0.0, 0.0);
-        } else if length > 1.0 {
-            (x, y) = (x / length, y / length);
-        }
-        // The right stick aims the skills being held, and nothing else meanwhile.
-        if side == Side::Right {
+        let (x, y) = self.pushed(side);
+        // A stick let go still releases what it had down before the skill.
+        if side == Side::Right && (x, y) != (0.0, 0.0) {
             let mut aiming = Vec::new();
             for ((tap, finger), due) in self.taps.iter().zip(&self.tapping).zip(&self.due) {
                 if let (Kind::Skill { radius }, &Some(finger), None) = (tap.kind, finger, due) {
-                    // Let back to the middle, the aim stays: stick and button come up together.
-                    if (x, y) != (0.0, 0.0) {
-                        let (x, y) = self.aimed(tap.at, radius);
-                        aiming.push(Touch::Place { finger, x, y });
-                    }
+                    let (x, y) = self.aimed(tap.at, radius);
+                    aiming.push(Touch::Place { finger, x, y });
                 }
             }
             if self.skill_held() {
@@ -1435,6 +1435,17 @@ impl Mapper {
         taps.any(|(tap, finger)| matches!(tap.kind, Kind::Skill { .. }) && finger.is_some())
     }
 
+    /// Where the gamepad's stick is: nothing inside the dead zone, and no further than round.
+    fn pushed(&self, side: Side) -> (f64, f64) {
+        let (x, y) = self.axes[side as usize];
+        let length = x.hypot(y);
+        if length < KEYMAP_PAD_DEADZONE {
+            (0.0, 0.0)
+        } else {
+            (x / length.max(1.0), y / length.max(1.0))
+        }
+    }
+
     /// One step of the view turning as far as the gamepad's stick is pushed.
     fn turn(&mut self) -> Vec<Touch> {
         let side = self
@@ -1444,7 +1455,7 @@ impl Mapper {
         let Some((side, radius)) = side else {
             return Vec::new();
         };
-        let (x, y) = self.axes[side as usize];
+        let (x, y) = self.pushed(side);
         self.turning = Some(self.now + KEYMAP_PAD_LOOK_STEP);
         // The right stick is aiming a skill: the view waits.
         if side == Side::Right && self.skill_held() {
@@ -2526,5 +2537,28 @@ mod tests {
         assert_eq!(map.pad("ry", -1.0), [place(1, 1000, 400)]);
         assert!(map.pad("ry", 0.0).is_empty());
         assert_eq!(map.pad("r1", 0.0), [Touch::Lift { finger: 1 }]);
+    }
+
+    #[test]
+    fn a_stick_let_go_while_a_skill_is_held_still_lifts_its_finger() {
+        let text = format!("{PAD}{}", SKILLS.replace("KeyQ", "PadR1"));
+        let mut map = Mapper::parse(&text, DISPLAY).unwrap();
+        let start = Instant::now();
+        map.tick(start);
+        map.pad("rx", 1.0);
+        map.tick(start + KEYMAP_PAD_LOOK_STEP);
+        let look = map.look.as_ref().unwrap().finger;
+        map.pad("r1", 1.0);
+        assert_eq!(map.pad("rx", 0.0), [Touch::Lift { finger: look }]);
+        assert_eq!(map.next_due(), None);
+        map.pad("r1", 0.0);
+    }
+
+    #[test]
+    fn a_mouse_that_turns_the_view_aims_nothing() {
+        let text = format!("{SKILLS}[look]\ncenter = [300, 300]\nradius = 100\nstart = true\n");
+        let mut map = Mapper::parse(&text, DISPLAY).unwrap();
+        map.point((1200.0, 360.0), SCREEN);
+        assert_eq!(map.key(code("KeyQ"), true).unwrap().len(), 1);
     }
 }

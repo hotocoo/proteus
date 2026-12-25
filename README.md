@@ -492,8 +492,8 @@ Honest list, most important first:
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
 - **Not yet tried for real:** key maps' aimed skills, repeats, kept taps, swipes and gamepad
-  sources in a window with a game (unit tests, and their touches replayed into a headless guest
-  with `ctl`); physical gamepads, one or several, unplugged and plugged back in (the
+  sources in a window with a game (unit tests; the touches of skills, cancel, repeat, kept taps
+  and swipes, not of gamepad sources, were also replayed into a headless guest with `ctl`); physical gamepads, one or several, unplugged and plugged back in (the
   guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (what it does
   was checked through `proteus ctl ... add`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).
