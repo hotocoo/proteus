@@ -41,6 +41,14 @@ key = "KeyV"
 from = [900, 200]
 to = [400, 200]
 
+# Gamepad buttons work as keys ("PadA", "PadB", "PadX", "PadY", "PadL1", "PadR1", "PadL2", "PadR2",
+# "PadUp", "PadDown", "PadLeft", "PadRight", ...). A stick can be a gamepad's stick instead of four
+# keys: replace them with `pad = "left"`; `pad = "right"` in [look] makes that stick turn the view.
+# While a map names any of these, the gamepad goes to the map and not to Android's gamepad.
+[[tap]]
+key = "PadA"
+at = [1050, 620]
+
 # Four keys push one finger away from a centre: a virtual joystick.
 [[stick]]
 up = "KeyW"

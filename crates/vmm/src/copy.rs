@@ -316,6 +316,9 @@ pub fn keymap_bad_repeat(max: u32) -> String {
 pub fn keymap_bad_swipe(max: u32) -> String {
     format!("key map: a swipe's ms has to be between 1 and {max}")
 }
+pub const KEYMAP_PAD_TOGGLE: &str = "key map: `toggle` cannot be a gamepad button";
+pub const KEYMAP_STICK_TWICE: &str =
+    "key map: a stick is either four keys or a gamepad's stick (`pad`), not both";
 pub const KEYMAP_PLAIN_TAP_ONLY: &str =
     "key map: a tap that repeats or stays down cannot have `then` or `pointer`";
 pub const KEYMAP_BAD_REACH: &str = "key map: reach has to be above zero";
@@ -1454,8 +1457,8 @@ pub mod gui {
         "Open the game first (its own map is made), or choose a map file in the Key map panel.";
     pub const KEYMAP_TURN_SCREEN: &str =
         "This key map is for the screen held the other way. Turn the screen to edit it.";
-    pub const KEYMAP_EDIT_HINT: &str = "Add a control, click where it goes on the screen, then press its key or mouse \
-         button. Drag any marker to move it.";
+    pub const KEYMAP_EDIT_HINT: &str = "Add a control, click where it goes on the screen, then press its key, mouse \
+         button or gamepad button. Drag any marker to move it.";
     pub const CLICK_PLACE: &str = "Click on the screen where it goes.";
     pub const PRESS_KEY: &str = "Press the key for it.";
     pub const STICK_WAYS: [&str; 4] = ["up", "down", "left", "right"];
@@ -1517,6 +1520,15 @@ pub mod gui {
             "Swipe {key} from {}, {} to {}, {}",
             from[0], from[1], to[0], to[1]
         )
+    }
+    pub const FOUR_KEYS: &str = "Four keys";
+    pub const LEFT_STICK: &str = "Gamepad's left stick";
+    pub const RIGHT_STICK: &str = "Gamepad's right stick";
+    pub const PAD_TURNS: &str = "Gamepad's right stick turns it too";
+    pub const LEFT_STICK_MARK: &str = "L stick";
+    pub const RIGHT_STICK_MARK: &str = "R stick";
+    pub fn pad_stick_line(center: [u32; 2]) -> String {
+        format!("Stick at {}, {}", center[0], center[1])
     }
     pub const REBIND: &str = "Key";
     pub const REMOVE: &str = "Remove";

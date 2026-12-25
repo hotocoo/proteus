@@ -383,9 +383,43 @@ pub fn key_code(name: &str) -> Option<u16> {
     found.map(|(_, code)| *code)
 }
 
-/// The code of the key or mouse button with this name, for key maps.
+/// A host gamepad's buttons as a key map names them, by the codes the guest's pad has for them
+/// (the direction pad's are `BTN_DPAD_UP` and on, which the guest's pad reports as a hat).
+const PAD_BUTTON_NAMES: [(&str, u16); 17] = [
+    ("PadA", 0x130),
+    ("PadB", 0x131),
+    ("PadX", 0x133),
+    ("PadY", 0x134),
+    ("PadL1", 0x136),
+    ("PadR1", 0x137),
+    ("PadL2", 0x138),
+    ("PadR2", 0x139),
+    ("PadSelect", 0x13a),
+    ("PadStart", 0x13b),
+    ("PadMode", 0x13c),
+    ("PadThumbL", 0x13d),
+    ("PadThumbR", 0x13e),
+    ("PadUp", 0x220),
+    ("PadDown", 0x221),
+    ("PadLeft", 0x222),
+    ("PadRight", 0x223),
+];
+
+/// Whether `code` is one of a gamepad's buttons.
+pub fn is_pad_button(code: u16) -> bool {
+    PAD_BUTTON_NAMES.iter().any(|(_, known)| *known == code)
+}
+
+/// The name a key map knows this gamepad button by.
+pub fn pad_button_name(code: u16) -> Option<&'static str> {
+    let found = PAD_BUTTON_NAMES.iter().find(|(_, known)| *known == code);
+    found.map(|(name, _)| *name)
+}
+
+/// The code of the key, mouse button or gamepad button with this name, for key maps.
 pub fn key_or_button_code(name: &str) -> Option<u16> {
-    let found = BUTTON_NAMES.iter().find(|(known, _)| *known == name);
+    let mut buttons = BUTTON_NAMES.iter().chain(&PAD_BUTTON_NAMES);
+    let found = buttons.find(|(known, _)| *known == name);
     found.map(|(_, code)| *code).or_else(|| key_code(name))
 }
 

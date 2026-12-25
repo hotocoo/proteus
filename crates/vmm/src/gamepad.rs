@@ -280,6 +280,11 @@ impl HostPads {
                     show(&seats, seat);
                     let held = held.entry(event.id).or_default();
                     for command in forward(held, seat, event.event) {
+                        if let Command::Pad { control, value, .. } = command
+                            && controller.pad_to_map(control.name, value)
+                        {
+                            continue;
+                        }
                         if let Err(why) = controller.execute(&command) {
                             log::debug!("{}", copy::window_input_dropped(&why));
                         }

@@ -26,10 +26,17 @@ pub struct TapEntry {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StickEntry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub up: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub down: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub left: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub right: String,
+    /// A gamepad's stick ("left" or "right") instead of the four keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<String>,
     pub center: [u32; 2],
     pub radius: u32,
 }
@@ -495,17 +502,45 @@ impl Editor {
         let mut remove_stick = None;
         for (index, stick) in self.map.stick.iter_mut().enumerate() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(text::stick_line(
-                    [&stick.up, &stick.down, &stick.left, &stick.right].map(|key| short_name(key)),
-                    stick.center,
-                ));
-                if ui.small_button(text::REBIND).clicked() {
+                let keys = stick.pad.is_none();
+                ui.label(if keys {
+                    text::stick_line(
+                        [&stick.up, &stick.down, &stick.left, &stick.right]
+                            .map(|key| short_name(key)),
+                        stick.center,
+                    )
+                } else {
+                    text::pad_stick_line(stick.center)
+                });
+                if keys && ui.small_button(text::REBIND).clicked() {
                     self.waiting = Waiting::StickKey(index, 0);
                 }
                 if ui.small_button(text::REMOVE).clicked() {
                     remove_stick = Some(index);
                 }
             });
+            let was = stick.pad.clone();
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut stick.pad, None, text::FOUR_KEYS);
+                for (side, name) in [("left", text::LEFT_STICK), ("right", text::RIGHT_STICK)] {
+                    ui.radio_value(&mut stick.pad, Some(side.to_owned()), name);
+                }
+            });
+            if stick.pad != was {
+                if stick.pad.is_some() {
+                    for key in [
+                        &mut stick.up,
+                        &mut stick.down,
+                        &mut stick.left,
+                        &mut stick.right,
+                    ] {
+                        key.clear();
+                    }
+                    self.waiting = Waiting::Nothing;
+                } else if was.is_some() {
+                    self.waiting = Waiting::StickKey(index, 0);
+                }
+            }
             ui.add(
                 egui::Slider::new(&mut stick.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
                     // A map converted from another screen may be outside the range: keep it.
@@ -519,6 +554,14 @@ impl Editor {
                 ui.label(text::look_line(look.center));
                 remove_look = ui.small_button(text::REMOVE).clicked();
             });
+            let mut turns = look.rest.contains_key("pad");
+            if ui.checkbox(&mut turns, text::PAD_TURNS).changed() {
+                if turns {
+                    look.rest.insert("pad".to_owned(), "right".into());
+                } else {
+                    look.rest.remove("pad");
+                }
+            }
             ui.add(
                 egui::Slider::new(&mut look.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
                     // A map converted from another screen may be outside the range: keep it.
@@ -574,6 +617,7 @@ impl Editor {
             let slider =
                 egui::Slider::new(&mut seconds, crate::config::EDITOR_SWIPE_MIN_S..=longest)
                     .logarithmic(true)
+                    .max_decimals(2)
                     .clamping(egui::SliderClamping::Edits)
                     .text(text::SWIPE_SECONDS);
             if ui.add(slider).changed() {
@@ -723,6 +767,16 @@ impl Editor {
             let reach = stick.radius as f32 * scale;
             painter.circle_stroke(center, reach, stroke);
             painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
+            if let Some(side) = &stick.pad {
+                let name = if side == "left" {
+                    text::LEFT_STICK_MARK
+                } else {
+                    text::RIGHT_STICK_MARK
+                };
+                let under = center + egui::vec2(0.0, reach);
+                painter.text(under, egui::Align2::CENTER_CENTER, name, label.clone(), ink);
+                continue;
+            }
             // The four keys where the finger goes for each: up, down, left, right.
             let ways = [
                 (&stick.up, egui::vec2(0.0, -reach)),
@@ -1264,6 +1318,7 @@ mod tests {
     #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
     fn review_the_key_map_editor() {
         let map = "size = [1280, 720]\n[[tap]]\nkey = \"Space\"\nat = [1160, 640]\n\
+                   [[stick]]\npad = \"right\"\ncenter = [500, 560]\nradius = 80\n\
                    [[tap]]\nkey = \"KeyF\"\nat = [1060, 640]\nrepeat = 10\n\
                    [[stick]]\nup = \"KeyW\"\ndown = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\n\
                    center = [220, 520]\nradius = 110\n[[skill]]\nkey = \"KeyQ\"\nat = [960, 620]\n\

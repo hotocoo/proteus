@@ -669,6 +669,68 @@ impl App {
         next.map(|due| Instant::now() + due.saturating_duration_since(now))
     }
 
+    /// A gamepad control, while the gamepads are the key map's: to the editor waiting for a
+    /// button, else to the map.
+    fn pad(&mut self, control: &str, value: f64) {
+        if let Some(editor) = self.editor.as_mut() {
+            let code = crate::input::pad_control(control).map(|control| control.code);
+            // The direction pad is a hat: the way it went names the button.
+            let name = match control {
+                "hatx" if value < 0.0 => Some("PadLeft"),
+                "hatx" if value > 0.0 => Some("PadRight"),
+                "haty" if value < 0.0 => Some("PadUp"),
+                "haty" if value > 0.0 => Some("PadDown"),
+                _ => code
+                    .filter(|_| value != 0.0)
+                    .and_then(crate::input::pad_button_name),
+            };
+            if let Some(name) = name.filter(|_| editor.wants_key()) {
+                editor.key(name);
+                if let Some(shown) = &self.shown {
+                    shown.window.request_redraw();
+                }
+            }
+            return;
+        }
+        self.tick_map();
+        let touches = self.mapper.as_mut().map(|map| map.pad(control, value));
+        if let Some(touches) = touches {
+            self.apply(&touches);
+            self.sync_pointer();
+        }
+    }
+
+    /// Gives the host's gamepads to the key map while it reads them and can act, and back to
+    /// Android otherwise, letting go on the side that loses them.
+    fn sync_pads(&mut self) {
+        let wanted = self.focused
+            && !self.occluded
+            && !PAUSE.paused()
+            && (self.editor.as_ref().is_some_and(Editor::wants_key)
+                || self
+                    .mapper
+                    .as_ref()
+                    .is_some_and(|map| map.active() && map.uses_pad()));
+        if wanted == self.controller.pads_mapped.swap(wanted, Ordering::SeqCst) {
+            return;
+        }
+        if wanted {
+            // What Android's gamepad has down stays down otherwise: its release goes to the map.
+            for (pad, there) in self.controller.pads_present().into_iter().enumerate() {
+                for control in crate::input::PAD_CONTROLS.into_iter().filter(|_| there) {
+                    self.send(Command::Pad {
+                        pad,
+                        control,
+                        value: 0.0,
+                    });
+                }
+            }
+        } else if let Some(map) = self.mapper.as_mut() {
+            let touches = map.release();
+            self.apply(&touches);
+        }
+    }
+
     /// Tells the key map where the pointer is, for the skills it aims: in the picture's pixels,
     /// past its edges too.
     fn aim(&mut self) {
@@ -1395,6 +1457,7 @@ impl App {
                     shown.window.request_redraw();
                 }
             }
+            WindowRequest::Pad(control, value) => self.pad(control, value),
             WindowRequest::Shot(path, reply) => match self.shown.as_mut() {
                 Some(shown) => {
                     shown.painter.capture(move |image| {
@@ -2051,6 +2114,7 @@ impl ApplicationHandler<Notice> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_pads();
         if self.shown.is_some() && self.counted.elapsed() >= crate::config::FRAME_RATE_PERIOD {
             self.count();
         }

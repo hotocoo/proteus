@@ -885,6 +885,8 @@ fn follow(target: &Path, lines: &mpsc::Receiver<String>, waiting: &AtomicUsize) 
 pub enum WindowRequest {
     /// The guest was paused or resumed.
     PauseChanged,
+    /// A host gamepad's control moved while the key map reads the gamepads.
+    Pad(&'static str, f64),
     Shot(PathBuf, mpsc::Sender<Result<(), String>>),
     Click {
         x: f64,
@@ -922,6 +924,8 @@ pub struct Controller {
     pub gamepads: Option<[InputHandle; MAX_GAMEPADS]>,
     /// How many of `gamepads` the guest has; set when the machine is built.
     pub pads_attached: AtomicUsize,
+    /// Whether the window's key map is reading the host's gamepads in Android's place.
+    pub pads_mapped: AtomicBool,
     pub screen: Option<Arc<Screen>>,
     /// Makes videos of `screen` with the guest's sound.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1011,6 +1015,19 @@ impl Controller {
         {
             log::warn!("{}", copy::setup_failed(&err));
         }
+    }
+
+    /// Gives a host gamepad's event to the window's key map, if it is reading them.
+    pub(crate) fn pad_to_map(&self, control: &'static str, value: f64) -> bool {
+        if !self.pads_mapped.load(Ordering::SeqCst) {
+            return false;
+        }
+        let window = lock(&self.window);
+        let Some(send) = window.as_ref() else {
+            return false;
+        };
+        send(WindowRequest::Pad(control, value));
+        true
     }
 
     /// Has the window, if there is one, show whether the guest is paused.

@@ -790,6 +790,12 @@ pub const KEYMAP_REPEAT_MAX: u32 = 20;
 /// milliseconds.
 pub const KEYMAP_SWIPE_MS: u32 = 200;
 pub const KEYMAP_SWIPE_MAX_MS: u32 = 5000;
+/// How far a gamepad's stick has to be pushed for a key map to act on it, of its full reach.
+pub const KEYMAP_PAD_DEADZONE: f64 = 0.2;
+/// A gamepad's stick fully over drags the view this many times its circle's radius a second, in
+/// steps this far apart.
+pub const KEYMAP_PAD_LOOK_SPEED: f64 = 2.0;
+pub const KEYMAP_PAD_LOOK_STEP: Duration = Duration::from_millis(16);
 /// How far from the character the mouse drags an aimed skill's finger its whole radius, as a
 /// share of the screen's short side, unless the map gives a `reach`.
 pub const KEYMAP_AIM_REACH: f64 = 0.4;

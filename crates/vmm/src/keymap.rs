@@ -38,6 +38,12 @@
 //! center = [200, 550]
 //! radius = 100
 //!
+//! # Gamepad buttons are keys too: "PadA", "PadB", "PadX", "PadY", "PadL1", "PadR1", "PadL2",
+//! # "PadR2", "PadSelect", "PadStart", "PadMode", "PadThumbL", "PadThumbR", "PadUp", "PadDown",
+//! # "PadLeft", "PadRight". A `[[stick]]` can be a gamepad's stick instead of four keys
+//! # (`pad = "left"`), and `[look]` takes `pad = "right"` so that stick turns the view too. While
+//! # a map names any of these, the gamepad is the map's and Android's own gamepad is left alone.
+//!
 //! [look]                    # a key hands the mouse to a finger that drags the view around
 //! key = "Backquote"         # optional: Left Alt (Option) when left out, as in every map
 //! center = [900, 300]
@@ -90,11 +96,11 @@ use toml::Value;
 
 use crate::config::{
     KEYMAP_AIM_REACH, KEYMAP_ANCHOR_ZONES, KEYMAP_CANCEL_HOLD, KEYMAP_HUD_ASPECT,
-    KEYMAP_REPEAT_MAX, KEYMAP_REPEAT_RATE, KEYMAP_SWIPE_MAX_MS, KEYMAP_SWIPE_MS, MAX_KMH,
-    SWIPE_STEP,
+    KEYMAP_PAD_DEADZONE, KEYMAP_PAD_LOOK_SPEED, KEYMAP_PAD_LOOK_STEP, KEYMAP_REPEAT_MAX,
+    KEYMAP_REPEAT_RATE, KEYMAP_SWIPE_MAX_MS, KEYMAP_SWIPE_MS, MAX_KMH, SWIPE_STEP,
 };
 use crate::copy;
-use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
+use crate::input::{TOUCH_SLOTS, button_code, is_pad_button, key_or_button_code, pad_control};
 use crate::orientation::any_way_up;
 
 /// Fingers the map may use. The first one is the mouse's and the last one the control socket's.
@@ -256,10 +262,16 @@ enum Repeat {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StickEntry {
+    #[serde(default)]
     up: String,
+    #[serde(default)]
     down: String,
+    #[serde(default)]
     left: String,
+    #[serde(default)]
     right: String,
+    /// A gamepad's stick instead of the four keys.
+    pad: Option<Side>,
     center: [u32; 2],
     radius: u32,
 }
@@ -278,6 +290,15 @@ struct LookEntry {
     /// The key frees the pointer only while it is held, instead of switching.
     #[serde(default)]
     hold: bool,
+    /// A gamepad's stick that turns the view too.
+    pad: Option<Side>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Side {
+    Left,
+    Right,
 }
 
 /// Whether `code` is a mouse button rather than a key.
@@ -332,8 +353,11 @@ fn kind(entry: &TapEntry) -> Result<Kind, String> {
 }
 
 struct Stick {
-    /// Up, down, left, right.
+    /// Up, down, left, right; all zero (no key) for a gamepad's stick.
     keys: [u16; 4],
+    pad: Option<Side>,
+    /// Whether the gamepad's stick has the finger down.
+    pushed: bool,
     held: [bool; 4],
     center: (u32, u32),
     radius: u32,
@@ -351,6 +375,7 @@ struct Look {
     hold: bool,
     /// Whether the key is down and so frees the pointer (`hold`).
     held: bool,
+    pad: Option<Side>,
     /// Whether a menu key freed the pointer (rather than the look key).
     menu: bool,
     /// Where the finger is, once it is down; it goes down with the mouse's first move.
@@ -462,6 +487,12 @@ pub struct Mapper {
     resting: Vec<bool>,
     /// When each swipe under way began.
     since: Vec<Instant>,
+    /// The gamepad's sticks as last told, left and right, each axis -1 to 1.
+    axes: [(f64, f64); 2],
+    /// When the gamepad's stick next turns the view.
+    turning: Option<Instant>,
+    /// The gamepad's buttons the map was last told are down.
+    pad_down: Vec<u16>,
     now: Instant,
     aim: AimEntry,
     /// The key that cancels the skills being aimed, and where their fingers go to do it.
@@ -723,6 +754,10 @@ impl Mapper {
         let mut finger = || fingers.next().ok_or(copy::KEYMAP_TOO_MANY.to_owned());
         let toggle = file.toggle.as_deref().map(|name| key(name, &mut used));
         let toggle = toggle.transpose()?;
+        // A map switched off hands the gamepad to Android, which would keep the way back on.
+        if toggle.is_some_and(is_pad_button) {
+            return Err(copy::KEYMAP_PAD_TOGGLE.to_owned());
+        }
         let mut taps = Vec::new();
         for entry in &file.tap {
             taps.push(Tap {
@@ -778,8 +813,15 @@ impl Mapper {
         let mut sticks = Vec::new();
         for entry in &file.stick {
             let names = [&entry.up, &entry.down, &entry.left, &entry.right];
+            let keys = match entry.pad {
+                Some(_) if names.iter().all(|name| name.is_empty()) => [0; 4],
+                Some(_) => return Err(copy::KEYMAP_STICK_TWICE.to_owned()),
+                None => four_keys(names, &mut used)?,
+            };
             sticks.push(Stick {
-                keys: four_keys(names, &mut used)?,
+                keys,
+                pad: entry.pad,
+                pushed: false,
                 held: [false; 4],
                 center: circle(entry.center, entry.radius, display)?,
                 radius: entry.radius,
@@ -804,6 +846,7 @@ impl Mapper {
                     on: entry.start,
                     hold: entry.hold,
                     held: false,
+                    pad: entry.pad,
                     menu: false,
                     at: None,
                 })
@@ -872,6 +915,9 @@ impl Mapper {
             due: vec![None; taps.len()],
             resting: vec![false; taps.len()],
             since: vec![Instant::now(); taps.len()],
+            axes: [(0.0, 0.0); 2],
+            turning: None,
+            pad_down: Vec::new(),
             now: Instant::now(),
             aim,
             cancel,
@@ -978,11 +1024,15 @@ impl Mapper {
 
     /// Lifts every finger the map has down. A key still held presses again only once let go.
     pub fn lift_fingers(&mut self) -> Vec<Touch> {
+        self.axes = [(0.0, 0.0); 2];
+        self.turning = None;
+        self.pad_down.clear();
         let mut touches: Vec<Touch> = (0..self.taps.len())
             .filter_map(|index| self.let_up(index))
             .collect();
         for stick in &mut self.sticks {
-            if std::mem::take(&mut stick.held).contains(&true) {
+            let held = std::mem::take(&mut stick.held).contains(&true);
+            if std::mem::take(&mut stick.pushed) || held {
                 touches.push(Touch::Lift {
                     finger: stick.finger,
                 });
@@ -1177,6 +1227,13 @@ impl Mapper {
     /// Where the finger of the skill button at `at` belongs for where the pointer is: the way
     /// from the character to the pointer, as far as the pointer is, up to `radius`.
     fn aimed(&self, at: (u32, u32), radius: u32) -> (u32, u32) {
+        let radius = f64::from(radius);
+        let along = |from: u32, by: f64| (f64::from(from) + by).round().max(0.0) as u32;
+        // The gamepad's right stick, while pushed, aims in place of the mouse.
+        let (x, y) = self.axes[Side::Right as usize];
+        if (x, y) != (0.0, 0.0) {
+            return (along(at.0, x * radius), along(at.1, y * radius));
+        }
         let Some(mouse) = self.mouse else {
             return at;
         };
@@ -1191,10 +1248,8 @@ impl Mapper {
             f64::from,
         );
         let (dx, dy) = (mouse.0 - center.0, mouse.1 - center.1);
-        let radius = f64::from(radius);
         let scale = radius / reach.max(dx.hypot(dy));
-        let along = |from: u32, by: f64| (f64::from(from) + by * scale).round().max(0.0) as u32;
-        (along(at.0, dx), along(at.1, dy))
+        (along(at.0, dx * scale), along(at.1, dy * scale))
     }
 
     /// Drags every skill being aimed to the cancel place; `tick` lifts them once the game has
@@ -1215,6 +1270,9 @@ impl Mapper {
     pub fn tick(&mut self, now: Instant) -> Vec<Touch> {
         self.now = now;
         let mut touches = Vec::new();
+        if self.turning.is_some_and(|due| due <= now) {
+            touches.extend(self.turn());
+        }
         for index in 0..self.taps.len() {
             if self.due[index].is_none_or(|due| due > now) {
                 continue;
@@ -1251,7 +1309,149 @@ impl Mapper {
     }
 
     pub fn next_due(&self) -> Option<Instant> {
-        self.due.iter().flatten().min().copied()
+        self.due
+            .iter()
+            .chain([&self.turning])
+            .flatten()
+            .min()
+            .copied()
+    }
+
+    /// Whether the map reads a gamepad.
+    pub fn uses_pad(&self) -> bool {
+        self.taps.iter().any(|tap| is_pad_button(tap.key))
+            || self.cancel.is_some_and(|(key, _)| is_pad_button(key))
+            || self
+                .sticks
+                .iter()
+                .any(|s| s.pad.is_some() || s.keys.iter().any(|&key| is_pad_button(key)))
+            || self
+                .look
+                .as_ref()
+                .is_some_and(|look| look.pad.is_some() || is_pad_button(look.key))
+    }
+
+    /// A gamepad control moved, named and valued as `input::pad_control` has them.
+    pub fn pad(&mut self, name: &str, value: f64) -> Vec<Touch> {
+        let button = |name| key_or_button_code(name).unwrap_or_default();
+        match name {
+            "lx" => self.axis(Side::Left, value, true),
+            "ly" => self.axis(Side::Left, value, false),
+            "rx" => self.axis(Side::Right, value, true),
+            "ry" => self.axis(Side::Right, value, false),
+            "hatx" => {
+                let mut touches = self.pad_button(button("PadLeft"), value < 0.0);
+                touches.extend(self.pad_button(button("PadRight"), value > 0.0));
+                touches
+            }
+            "haty" => {
+                let mut touches = self.pad_button(button("PadUp"), value < 0.0);
+                touches.extend(self.pad_button(button("PadDown"), value > 0.0));
+                touches
+            }
+            // How far a trigger is pulled: its press comes as `l2` or `r2`.
+            "lt" | "rt" => Vec::new(),
+            name => pad_control(name).map_or_else(Vec::new, |control| {
+                self.pad_button(control.code, value != 0.0)
+            }),
+        }
+    }
+
+    /// `key`, for a gamepad's button, told only when it changes.
+    fn pad_button(&mut self, code: u16, down: bool) -> Vec<Touch> {
+        if self.pad_down.contains(&code) == down {
+            return Vec::new();
+        }
+        if down {
+            self.pad_down.push(code);
+        } else {
+            self.pad_down.retain(|&held| held != code);
+        }
+        self.key(code, down).unwrap_or_default()
+    }
+
+    fn axis(&mut self, side: Side, value: f64, across: bool) -> Vec<Touch> {
+        if !self.active() {
+            return Vec::new();
+        }
+        let axes = &mut self.axes[side as usize];
+        if across {
+            axes.0 = value;
+        } else {
+            axes.1 = value;
+        }
+        let (mut x, mut y) = *axes;
+        let length = x.hypot(y);
+        if length < KEYMAP_PAD_DEADZONE {
+            (x, y) = (0.0, 0.0);
+        } else if length > 1.0 {
+            (x, y) = (x / length, y / length);
+        }
+        // The right stick aims the skills being held, and nothing else meanwhile.
+        if side == Side::Right {
+            let mut aiming = Vec::new();
+            for ((tap, finger), due) in self.taps.iter().zip(&self.tapping).zip(&self.due) {
+                if let (Kind::Skill { radius }, &Some(finger), None) = (tap.kind, finger, due) {
+                    // Let back to the middle, the aim stays: stick and button come up together.
+                    if (x, y) != (0.0, 0.0) {
+                        let (x, y) = self.aimed(tap.at, radius);
+                        aiming.push(Touch::Place { finger, x, y });
+                    }
+                }
+            }
+            if self.skill_held() {
+                return aiming;
+            }
+        }
+        let mut touches = Vec::new();
+        for stick in self.sticks.iter_mut().filter(|s| s.pad == Some(side)) {
+            touches.extend(stick.push(x, y));
+        }
+        if self
+            .look
+            .as_ref()
+            .is_some_and(|look| look.pad == Some(side))
+        {
+            if (x, y) == (0.0, 0.0) {
+                self.turning = None;
+                // With the mouse steering too, the finger is the mouse's to keep.
+                if let Some(look) = &mut self.look
+                    && !look.on
+                    && look.at.take().is_some()
+                {
+                    touches.push(Touch::Lift {
+                        finger: look.finger,
+                    });
+                }
+            } else if self.turning.is_none() {
+                self.turning = Some(self.now + KEYMAP_PAD_LOOK_STEP);
+            }
+        }
+        touches
+    }
+
+    fn skill_held(&self) -> bool {
+        let mut taps = self.taps.iter().zip(&self.tapping);
+        taps.any(|(tap, finger)| matches!(tap.kind, Kind::Skill { .. }) && finger.is_some())
+    }
+
+    /// One step of the view turning as far as the gamepad's stick is pushed.
+    fn turn(&mut self) -> Vec<Touch> {
+        let side = self
+            .look
+            .as_ref()
+            .and_then(|look| Some((look.pad?, look.radius)));
+        let Some((side, radius)) = side else {
+            return Vec::new();
+        };
+        let (x, y) = self.axes[side as usize];
+        self.turning = Some(self.now + KEYMAP_PAD_LOOK_STEP);
+        // The right stick is aiming a skill: the view waits.
+        if side == Side::Right && self.skill_held() {
+            return Vec::new();
+        }
+        let by = f64::from(radius) * KEYMAP_PAD_LOOK_SPEED * KEYMAP_PAD_LOOK_STEP.as_secs_f64();
+        self.drag(x * by, y * by)
     }
 
     /// Lifts the finger of the tap at `index`, if it is down, gives it back and ends what was
@@ -1266,11 +1466,15 @@ impl Mapper {
 
     /// The mouse moved by this much while it belongs to the map.
     pub fn pointer(&mut self, dx: f64, dy: f64) -> Vec<Touch> {
-        let Some(look) = self
-            .look
-            .as_mut()
-            .filter(|look| look.on && self.enabled && !self.typing)
-        else {
+        if !self.wants_pointer() {
+            return Vec::new();
+        }
+        self.drag(dx, dy)
+    }
+
+    /// Drags the view's finger by this much.
+    fn drag(&mut self, dx: f64, dy: f64) -> Vec<Touch> {
+        let Some(look) = self.look.as_mut() else {
             return Vec::new();
         };
         let center = (f64::from(look.center.0), f64::from(look.center.1));
@@ -1355,6 +1559,34 @@ impl Zoom {
 }
 
 impl Stick {
+    /// The finger follows the gamepad's stick, at `x`, `y` of its reach.
+    fn push(&mut self, x: f64, y: f64) -> Vec<Touch> {
+        let finger = self.finger;
+        if (x, y) == (0.0, 0.0) {
+            return std::mem::take(&mut self.pushed)
+                .then_some(Touch::Lift { finger })
+                .into_iter()
+                .collect();
+        }
+        let out =
+            |from: u32, by: f64| (f64::from(from) + by * f64::from(self.radius)).round() as u32;
+        let (center_x, center_y) = self.center;
+        let target = Touch::Place {
+            finger,
+            x: out(center_x, x),
+            y: out(center_y, y),
+        };
+        if std::mem::replace(&mut self.pushed, true) {
+            return vec![target];
+        }
+        let land = Touch::Place {
+            finger,
+            x: center_x,
+            y: center_y,
+        };
+        vec![land, target]
+    }
+
     /// Where the finger goes for the keys that are held, or `None` if none is (or they cancel out).
     fn target(&self) -> Option<(u32, u32)> {
         let [up, down, left, right] = self.held.map(i32::from);
@@ -2241,5 +2473,58 @@ mod tests {
         for bad in ["ms = 0", "ms = 60000"] {
             assert!(Mapper::parse(&SWIPE.replace("ms = 100", bad), DISPLAY).is_err());
         }
+    }
+
+    const PAD: &str = "[[tap]]\nkey = \"PadA\"\nat = [1100, 600]\n\
+                       [[tap]]\nkey = \"PadUp\"\nat = [40, 40]\n\
+                       [[stick]]\npad = \"left\"\ncenter = [200, 550]\nradius = 100\n\
+                       [look]\ncenter = [900, 300]\nradius = 200\npad = \"right\"\n";
+
+    #[test]
+    fn a_gamepads_buttons_and_sticks_are_fingers_until_let_go() {
+        let mut map = Mapper::parse(PAD, DISPLAY).unwrap();
+        assert!(map.uses_pad() && !Mapper::parse(REPEAT, DISPLAY).unwrap().uses_pad());
+        let start = Instant::now();
+        map.tick(start);
+        assert_eq!(map.pad("a", 1.0), [place(1, 1100, 600)]);
+        assert!(map.pad("a", 1.0).is_empty());
+        assert_eq!(map.pad("a", 0.0), [Touch::Lift { finger: 1 }]);
+        assert_eq!(map.pad("haty", -1.0), [place(1, 40, 40)]);
+        assert_eq!(map.pad("haty", 0.0), [Touch::Lift { finger: 1 }]);
+        assert!(map.pad("lx", 0.1).is_empty(), "inside the dead zone");
+        let stick = map.sticks[0].finger;
+        assert_eq!(
+            map.pad("lx", 1.0),
+            [place(stick, 200, 550), place(stick, 300, 550)]
+        );
+        assert_eq!(map.pad("lx", 0.0), [Touch::Lift { finger: stick }]);
+        // The right stick keeps turning the view while it is held over.
+        assert!(map.pad("rx", 1.0).is_empty());
+        assert!(!map.tick(start + KEYMAP_PAD_LOOK_STEP).is_empty());
+        assert_eq!(map.next_due(), Some(start + 2 * KEYMAP_PAD_LOOK_STEP));
+        let look = map.look.as_ref().unwrap().finger;
+        assert_eq!(map.pad("rx", 0.0), [Touch::Lift { finger: look }]);
+        assert_eq!(map.next_due(), None);
+        // Every way of letting go.
+        map.pad("a", 1.0);
+        map.pad("lx", 1.0);
+        map.pad("rx", 1.0);
+        map.tick(start + 3 * KEYMAP_PAD_LOOK_STEP);
+        map.tick(start + 4 * KEYMAP_PAD_LOOK_STEP);
+        assert_eq!(map.release().len(), 3);
+        assert_eq!(map.next_due(), None);
+        assert!(map.pad("a", 0.0).is_empty());
+        let both = PAD.replace("pad = \"left\"", "pad = \"left\"\nup = \"KeyW\"");
+        assert!(Mapper::parse(&both, DISPLAY).is_err());
+    }
+
+    #[test]
+    fn a_gamepads_right_stick_aims_a_held_skill() {
+        let text = SKILLS.replace("KeyQ", "PadR1");
+        let mut map = Mapper::parse(&text, DISPLAY).unwrap();
+        assert_eq!(map.pad("r1", 1.0), [place(1, 1000, 500)]);
+        assert_eq!(map.pad("ry", -1.0), [place(1, 1000, 400)]);
+        assert!(map.pad("ry", 0.0).is_empty());
+        assert_eq!(map.pad("r1", 0.0), [Touch::Lift { finger: 1 }]);
     }
 }

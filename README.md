@@ -274,7 +274,11 @@ while the pointer is free; with a camera map that holds the mouse, a skill is ca
 A tap can instead **repeat** while its key is held (10 times a second unless the map says, at most
 20), or **stay down** from one press to the next (auto-run, crouch), and a key can **swipe** from
 one place to another in a set time. Leaving the window, pausing,
-turning the screen or switching the map lifts it, as it does every finger of the map. An older Proteus refuses a map that has a kind of control it does not know.
+turning the screen or switching the map lifts it, as it does every finger of the map. A **gamepad** can feed a map, for games that only know touch: its buttons work as keys do, its
+sticks as a stick or to turn the view (the right one also aims a held skill). While such a map is
+on, and its window is in front, the gamepad belongs to the map and Android's gamepad is left alone;
+Android still sees one plugged in. Tried with unit tests only, not with a real gamepad.
+An older Proteus refuses a map that has a kind of control it does not know.
 
 To have the map follow the app in front, put maps in a folder named after the apps' package names
 (`com.example.game.toml`), optionally with a `default.toml` for every other app, and start with
