@@ -171,6 +171,7 @@ fn run(config: &config::Config, started: Instant) -> Result<Exit, VmmError> {
                     data: android.data.clone(),
                     wanted_data: android.userdata_bytes,
                     microphone: config.microphone && config.sound,
+                    refresh_hz: config.refresh_hz,
                     // A blocklist can stop Android's own test of the internet, so none is made.
                     check_network: config
                         .net

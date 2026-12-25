@@ -19,9 +19,9 @@ use crate::config::{
     AUDIO_HAL_SETTLE, BOOT_SLOW, BUNDLED_APPS_DIR, CACHE_TRIM_PERIOD, CACHE_TRIM_SHARE,
     GROW_BOOT_DIR, GROW_BOOT_RC, GROW_BOOT_SCRIPT, GROW_BOOT_TARGET, GROW_BOOT_TOOL, GROW_HOOK_DIR,
     GROW_HOOK_GUEST, GROW_LOG_GUEST, GROW_LOG_LINES, GROW_MIN_BLOCKS, GROW_SCRIPT_GUEST, GROW_TOOL,
-    GROW_TOOL_GUEST, HOST_DISK_LOW_BYTES, INSTALLED_APPS_FILE, NO_NETWORK_CHECKS, SETUP_POLL,
-    SETUP_TIMEOUT, SHADER_CACHE_BYTES, STORAGE_LOW_BYTES, STORAGE_LOW_PERCENT, SWAP_PARTITION,
-    ZRAM_WRITEBACK_PERIOD,
+    GROW_TOOL_GUEST, GUEST_APP_FRAME, GUEST_COMPOSE_MARGIN, HOST_DISK_LOW_BYTES,
+    INSTALLED_APPS_FILE, NO_NETWORK_CHECKS, SETUP_POLL, SETUP_TIMEOUT, SHADER_CACHE_BYTES,
+    STORAGE_LOW_BYTES, STORAGE_LOW_PERCENT, SWAP_PARTITION, ZRAM_WRITEBACK_PERIOD,
 };
 use crate::copy;
 use crate::ctl::Controller;
@@ -421,6 +421,31 @@ const ANGLE_NO_EVENTS: &str = "su 0 setprop debug.angle.feature_overrides_disabl
 /// set, the cap a game gets on coming to the front is none. This is the switch Developer options
 /// calls "Disable game default frame rate"; it lasts until the guest restarts.
 const GAME_FULL_RATE: &str = "su 0 setprop debug.graphics.game_default_frame_rate.disabled true";
+/// Properties Android reads as it starts, before it draws anything. Only a debuggable image has it.
+const LOCAL_PROPERTIES: &str = "/data/local.prop";
+/// The first line of the ones written here; a file without it is the user's own.
+const OUR_PROPERTIES: &str =
+    "# Written by Proteus at every start; remove this line to keep changes.";
+
+/// Has Android put the screen together `GUEST_APP_FRAME` after it woke the app, from the next start
+/// on. Its default leaves an app two refreshes at 120 Hz, or one at 60 Hz, however soon it is done.
+fn frame_timing(refresh_hz: u32) -> String {
+    let app = GUEST_APP_FRAME.as_nanos();
+    let compose = std::time::Duration::from_secs(1) / refresh_hz.max(1);
+    let compose = compose.saturating_sub(GUEST_COMPOSE_MARGIN).as_nanos();
+    let mut lines = "\"debug.sf.use_phase_offsets_as_durations=1\"".to_owned();
+    for when in ["late", "early", "earlyGl"] {
+        lines.push_str(&format!(
+            " \"debug.sf.{when}.app.duration={app}\" \"debug.sf.{when}.sf.duration={compose}\""
+        ));
+    }
+    format!(
+        "su 0 sh -c 'f={LOCAL_PROPERTIES}; [ -e $f ] && ! grep -qxF \"{OUR_PROPERTIES}\" $f && exit; \
+         printf \"%s\\n\" \"{OUR_PROPERTIES}\" {lines} > $f.new && chmod 644 $f.new && \
+         if cmp -s $f.new $f; then rm $f.new; else mv $f.new $f; fi'"
+    )
+}
+
 /// Has the guest hand back free memory in pieces as small as 16 KiB (order 2, one Mac page)
 /// rather than 2 MiB. Free memory in a running game is fragmented: at 2 MiB none was reported,
 /// and at 128 KiB (order 5) about 600 MB of a 4 GB guest's free memory stayed counted against
@@ -498,6 +523,8 @@ pub struct Options {
     /// The size, in bytes, its data partition is set to.
     pub wanted_data: u64,
     pub microphone: bool,
+    /// Frames per second the guest's display runs at.
+    pub refresh_hz: u32,
     /// Whether to notice that Android has no internet.
     pub check_network: bool,
 }
@@ -929,6 +956,7 @@ fn set_up(port: u16, options: &Options) {
     let shader_cache = shader_cache();
     let zram_setup = zram_setup();
     let vulkan_fence_fix = vulkan_fence_fix();
+    let frame_timing = frame_timing(options.refresh_hz);
     let mut steps = vec![
         &vulkan_fence_fix,
         DIRTY_LIMITS,
@@ -937,6 +965,7 @@ fn set_up(port: u16, options: &Options) {
         &shader_cache,
         ANGLE_NO_EVENTS,
         GAME_FULL_RATE,
+        &frame_timing,
         DISK_QUEUES,
         REPORT_SMALL_FREES,
         &zram_setup,
@@ -1009,6 +1038,37 @@ fn install_bundled(port: u16, apps: &Path, data: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn frame_timing_follows_the_refresh_rate_and_leaves_a_users_own_file() {
+        let (slow, fast) = (frame_timing(60), frame_timing(120));
+        assert!(slow.contains("debug.sf.late.app.duration=8000000"));
+        assert!(slow.contains("debug.sf.early.sf.duration=15666666"));
+        assert!(fast.contains("debug.sf.earlyGl.sf.duration=7333333"));
+        // Run for real by a shell, on a file of this test's own.
+        let file = std::env::temp_dir().join(format!("proteus-local-{}.prop", std::process::id()));
+        let run = |command: &str| {
+            let script = command
+                .strip_prefix("su 0 sh -c '")
+                .and_then(|rest| rest.strip_suffix('\''))
+                .unwrap()
+                .replace(LOCAL_PROPERTIES, &file.to_string_lossy());
+            let mut shell = std::process::Command::new("sh");
+            assert!(shell.args(["-c", &script]).status().is_ok());
+        };
+        let _ = std::fs::remove_file(&file);
+        run(&slow);
+        let read = || std::fs::read_to_string(&file).unwrap();
+        assert_eq!(read().lines().next(), Some(OUR_PROPERTIES));
+        assert_eq!(read().lines().count(), 8);
+        run(&fast);
+        assert!(read().contains("7333333") && !read().contains("15666666"));
+        std::fs::write(&file, "debug.mine=1\n").unwrap();
+        run(&slow);
+        assert_eq!(read(), "debug.mine=1\n");
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn zram_writes_back_to_its_own_partition_never_a_file_on_data() {

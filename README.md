@@ -45,10 +45,12 @@ to what the Mac can spare), **Balanced** or **Low-end**.
   a game: a game's own frame cap, its 90/120 fps options, and your Mac's screen (60 Hz on most
   displays without ProMotion) still decide what you see. Existing instances keep 60 Hz until you
   pick a rate (or Quick setup, Gaming) and restart them.
-- **Input lag, measured from a touch to the screen** on an M4 Max with a 60 Hz display: about 30 ms
-  with Android at 120 Hz and 40 to 45 ms at 60 Hz, of which Android itself takes 14 to 21 and 25 to
-  35 ms. A frame waits a little on purpose, so that one Android finishes late does not show as a
-  hitch. Measured with single touches that Android's own touch overlay answers, not in a game.
+- **Input lag, measured from a touch to the screen** on an M4 Max with a 60 Hz display: about 34 to
+  38 ms with Android at 120 Hz and 40 to 44 ms at 60 Hz, about half of it Android's own. Android is
+  told to put the screen together 8 ms after waking an app instead of up to 17 (written at every
+  start, in effect from the next one). A frame waits a little on purpose, so that one Android
+  finishes late does not show as a hitch. Measured with single touches that Android's own touch
+  overlay answers, not in a game.
 - **FPS counter** at the top of the toolbar: frames Android showed in the last second.
 - **Any window shape, no black bars.** Drag the window to any size or shape: once you let go, Android
   is told the new shape and lays itself out to fill it, at the screen's full sharpness. Portrait

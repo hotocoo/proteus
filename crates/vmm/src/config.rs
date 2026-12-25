@@ -896,6 +896,13 @@ pub const VM_ACTIVITY_OPTIONS: u64 = 0x00EF_FFFF | 0xFF_0000_0000;
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the restarted audio service is given to start (init waits about 5 s), how much longer
 /// it must stay up to count, and how long the whole of that step may take.
+/// How long Android gives an app to draw a frame before it puts the screen together. Left alone it
+/// is 15 to 17 ms, and a frame done sooner waits it out. At 8 ms Android is done 6 to 13 ms sooner
+/// after a touch, and apps that need longer than that miss no more refreshes than before
+/// (docs/measurements.md).
+pub const GUEST_APP_FRAME: Duration = Duration::from_millis(8);
+/// How much short of a whole refresh Android's own part takes, as it has it by itself.
+pub const GUEST_COMPOSE_MARGIN: Duration = Duration::from_millis(1);
 pub const AUDIO_HAL_RESTART: Duration = Duration::from_secs(8);
 pub const AUDIO_HAL_SETTLE: Duration = Duration::from_secs(4);
 pub const AUDIO_HAL_FIX_TIMEOUT: Duration = Duration::from_secs(30);
