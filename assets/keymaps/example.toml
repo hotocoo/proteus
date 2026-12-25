@@ -29,6 +29,12 @@ key = "KeyF"
 at = [1150, 500]
 repeat = true
 
+# One press puts the finger down, the next lifts it: auto-run, crouch, aim.
+[[tap]]
+key = "KeyC"
+at = [1150, 300]
+keep = true
+
 # Four keys push one finger away from a centre: a virtual joystick.
 [[stick]]
 up = "KeyW"

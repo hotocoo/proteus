@@ -19,6 +19,11 @@
 //! at = [1200, 600]
 //! repeat = 10               # times a second, or `true` for the usual rate
 //!
+//! [[tap]]                   # one press puts the finger down, the next lifts it (auto-run)
+//! key = "KeyC"
+//! at = [1200, 500]
+//! keep = true
+//!
 //! [[stick]]                 # four keys push one finger away from a centre
 //! up = "KeyW"
 //! left = "KeyA"
@@ -218,6 +223,8 @@ struct TapEntry {
     #[serde(default)]
     then: Vec<[u32; 2]>,
     repeat: Option<Repeat>,
+    #[serde(default)]
+    keep: bool,
 }
 
 /// `repeat = true` for the usual rate, or the rate itself.
@@ -275,6 +282,8 @@ struct Tap {
 enum Kind {
     /// Down while the key is.
     Hold,
+    /// Down from one press to the next.
+    Keep,
     /// Down on a skill's button while the key is, dragged the way the mouse points.
     Skill { radius: u32 },
     /// Tapping while the key is down: this long down, and as long up.
@@ -283,15 +292,19 @@ enum Kind {
 
 fn kind(entry: &TapEntry) -> Result<Kind, String> {
     let rate = match entry.repeat {
-        None | Some(Repeat::Usual(false)) => return Ok(Kind::Hold),
-        Some(Repeat::Usual(true)) => KEYMAP_REPEAT_RATE,
-        Some(Repeat::Rate(rate)) => rate,
+        None | Some(Repeat::Usual(false)) => None,
+        Some(Repeat::Usual(true)) => Some(KEYMAP_REPEAT_RATE),
+        Some(Repeat::Rate(rate)) => Some(rate),
+    };
+    let plain = rate.is_none() && !entry.keep;
+    if !plain && (entry.pointer || !entry.then.is_empty() || (rate.is_some() && entry.keep)) {
+        return Err(copy::KEYMAP_PLAIN_TAP_ONLY.to_owned());
+    }
+    let Some(rate) = rate else {
+        return Ok(if entry.keep { Kind::Keep } else { Kind::Hold });
     };
     if !(1..=KEYMAP_REPEAT_MAX).contains(&rate) {
         return Err(copy::keymap_bad_repeat(KEYMAP_REPEAT_MAX));
-    }
-    if entry.pointer || !entry.then.is_empty() {
-        return Err(copy::KEYMAP_PLAIN_TAP_ONLY.to_owned());
     }
     Ok(Kind::Repeat {
         half: Duration::from_secs(1) / (2 * rate),
@@ -1005,9 +1018,15 @@ impl Mapper {
             }
             let drag = match kind {
                 Kind::Skill { radius } => Some(self.aimed((x, y), radius)),
-                Kind::Hold | Kind::Repeat { .. } => None,
+                Kind::Hold | Kind::Keep | Kind::Repeat { .. } => None,
             };
             let tapping = &mut self.tapping[index];
+            // A tap that stays down: the next press is its release, and releases are nothing.
+            let down = match kind {
+                Kind::Keep if !down => return Some(Vec::new()),
+                Kind::Keep => tapping.is_none(),
+                _ => down,
+            };
             return Some(match (*tapping, down) {
                 // With every finger busy the press is dropped, and so is its release.
                 (None, true) => match self.spare.pop() {
@@ -2047,9 +2066,9 @@ mod tests {
             |map| map.key(code("F12"), true).unwrap(),
             |map| map.set_typing(true),
         ];
-        let text = format!("toggle = \"F12\"\n{SKILLS}{REPEAT}");
+        let text = format!("toggle = \"F12\"\n{SKILLS}{REPEAT}{KEEP}");
         // Held, and held while being cancelled.
-        for keys in [&["KeyQ"][..], &["KeyQ", "KeyX"], &["KeyF"]] {
+        for keys in [&["KeyQ"][..], &["KeyQ", "KeyX"], &["KeyF"], &["KeyC"]] {
             for way in ways {
                 let mut map = Mapper::parse(&text, DISPLAY).unwrap();
                 for name in keys {
@@ -2116,5 +2135,23 @@ mod tests {
             let text = REPEAT.replace("repeat = 10", bad);
             assert!(Mapper::parse(&text, DISPLAY).is_err(), "{bad}");
         }
+    }
+
+    const KEEP: &str = "[[tap]]\nkey = \"KeyC\"\nat = [1200, 500]\nkeep = true\n";
+
+    #[test]
+    fn a_kept_tap_goes_down_on_one_press_and_up_on_the_next() {
+        let mut map = Mapper::parse(KEEP, DISPLAY).unwrap();
+        assert_eq!(map.key(code("KeyC"), true), Some(vec![place(1, 1200, 500)]));
+        assert_eq!(map.key(code("KeyC"), false), Some(vec![]));
+        assert!(map.holds(code("KeyC")));
+        assert_eq!(
+            map.key(code("KeyC"), true),
+            Some(vec![Touch::Lift { finger: 1 }])
+        );
+        assert_eq!(map.key(code("KeyC"), false), Some(vec![]));
+        assert!(!map.holds(code("KeyC")));
+        let both = KEEP.replace("keep = true", "keep = true\nrepeat = true");
+        assert!(Mapper::parse(&both, DISPLAY).is_err());
     }
 }

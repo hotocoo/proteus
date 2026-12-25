@@ -1502,6 +1502,7 @@ pub mod gui {
     }
     pub const HELD: &str = "Held";
     pub const REPEATS: &str = "Again and again";
+    pub const STAYS: &str = "Stays down until pressed again";
     pub const TIMES_A_SECOND: &str = "taps a second";
     pub const REBIND: &str = "Key";
     pub const REMOVE: &str = "Remove";

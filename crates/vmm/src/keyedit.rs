@@ -720,7 +720,9 @@ fn tap_way(ui: &mut Ui, rest: &mut toml::Table) {
         return;
     }
     let repeats = |value: &toml::Value| value.as_bool() != Some(false);
-    let was = if rest.get("repeat").is_some_and(repeats) {
+    let was = if rest.get("keep").and_then(toml::Value::as_bool) == Some(true) {
+        TapWay::Stays
+    } else if rest.get("repeat").is_some_and(repeats) {
         TapWay::Repeat
     } else {
         TapWay::Held
@@ -729,9 +731,14 @@ fn tap_way(ui: &mut Ui, rest: &mut toml::Table) {
     ui.horizontal_wrapped(|ui| {
         ui.radio_value(&mut way, TapWay::Held, text::HELD);
         ui.radio_value(&mut way, TapWay::Repeat, text::REPEATS);
+        ui.radio_value(&mut way, TapWay::Stays, text::STAYS);
     });
     if way != was {
         rest.remove("repeat");
+        rest.remove("keep");
+        if way == TapWay::Stays {
+            rest.insert("keep".to_owned(), true.into());
+        }
         if way == TapWay::Repeat {
             rest.insert("repeat".to_owned(), i64::from(KEYMAP_REPEAT_RATE).into());
         }
@@ -753,6 +760,7 @@ fn tap_way(ui: &mut Ui, rest: &mut toml::Table) {
 enum TapWay {
     Held,
     Repeat,
+    Stays,
 }
 
 const OVERLAY_ID: &str = "keymap editor overlay";
