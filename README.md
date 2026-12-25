@@ -267,6 +267,12 @@ four keys, and a "look" mode in which the mouse drags the view. `assets/keymaps/
 the format; copy it, put your game's button positions in, and start with `--keymap <file>`. Keys the
 map does not use still reach Android as a keyboard.
 
+An **aimed skill** (MOBA games) holds a finger on the skill's button while its key is down and drags
+it the way the mouse points from your character (the middle of the screen unless set); letting go
+casts, and a cancel key drags it to the game's cancel place first. It reads the pointer, so it aims
+while the pointer is free; with a camera map that holds the mouse, a skill is cast without a drag.
+An older Proteus refuses a map that has a kind of control it does not know.
+
 To have the map follow the app in front, put maps in a folder named after the apps' package names
 (`com.example.game.toml`), optionally with a `default.toml` for every other app, and start with
 `--keymap-dir <folder>`. The emulator checks which app is in front once a second.

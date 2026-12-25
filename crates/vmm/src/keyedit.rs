@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use egui::{Color32, Pos2, Rect, Stroke, Ui};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{EDITOR_LOOK_RADIUS, EDITOR_MARKER_RADIUS, EDITOR_STICK_RADIUS};
+use crate::config::{
+    EDITOR_LOOK_RADIUS, EDITOR_MARKER_RADIUS, EDITOR_SKILL_RADIUS, EDITOR_STICK_RADIUS,
+};
 use crate::copy::gui as text;
 use crate::gui::Effect;
 
@@ -41,6 +43,29 @@ pub struct LookEntry {
     pub rest: toml::Table,
 }
 
+/// An aimed skill: its button, and how far from it the finger is dragged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SkillEntry {
+    pub key: String,
+    pub at: [u32; 2],
+    pub radius: u32,
+}
+
+/// Where the character is, for aiming; the middle of the screen when not said.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AimEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<[u32; 2]>,
+    #[serde(flatten)]
+    pub rest: toml::Table,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CancelEntry {
+    pub key: String,
+    pub at: [u32; 2],
+}
+
 /// A key map as a file: what the editor shows, and the rest kept as it was.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MapFile {
@@ -51,6 +76,12 @@ pub struct MapFile {
     /// The camera the mouse turns; `None` for a map without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<LookEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill: Vec<SkillEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<AimEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<CancelEntry>,
     #[serde(flatten)]
     pub rest: toml::Table,
 }
@@ -79,6 +110,9 @@ impl MapFile {
         !self.tap.is_empty()
             || !self.stick.is_empty()
             || self.look.is_some()
+            || !self.skill.is_empty()
+            || self.aim.is_some()
+            || self.cancel.is_some()
             || self.rest.contains_key("zoom")
     }
 
@@ -88,6 +122,13 @@ impl MapFile {
         self.tap.iter().all(|tap| on(&tap.at))
             && self.stick.iter().all(|stick| on(&stick.center))
             && self.look.iter().all(|look| on(&look.center))
+            && self.skill.iter().all(|skill| on(&skill.at))
+            && self
+                .aim
+                .iter()
+                .filter_map(|aim| aim.center.as_ref())
+                .all(on)
+            && self.cancel.iter().all(|cancel| on(&cancel.at))
     }
 
     /// The screen the positions are of, if the map says.
@@ -127,6 +168,11 @@ enum Waiting {
     StickKey(usize, usize),
     /// Where the camera's finger drags from.
     LookPlace,
+    SkillPlace,
+    SkillKey(usize),
+    CancelPlace,
+    CancelKey,
+    CharacterPlace,
 }
 
 pub struct Editor {
@@ -221,7 +267,10 @@ impl Editor {
 
     /// Whether the next key press is for the editor.
     pub fn wants_key(&self) -> bool {
-        matches!(self.waiting, Waiting::TapKey(_) | Waiting::StickKey(..))
+        matches!(
+            self.waiting,
+            Waiting::TapKey(_) | Waiting::StickKey(..) | Waiting::SkillKey(_) | Waiting::CancelKey
+        )
     }
 
     /// A key, by the window system's name for it.
@@ -247,6 +296,18 @@ impl Editor {
                 } else {
                     Waiting::Nothing
                 };
+            }
+            Waiting::SkillKey(index) => {
+                if let Some(skill) = self.map.skill.get_mut(index) {
+                    skill.key = name.to_owned();
+                }
+                self.waiting = Waiting::Nothing;
+            }
+            Waiting::CancelKey => {
+                if let Some(cancel) = self.map.cancel.as_mut() {
+                    cancel.key = name.to_owned();
+                }
+                self.waiting = Waiting::Nothing;
             }
             _ => {}
         }
@@ -282,6 +343,25 @@ impl Editor {
                 });
                 self.waiting = Waiting::Nothing;
             }
+            Waiting::SkillPlace => {
+                self.map.skill.push(SkillEntry {
+                    key: String::new(),
+                    at,
+                    radius: EDITOR_SKILL_RADIUS,
+                });
+                self.waiting = Waiting::SkillKey(self.map.skill.len() - 1);
+            }
+            Waiting::CancelPlace => {
+                self.map.cancel = Some(CancelEntry {
+                    key: String::new(),
+                    at,
+                });
+                self.waiting = Waiting::CancelKey;
+            }
+            Waiting::CharacterPlace => {
+                self.map.aim.get_or_insert_default().center = Some(at);
+                self.waiting = Waiting::Nothing;
+            }
             _ => {}
         }
     }
@@ -295,7 +375,11 @@ impl Editor {
             Waiting::Nothing => text::KEYMAP_EDIT_HINT.to_owned(),
             Waiting::TapPlace | Waiting::StickPlace => text::CLICK_PLACE.to_owned(),
             Waiting::LookPlace => text::CLICK_LOOK.to_owned(),
-            Waiting::TapKey(_) => text::PRESS_KEY.to_owned(),
+            Waiting::TapKey(_) | Waiting::SkillKey(_) => text::PRESS_KEY.to_owned(),
+            Waiting::SkillPlace => text::CLICK_SKILL.to_owned(),
+            Waiting::CancelPlace => text::CLICK_CANCEL.to_owned(),
+            Waiting::CancelKey => text::PRESS_CANCEL.to_owned(),
+            Waiting::CharacterPlace => text::CLICK_CHARACTER.to_owned(),
             Waiting::StickKey(_, way) => text::press_way(text::STICK_WAYS[way]),
         }
     }
@@ -345,12 +429,15 @@ impl Editor {
             if self.map.look.is_none() && ui.button(text::ADD_LOOK).clicked() {
                 self.waiting = Waiting::LookPlace;
             }
+            if ui.button(text::ADD_SKILL).clicked() {
+                self.waiting = Waiting::SkillPlace;
+            }
         });
         ui.separator();
         let mut remove_tap = None;
         for (index, tap) in self.map.tap.iter().enumerate() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(text::tap_line(&tap.key, tap.at));
+                ui.label(text::tap_line(short_name(&tap.key), tap.at));
                 if ui.small_button(text::REBIND).clicked() {
                     self.waiting = Waiting::TapKey(index);
                 }
@@ -363,7 +450,7 @@ impl Editor {
         for (index, stick) in self.map.stick.iter_mut().enumerate() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(text::stick_line(
-                    [&stick.up, &stick.down, &stick.left, &stick.right],
+                    [&stick.up, &stick.down, &stick.left, &stick.right].map(|key| short_name(key)),
                     stick.center,
                 ));
                 if ui.small_button(text::REBIND).clicked() {
@@ -396,6 +483,7 @@ impl Editor {
         if remove_look {
             self.map.look = None;
         }
+        self.skill_rows(ui);
         if let Some(index) = remove_tap {
             self.map.tap.remove(index);
             self.waiting = Waiting::Nothing;
@@ -417,6 +505,66 @@ impl Editor {
             }
             if ui.button(text::DISCARD).clicked() {
                 effects.push(Effect::CloseEditor(None));
+            }
+        });
+    }
+
+    /// The aimed skills and what they share: the cancel key and where the character is.
+    fn skill_rows(&mut self, ui: &mut Ui) {
+        if self.map.skill.is_empty() && self.map.cancel.is_none() {
+            return;
+        }
+        let mut remove = None;
+        for (index, skill) in self.map.skill.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(text::skill_line(short_name(&skill.key), skill.at));
+                if ui.small_button(text::REBIND).clicked() {
+                    self.waiting = Waiting::SkillKey(index);
+                }
+                if ui.small_button(text::REMOVE).clicked() {
+                    remove = Some(index);
+                }
+            });
+            ui.add(
+                egui::Slider::new(&mut skill.radius, crate::config::EDITOR_STICK_RADIUS_RANGE)
+                    .clamping(egui::SliderClamping::Edits)
+                    .text(text::DRAG_REACH),
+            );
+        }
+        if let Some(index) = remove {
+            self.map.skill.remove(index);
+            self.waiting = Waiting::Nothing;
+        }
+        let mut remove_cancel = false;
+        ui.horizontal_wrapped(|ui| match &self.map.cancel {
+            Some(cancel) => {
+                ui.label(text::cancel_line(short_name(&cancel.key), cancel.at));
+                if ui.small_button(text::REBIND).clicked() {
+                    self.waiting = Waiting::CancelKey;
+                }
+                remove_cancel = ui.small_button(text::REMOVE).clicked();
+            }
+            None => {
+                if ui.button(text::ADD_CANCEL).clicked() {
+                    self.waiting = Waiting::CancelPlace;
+                }
+            }
+        });
+        if remove_cancel {
+            self.map.cancel = None;
+            self.waiting = Waiting::Nothing;
+        }
+        let center = self.map.aim.as_ref().and_then(|aim| aim.center);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text::character_line(center));
+            if ui.small_button(text::SET_CHARACTER).clicked() {
+                self.waiting = Waiting::CharacterPlace;
+            }
+            if center.is_some()
+                && ui.small_button(text::USE_MIDDLE).clicked()
+                && let Some(aim) = self.map.aim.as_mut()
+            {
+                aim.center = None;
             }
         });
     }
@@ -535,6 +683,31 @@ impl Editor {
                 ink,
             );
         }
+        let mark = |ui: &mut Ui, id, at: &mut [u32; 2], name: &str| {
+            drag_marker(ui, id, at, rect, scale, shown);
+            let center = to_screen(*at);
+            painter.circle(center, EDITOR_MARKER_RADIUS, marker, stroke);
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                name,
+                label.clone(),
+                ink,
+            );
+            center
+        };
+        for (index, skill) in self.map.skill.iter_mut().enumerate() {
+            let name = short_name(&skill.key);
+            let center = mark(ui, (SKILL_MARKER_ID, index), &mut skill.at, name);
+            painter.circle_stroke(center, skill.radius as f32 * scale, stroke);
+        }
+        if let Some(cancel) = self.map.cancel.as_mut() {
+            let name = text::cancel_mark(short_name(&cancel.key));
+            mark(ui, (CANCEL_MARKER_ID, 0), &mut cancel.at, &name);
+        }
+        if let Some(at) = self.map.aim.as_mut().and_then(|aim| aim.center.as_mut()) {
+            mark(ui, (CHARACTER_MARKER_ID, 0), at, text::CHARACTER_MARK);
+        }
     }
 }
 
@@ -542,6 +715,9 @@ const OVERLAY_ID: &str = "keymap editor overlay";
 const TAP_MARKER_ID: &str = "keymap editor tap";
 const STICK_MARKER_ID: &str = "keymap editor stick";
 const LOOK_MARKER_ID: &str = "keymap editor look";
+const SKILL_MARKER_ID: &str = "keymap editor skill";
+const CANCEL_MARKER_ID: &str = "keymap editor cancel";
+const CHARACTER_MARKER_ID: &str = "keymap editor character";
 
 /// Lets a marker at `at` (upright guest pixels) be dragged anywhere on the picture shown in
 /// `rect`, `scale` points a pixel.
@@ -939,6 +1115,57 @@ mod tests {
             harness.run();
             assert_eq!(harness.state().map.tap.len(), 1);
             assert_eq!(harness.state().map.size(), Some(picture));
+        }
+    }
+
+    /// Every kind of control, for a person to look at: the panel beside a stand-in picture.
+    #[test]
+    #[ignore = "renders review images; needs a GPU and PROTEUS_UI_REVIEW"]
+    fn review_the_key_map_editor() {
+        let map = "size = [1280, 720]\n[[tap]]\nkey = \"Space\"\nat = [1160, 640]\n\
+                   [[stick]]\nup = \"KeyW\"\ndown = \"KeyS\"\nleft = \"KeyA\"\nright = \"KeyD\"\n\
+                   center = [220, 520]\nradius = 110\n[[skill]]\nkey = \"KeyQ\"\nat = [960, 620]\n\
+                   radius = 90\n[aim]\ncenter = [640, 360]\n[cancel]\nkey = \"KeyX\"\n\
+                   at = [1180, 110]\n";
+        let mut editor = Editor {
+            path: PathBuf::from("MOBA.toml"),
+            map: MapFile::parse(map, (1280, 720), None).unwrap(),
+            waiting: Waiting::Nothing,
+            status: String::new(),
+            panel: (1280, 720),
+            logical: None,
+            picture: None,
+            source: None,
+            opened: String::new(),
+        };
+        let side = crate::config::PANEL_WIDTH;
+        let picture = egui::vec2(960.0, 540.0);
+        for (name, waiting) in [
+            ("keyedit", Waiting::Nothing),
+            ("keyedit-adding", Waiting::CancelKey),
+        ] {
+            editor.waiting = waiting;
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(picture.x + side, 900.0))
+                .build_ui_state(
+                    |ui, editor: &mut Editor| {
+                        egui::Panel::right("review panel")
+                            .exact_size(side)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .show(ui, |ui| editor.panel(ui, &mut Vec::new()));
+                            });
+                        egui::CentralPanel::no_frame().show(ui, |ui| {
+                            let rect = Rect::from_min_size(ui.max_rect().min, picture);
+                            ui.painter().rect_filled(rect, 0.0, Color32::from_gray(60));
+                            editor.overlay(ui, rect, (1280, 720));
+                        });
+                    },
+                    editor,
+                );
+            harness.run();
+            crate::style::review(&mut harness, name);
+            editor = harness.into_state();
         }
     }
 }

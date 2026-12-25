@@ -587,6 +587,8 @@ pub const EDITOR_LABEL_SIZE: f32 = 13.0;
 // Obsidian's raised surface, mostly opaque, so the gold edge and ink label read on any game.
 pub const EDITOR_MARKER_RGBA: [u8; 4] = [0x18, 0x16, 0x13, 0xd8];
 pub const EDITOR_STICK_RADIUS: u32 = 100;
+/// How far a new aimed skill's finger is dragged from its button, in guest pixels.
+pub const EDITOR_SKILL_RADIUS: u32 = 120;
 /// How far a new camera area reaches from its middle, in guest pixels: room for a long drag.
 pub const EDITOR_LOOK_RADIUS: u32 = 300;
 pub const EDITOR_STICK_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 20..=400;
@@ -778,6 +780,12 @@ pub const UNNOTED_KEYMAPS: [(usize, u32); 5] = [
 /// How long a key map waits before each `then` tap: long enough for the menu the key's own tap
 /// opened to be on screen (Wuthering Waves' Terminal takes over a second from the finger lifting).
 pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
+/// How far from the character the mouse drags an aimed skill's finger its whole radius, as a
+/// share of the screen's short side, unless the map gives a `reach`.
+pub const KEYMAP_AIM_REACH: f64 = 0.4;
+/// How long a cancelled skill's finger rests on the cancel place before it lifts, so that a game
+/// reading once a frame sees it there.
+pub const KEYMAP_CANCEL_HOLD: Duration = Duration::from_millis(60);
 pub const INSTALLED_APPS_FILE: &str = "bundled-apps-installed";
 /// Growing Android's data filesystem into a bigger partition (`guest/f2fs-resize`): the patched
 /// tool a release carries, where setup puts it and the boot hook that runs it in a writable

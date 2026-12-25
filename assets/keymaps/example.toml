@@ -64,3 +64,14 @@ down = "KeyK"
 left = "KeyJ"
 right = "KeyL"
 angle = 30
+
+# An aimed skill (MOBA games): hold the key, point with the mouse away from your character, let go.
+[[skill]]
+key = "KeyQ"
+at = [1000, 620]       # the skill's button
+radius = 110           # how far from it the finger is dragged at most
+
+# Drops a skill you are aiming without casting it: where the game takes it to cancel.
+[cancel]
+key = "KeyX"
+at = [1180, 120]

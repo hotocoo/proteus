@@ -31,6 +31,19 @@
 //! hold = true               # optional: the key frees the pointer only while held (clicks
 //!                           # then reach the screen instead of the map's mouse buttons)
 //!
+//! [[skill]]                 # an aimed skill: hold the key, point with the mouse, let go
+//! key = "KeyQ"
+//! at = [1000, 600]          # the skill's button
+//! radius = 120              # how far from it the finger drags at most
+//!
+//! [aim]                     # optional: how the mouse is read for every skill
+//! center = [640, 360]       # the character; the middle of the screen when left out
+//! reach = 300               # mouse distance from the character that drags the full radius
+//!
+//! [cancel]                  # one key drops a skill being aimed without casting it
+//! key = "KeyX"
+//! at = [1100, 150]          # where the game takes a skill dragged there as cancelled
+//!
 //! [walk]                    # four keys walk the device's location (set one first)
 //! up = "ArrowUp"
 //! down = "ArrowDown"
@@ -54,10 +67,14 @@
 //! The map is a plain state machine from key and pointer events to touches, so that it can be
 //! tested without a window or a guest.
 
+use std::time::Instant;
+
 use serde::Deserialize;
 use toml::Value;
 
-use crate::config::{KEYMAP_ANCHOR_ZONES, KEYMAP_HUD_ASPECT, MAX_KMH};
+use crate::config::{
+    KEYMAP_AIM_REACH, KEYMAP_ANCHOR_ZONES, KEYMAP_CANCEL_HOLD, KEYMAP_HUD_ASPECT, MAX_KMH,
+};
 use crate::copy;
 use crate::input::{TOUCH_SLOTS, button_code, key_or_button_code};
 use crate::orientation::any_way_up;
@@ -127,6 +144,32 @@ struct File {
     zoom: Option<ZoomEntry>,
     walk: Option<WalkEntry>,
     tilt: Option<TiltEntry>,
+    #[serde(default)]
+    skill: Vec<SkillEntry>,
+    aim: Option<AimEntry>,
+    cancel: Option<CancelEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillEntry {
+    key: String,
+    at: [u32; 2],
+    radius: u32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AimEntry {
+    center: Option<[u32; 2]>,
+    reach: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelEntry {
+    key: String,
+    at: [u32; 2],
 }
 
 #[derive(Deserialize)]
@@ -209,6 +252,16 @@ struct Tap {
     at: (u32, u32),
     pointer: bool,
     then: Vec<(u32, u32)>,
+    kind: Kind,
+}
+
+/// What the finger does with a key.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Down while the key is.
+    Hold,
+    /// Down on a skill's button while the key is, dragged the way the mouse points.
+    Skill { radius: u32 },
 }
 
 struct Stick {
@@ -336,6 +389,16 @@ pub struct Mapper {
     tapping: Vec<Option<u32>>,
     /// Fingers no tap is using, lowest last.
     spare: Vec<u32>,
+    /// When each tap has something more to do, on the clock `tick` is given.
+    due: Vec<Option<Instant>>,
+    now: Instant,
+    aim: AimEntry,
+    /// The key that cancels the skills being aimed, and where their fingers go to do it.
+    cancel: Option<(u16, (u32, u32))>,
+    /// Where the pointer last was, and the part of the screen Android draws on, both in the
+    /// upright picture's pixels.
+    mouse: Option<(f64, f64)>,
+    screen: (u32, u32, u32, u32),
     sticks: Vec<Stick>,
     look: Option<Look>,
     zoom: Option<Zoom>,
@@ -396,7 +459,7 @@ fn each_value(
     map: &mut toml::Table,
     mut act: impl FnMut(&str, &mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    for section in ["tap", "stick", "look", "zoom"] {
+    for section in ["tap", "stick", "look", "zoom", "skill", "aim", "cancel"] {
         let entries: Vec<&mut Value> = match map.get_mut(section) {
             Some(Value::Array(entries)) => entries.iter_mut().collect(),
             Some(entry) => vec![entry],
@@ -517,7 +580,7 @@ pub fn fit(
         match (name, value) {
             ("at" | "center", value) => point(value)?,
             ("then", Value::Array(points)) => points.iter_mut().try_for_each(&point)?,
-            ("radius" | "spread" | "step", Value::Integer(length))
+            ("radius" | "spread" | "step" | "reach", Value::Integer(length))
                 if (0..=i64::from(u32::MAX)).contains(length) =>
             {
                 *length = *length * num / den;
@@ -598,8 +661,31 @@ impl Mapper {
                     .iter()
                     .map(|&at| position(at, display))
                     .collect::<Result<_, _>>()?,
+                kind: Kind::Hold,
             });
         }
+        for entry in &file.skill {
+            taps.push(Tap {
+                key: key(&entry.key, &mut used)?,
+                at: circle(entry.at, entry.radius, display)?,
+                pointer: false,
+                then: Vec::new(),
+                kind: Kind::Skill {
+                    radius: entry.radius,
+                },
+            });
+        }
+        let aim = file.aim.unwrap_or_default();
+        if let Some(center) = aim.center {
+            position(center, display)?;
+        }
+        if aim.reach == Some(0) {
+            return Err(copy::KEYMAP_BAD_REACH.to_owned());
+        }
+        let cancel = match &file.cancel {
+            Some(entry) => Some((key(&entry.key, &mut used)?, position(entry.at, display)?)),
+            None => None,
+        };
         let mut sticks = Vec::new();
         for entry in &file.stick {
             let names = [&entry.up, &entry.down, &entry.left, &entry.right];
@@ -694,6 +780,12 @@ impl Mapper {
             typing: false,
             tapping: vec![None; taps.len()],
             spare,
+            due: vec![None; taps.len()],
+            now: Instant::now(),
+            aim,
+            cancel,
+            mouse: None,
+            screen: (0, 0, display.0, display.1),
             taps,
             sticks,
             look,
@@ -795,14 +887,10 @@ impl Mapper {
 
     /// Lifts every finger the map has down. A key still held presses again only once let go.
     pub fn lift_fingers(&mut self) -> Vec<Touch> {
-        let mut touches = Vec::new();
-        for tapping in &mut self.tapping {
-            if let Some(finger) = tapping.take() {
-                touches.push(Touch::Lift { finger });
-                self.spare.push(finger);
-            }
-        }
-        self.spare.sort_unstable_by(|a, b| b.cmp(a));
+        self.due.fill(None);
+        let mut touches: Vec<Touch> = (0..self.taps.len())
+            .filter_map(|index| self.let_up(index))
+            .collect();
         for stick in &mut self.sticks {
             if std::mem::take(&mut stick.held).contains(&true) {
                 touches.push(Touch::Lift {
@@ -849,6 +937,14 @@ impl Mapper {
                 look.menu = false;
             }
         }
+        if let Some((_, to)) = self.cancel.filter(|(key, _)| *key == code)
+            && down
+        {
+            let touches = self.cancel_skills(to);
+            if !touches.is_empty() {
+                return Some(touches);
+            }
+        }
         let pointer_free = self.look.as_ref().is_some_and(|look| !look.on);
         let index = self.taps.iter().position(|tap| tap.key == code);
         let holding = index.is_some_and(|index| self.tapping[index].is_some());
@@ -860,19 +956,32 @@ impl Mapper {
                 at: (x, y),
                 pointer,
                 ref then,
+                kind,
                 ..
             } = self.taps[index];
             let later = (1..)
                 .zip(then)
                 .map(|(step, &(x, y))| Touch::Later { step, x, y });
             let later: Vec<Touch> = later.collect();
+            // Being cancelled: the finger lifts on its own, and the key casts nothing.
+            if self.due[index].is_some() {
+                return Some(Vec::new());
+            }
+            let drag = match kind {
+                Kind::Skill { radius } => Some(self.aimed((x, y), radius)),
+                Kind::Hold => None,
+            };
             let tapping = &mut self.tapping[index];
             return Some(match (*tapping, down) {
                 // With every finger busy the press is dropped, and so is its release.
                 (None, true) => match self.spare.pop() {
                     Some(finger) => {
                         *tapping = Some(finger);
+                        // Lands on the button, then drags, as a thumb would.
                         let mut touches = vec![Touch::Place { finger, x, y }];
+                        if let Some((x, y)) = drag.filter(|to| *to != (x, y)) {
+                            touches.push(Touch::Place { finger, x, y });
+                        }
                         if pointer && let Some(look) = &mut self.look {
                             look.on = !look.on;
                             look.menu = !look.on;
@@ -886,11 +995,8 @@ impl Mapper {
                     }
                     None => Vec::new(),
                 },
-                (Some(finger), false) => {
-                    *tapping = None;
-                    self.spare.push(finger);
-                    self.spare.sort_unstable_by(|a, b| b.cmp(a));
-                    let mut touches = vec![Touch::Lift { finger }];
+                (Some(_), false) => {
+                    let mut touches: Vec<Touch> = self.let_up(index).into_iter().collect();
                     // Games act on a tap when the finger lifts, so the menu's items are tapped
                     // after that; and not at all when the press gave the mouse back to the view
                     // (a second press, closing the menu instead of opening it again).
@@ -940,6 +1046,91 @@ impl Mapper {
             }
             (false, None) => Vec::new(),
         })
+    }
+
+    /// The pointer is at this pixel of the upright picture, of which Android draws on `screen`
+    /// (left, top, width, height): skills being aimed follow it.
+    pub fn point(&mut self, at: (f64, f64), screen: (u32, u32, u32, u32)) -> Vec<Touch> {
+        (self.mouse, self.screen) = (Some(at), screen);
+        let mut touches = Vec::new();
+        for ((tap, finger), due) in self.taps.iter().zip(&self.tapping).zip(&self.due) {
+            if let (Kind::Skill { radius }, &Some(finger), None) = (tap.kind, finger, due) {
+                let (x, y) = self.aimed(tap.at, radius);
+                touches.push(Touch::Place { finger, x, y });
+            }
+        }
+        touches
+    }
+
+    /// Whether the map has a use for where the pointer is.
+    pub fn aims(&self) -> bool {
+        self.active()
+            && self
+                .taps
+                .iter()
+                .any(|tap| matches!(tap.kind, Kind::Skill { .. }))
+    }
+
+    /// Where the finger of the skill button at `at` belongs for where the pointer is: the way
+    /// from the character to the pointer, as far as the pointer is, up to `radius`.
+    fn aimed(&self, at: (u32, u32), radius: u32) -> (u32, u32) {
+        let Some(mouse) = self.mouse else {
+            return at;
+        };
+        let (left, top, width, height) = self.screen;
+        let middle = |from: u32, length: u32| f64::from(from) + f64::from(length) / 2.0;
+        let center = self.aim.center.map_or_else(
+            || (middle(left, width), middle(top, height)),
+            |[x, y]| (f64::from(x), f64::from(y)),
+        );
+        let reach = self.aim.reach.map_or_else(
+            || f64::from(width.min(height)) * KEYMAP_AIM_REACH,
+            f64::from,
+        );
+        let (dx, dy) = (mouse.0 - center.0, mouse.1 - center.1);
+        let radius = f64::from(radius);
+        let scale = radius / reach.max(dx.hypot(dy));
+        let along = |from: u32, by: f64| (f64::from(from) + by * scale).round().max(0.0) as u32;
+        (along(at.0, dx), along(at.1, dy))
+    }
+
+    /// Drags every skill being aimed to the cancel place; `tick` lifts them once the game has
+    /// had time to see them there.
+    fn cancel_skills(&mut self, (x, y): (u32, u32)) -> Vec<Touch> {
+        let mut touches = Vec::new();
+        for ((tap, finger), due) in self.taps.iter().zip(&self.tapping).zip(&mut self.due) {
+            if let (Kind::Skill { .. }, &Some(finger), None) = (tap.kind, finger, &*due) {
+                *due = Some(self.now + KEYMAP_CANCEL_HOLD);
+                touches.push(Touch::Place { finger, x, y });
+            }
+        }
+        touches
+    }
+
+    /// The time is `now`: does what was waiting for it. To be called before `key`, and again
+    /// by the time `next_due` says. The clock must stand still while the guest does.
+    pub fn tick(&mut self, now: Instant) -> Vec<Touch> {
+        self.now = now;
+        let mut touches = Vec::new();
+        for index in 0..self.taps.len() {
+            if self.due[index].is_some_and(|due| due <= now) {
+                self.due[index] = None;
+                touches.extend(self.let_up(index));
+            }
+        }
+        touches
+    }
+
+    pub fn next_due(&self) -> Option<Instant> {
+        self.due.iter().flatten().min().copied()
+    }
+
+    /// Lifts the finger of the tap at `index`, if it has one, and gives it back.
+    fn let_up(&mut self, index: usize) -> Option<Touch> {
+        let finger = self.tapping[index].take()?;
+        self.spare.push(finger);
+        self.spare.sort_unstable_by(|a, b| b.cmp(a));
+        Some(Touch::Lift { finger })
     }
 
     /// The mouse moved by this much while it belongs to the map.
@@ -1740,6 +1931,94 @@ mod tests {
                         .unwrap_or_else(|why| panic!("{panel:?} {logical:?}: {why}"));
                 }
             }
+        }
+    }
+
+    const SKILLS: &str = "[[skill]]\nkey = \"KeyQ\"\nat = [1000, 500]\nradius = 100\n\
+                          [cancel]\nkey = \"KeyX\"\nat = [1100, 100]\n";
+    const SCREEN: (u32, u32, u32, u32) = (0, 0, 1280, 720);
+
+    #[test]
+    fn a_skill_is_aimed_from_the_middle_and_cast_by_letting_go() {
+        let mut map = Mapper::parse(SKILLS, DISPLAY).unwrap();
+        // No pointer seen yet: the finger stays on the button.
+        assert_eq!(map.key(code("KeyQ"), true), Some(vec![place(1, 1000, 500)]));
+        // Far right of the character: the full radius that way.
+        assert_eq!(map.point((1200.0, 360.0), SCREEN), [place(1, 1100, 500)]);
+        // Half the reach (a share of the screen's short side) above: half the radius.
+        let near = 360.0 - 720.0 * KEYMAP_AIM_REACH / 2.0;
+        assert_eq!(map.point((640.0, near), SCREEN), [place(1, 1000, 450)]);
+        assert_eq!(
+            map.key(code("KeyQ"), false),
+            Some(vec![Touch::Lift { finger: 1 }])
+        );
+        assert!(map.point((1200.0, 360.0), SCREEN).is_empty());
+        // Pressed with the pointer already out: lands on the button, then drags.
+        assert_eq!(
+            map.key(code("KeyQ"), true),
+            Some(vec![place(1, 1000, 500), place(1, 1100, 500)])
+        );
+    }
+
+    #[test]
+    fn a_cancelled_skill_goes_to_the_cancel_place_and_lifts_there_a_moment_later() {
+        let mut map = Mapper::parse(SKILLS, DISPLAY).unwrap();
+        // Nothing aimed: the cancel key is the guest's.
+        assert_eq!(map.key(code("KeyX"), true), None);
+        let start = Instant::now();
+        map.tick(start);
+        map.key(code("KeyQ"), true);
+        assert_eq!(map.key(code("KeyX"), true), Some(vec![place(1, 1100, 100)]));
+        // Neither the mouse nor the skill key moves it now, and it casts nothing.
+        assert!(map.point((0.0, 0.0), SCREEN).is_empty());
+        assert!(map.holds(code("KeyQ")));
+        assert_eq!(map.key(code("KeyQ"), false), Some(vec![]));
+        assert_eq!(map.next_due(), Some(start + KEYMAP_CANCEL_HOLD));
+        assert!(map.tick(start).is_empty());
+        assert_eq!(
+            map.tick(start + KEYMAP_CANCEL_HOLD),
+            [Touch::Lift { finger: 1 }]
+        );
+        assert_eq!((map.next_due(), map.holds(code("KeyQ"))), (None, false));
+    }
+
+    #[test]
+    fn every_way_of_letting_go_takes_the_new_kinds_with_it() {
+        type Way = fn(&mut Mapper) -> Vec<Touch>;
+        let ways: [Way; 4] = [
+            Mapper::release,
+            Mapper::lift_fingers,
+            |map| map.key(code("F12"), true).unwrap(),
+            |map| map.set_typing(true),
+        ];
+        let text = format!("toggle = \"F12\"\n{SKILLS}");
+        // Held, and held while being cancelled.
+        for keys in [&["KeyQ"][..], &["KeyQ", "KeyX"]] {
+            for way in ways {
+                let mut map = Mapper::parse(&text, DISPLAY).unwrap();
+                for name in keys {
+                    map.key(code(name), true);
+                }
+                assert_eq!(way(&mut map), [Touch::Lift { finger: 1 }], "{keys:?}");
+                assert!(!map.holds(code("KeyQ")));
+                assert_eq!(map.next_due(), None);
+                assert!(map.tick(Instant::now() + KEYMAP_CANCEL_HOLD).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_reshaped_screen_moves_skills_and_converts_back() {
+        let text = format!("size = [1280, 720]\n{SKILLS}[aim]\ncenter = [640, 360]\nreach = 300\n");
+        let mut map: toml::Table = toml::from_str(&text).unwrap();
+        fit(&mut map, (1280, 720), Some((720, 720))).unwrap();
+        assert_ne!(map, toml::from_str(&text).unwrap());
+        unfit(&mut map, (1280, 720), Some((720, 720)));
+        fit(&mut map, (1280, 720), None).unwrap();
+        // Whole pixels each way, so a pixel or two is lost.
+        let back = map["skill"][0]["at"].as_array().unwrap();
+        for (now, was) in back.iter().zip([1000, 500]) {
+            assert!(now.as_integer().unwrap().abs_diff(was) <= 2, "{map}");
         }
     }
 }

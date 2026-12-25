@@ -648,6 +648,7 @@ impl App {
     fn mapped(&mut self, code: u16, down: bool) -> bool {
         // The wheel's finger may still be down from while the map stood aside.
         self.lift_wheel();
+        self.tick_map();
         let touches = self.mapper.as_mut().and_then(|map| map.key(code, down));
         let Some(touches) = touches else {
             return false;
@@ -655,6 +656,43 @@ impl App {
         self.apply(&touches);
         self.sync_pointer();
         true
+    }
+
+    /// Does what the key map has waiting for this moment, on the clock that stands still with
+    /// the guest; returns when it next has something.
+    fn tick_map(&mut self) -> Option<Instant> {
+        let map = self.mapper.as_mut().filter(|_| !PAUSE.paused())?;
+        let now = PAUSE.now();
+        let touches = map.tick(now);
+        let next = map.next_due();
+        self.apply(&touches);
+        next.map(|due| Instant::now() + due.saturating_duration_since(now))
+    }
+
+    /// Tells the key map where the pointer is, for the skills it aims: in the picture's pixels,
+    /// past its edges too.
+    fn aim(&mut self) {
+        let (Some((rect, size)), Some(at)) = (self.picture, self.pointer_points()) else {
+            return;
+        };
+        let part = self.shown_part.unwrap_or(rect);
+        let Some(map) = self.mapper.as_mut().filter(|map| map.aims()) else {
+            return;
+        };
+        let scale = f64::from(size.0) / f64::from(rect.width().max(1.0));
+        let pixel = |point: egui::Pos2| {
+            let from = point - rect.min;
+            (f64::from(from.x) * scale, f64::from(from.y) * scale)
+        };
+        let (start, end) = (pixel(part.min), pixel(part.max));
+        let screen = (
+            start.0.round() as u32,
+            start.1.round() as u32,
+            (end.0 - start.0).round() as u32,
+            (end.1 - start.1).round() as u32,
+        );
+        let touches = map.point(pixel(at), screen);
+        self.apply(&touches);
     }
 
     fn apply(&self, touches: &[Touch]) {
@@ -2050,6 +2088,9 @@ impl ApplicationHandler<Notice> for App {
         if let Some(at) = self.wheel.next_step() {
             wake = Some(wake.map_or(at, |wake| wake.min(at)));
         }
+        if let Some(at) = self.tick_map() {
+            wake = Some(wake.map_or(at, |wake| wake.min(at)));
+        }
         if let Some(resized) = self.resized {
             let settled = resized + crate::config::FILL_SETTLE;
             if settled <= Instant::now() {
@@ -2095,6 +2136,7 @@ impl ApplicationHandler<Notice> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = position;
+                self.aim();
                 self.reveal_toolbar();
                 if self.touching {
                     self.touch(true);
