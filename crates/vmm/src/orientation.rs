@@ -35,7 +35,7 @@ fn follow_command() -> String {
     format!(
         "sh -c 't=$(date \"+%m-%d %H:%M:%S.000\"); \
          dumpsys display 2>/dev/null | grep {}; \
-         timeout {} logcat -b system,main -v raw -T \"$t\" -e \"^{}\" -s WindowManager:I'",
+         timeout {} logcat -b system -v raw -T \"$t\" -e \"^{}\" -s WindowManager:I'",
         ORIENTATION_FIELDS[0],
         ORIENTATION_FOLLOW.as_secs(),
         ORIENTATION_FIELDS[1],
