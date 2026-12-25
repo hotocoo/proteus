@@ -587,6 +587,10 @@ pub const EDITOR_LABEL_SIZE: f32 = 13.0;
 // Obsidian's raised surface, mostly opaque, so the gold edge and ink label read on any game.
 pub const EDITOR_MARKER_RGBA: [u8; 4] = [0x18, 0x16, 0x13, 0xd8];
 pub const EDITOR_STICK_RADIUS: u32 = 100;
+/// How far a new aimed skill's finger is dragged from its button, in guest pixels.
+pub const EDITOR_SKILL_RADIUS: u32 = 120;
+/// The quickest swipe the editor's slider offers, in seconds.
+pub const EDITOR_SWIPE_MIN_S: f64 = 0.05;
 /// How far a new camera area reaches from its middle, in guest pixels: room for a long drag.
 pub const EDITOR_LOOK_RADIUS: u32 = 300;
 pub const EDITOR_STICK_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 20..=400;
@@ -781,6 +785,26 @@ pub const UNNOTED_KEYMAPS: [(usize, u32); 5] = [
 /// How long a key map waits before each `then` tap: long enough for the menu the key's own tap
 /// opened to be on screen (Wuthering Waves' Terminal takes over a second from the finger lifting).
 pub const KEYMAP_THEN_WAIT: Duration = Duration::from_millis(1300);
+/// Taps a second of a repeating key that does not say, and the most it may say: at that, the
+/// finger is still down and up for longer than a frame of a 60 Hz screen each time.
+pub const KEYMAP_REPEAT_RATE: u32 = 10;
+pub const KEYMAP_REPEAT_MAX: u32 = 20;
+/// How long a key's swipe takes when the map does not say, and the longest it may say, in
+/// milliseconds.
+pub const KEYMAP_SWIPE_MS: u32 = 200;
+pub const KEYMAP_SWIPE_MAX_MS: u32 = 5000;
+/// How far a gamepad's stick has to be pushed for a key map to act on it, of its full reach.
+pub const KEYMAP_PAD_DEADZONE: f64 = 0.2;
+/// A gamepad's stick fully over drags the view this many times its circle's radius a second, in
+/// steps this far apart.
+pub const KEYMAP_PAD_LOOK_SPEED: f64 = 2.0;
+pub const KEYMAP_PAD_LOOK_STEP: Duration = Duration::from_millis(16);
+/// How far from the character the mouse drags an aimed skill's finger its whole radius, as a
+/// share of the screen's short side, unless the map gives a `reach`.
+pub const KEYMAP_AIM_REACH: f64 = 0.4;
+/// How long a cancelled skill's finger rests on the cancel place before it lifts, so that a game
+/// reading once a frame sees it there.
+pub const KEYMAP_CANCEL_HOLD: Duration = Duration::from_millis(60);
 pub const INSTALLED_APPS_FILE: &str = "bundled-apps-installed";
 /// Growing Android's data filesystem into a bigger partition (`guest/f2fs-resize`): the patched
 /// tool a release carries, where setup puts it and the boot hook that runs it in a writable

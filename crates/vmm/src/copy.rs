@@ -312,6 +312,18 @@ pub fn keymap_bad_speed(max: f64) -> String {
 }
 pub const KEYMAP_BAD_ZOOM: &str =
     "key map: zoom needs a step above zero and smaller than its spread";
+pub fn keymap_bad_repeat(max: u32) -> String {
+    format!("key map: repeat has to be between 1 and {max} times a second")
+}
+pub fn keymap_bad_swipe(max: u32) -> String {
+    format!("key map: a swipe's ms has to be between 1 and {max}")
+}
+pub const KEYMAP_PAD_TOGGLE: &str = "key map: `toggle` cannot be a gamepad button";
+pub const KEYMAP_STICK_TWICE: &str =
+    "key map: a stick is either four keys or a gamepad's stick (`pad`), not both";
+pub const KEYMAP_PLAIN_TAP_ONLY: &str =
+    "key map: a tap that repeats or stays down cannot have `then` or `pointer`";
+pub const KEYMAP_BAD_REACH: &str = "key map: reach has to be above zero";
 pub const KEYMAP_BAD_SENSITIVITY: &str = "key map: sensitivity has to be a number above zero";
 pub const KEYMAP_NEEDS_WINDOW: &str =
     "key maps need a window; do not combine them with --headless or --no-display";
@@ -1447,8 +1459,8 @@ pub mod gui {
         "Open the game first (its own map is made), or choose a map file in the Key map panel.";
     pub const KEYMAP_TURN_SCREEN: &str =
         "This key map is for the screen held the other way. Turn the screen to edit it.";
-    pub const KEYMAP_EDIT_HINT: &str = "Add a tap or a stick, click where it goes on the screen, then press its key or mouse \
-         button. Drag any marker to move it.";
+    pub const KEYMAP_EDIT_HINT: &str = "Add a control, click where it goes on the screen, then press its key, mouse \
+         button or gamepad button. Drag any marker to move it.";
     pub const CLICK_PLACE: &str = "Click on the screen where it goes.";
     pub const PRESS_KEY: &str = "Press the key for it.";
     pub const STICK_WAYS: [&str; 4] = ["up", "down", "left", "right"];
@@ -1470,6 +1482,56 @@ pub mod gui {
             center[0], center[1]
         )
     }
+    pub const ADD_SKILL: &str = "Add aimed skill";
+    pub const CLICK_SKILL: &str = "Click the skill's button. Holding its key, then moving the mouse, \
+         aims it; letting go casts it.";
+    pub const DRAG_REACH: &str = "drag distance";
+    pub const ADD_CANCEL: &str = "Add cancel key";
+    pub const CLICK_CANCEL: &str = "Click where the game wants a skill dragged to cancel it (hold a skill in the game to see).";
+    pub const PRESS_CANCEL: &str = "Press the key that cancels an aimed skill.";
+    pub const SET_CHARACTER: &str = "Set";
+    pub const USE_MIDDLE: &str = "Use the middle";
+    pub const CLICK_CHARACTER: &str = "Click on your character: skills are aimed from there.";
+    pub const CHARACTER_MARK: &str = "Me";
+    pub fn cancel_mark(key: &str) -> String {
+        format!("x {key}")
+    }
+    pub fn skill_line(key: &str, at: [u32; 2]) -> String {
+        format!("Aimed skill {key} at {}, {}", at[0], at[1])
+    }
+    pub fn cancel_line(key: &str, at: [u32; 2]) -> String {
+        format!("Cancel skill with {key}, at {}, {}", at[0], at[1])
+    }
+    pub fn character_line(center: Option<[u32; 2]>) -> String {
+        match center {
+            Some([x, y]) => format!("Aim from your character at {x}, {y}"),
+            None => "Aim from the middle of the screen".to_owned(),
+        }
+    }
+    pub const HELD: &str = "Held";
+    pub const REPEATS: &str = "Again and again";
+    pub const STAYS: &str = "Stays down until pressed again";
+    pub const TIMES_A_SECOND: &str = "taps a second";
+    pub const ADD_SWIPE: &str = "Add swipe";
+    pub const CLICK_SWIPE_FROM: &str = "Click where the swipe starts.";
+    pub const CLICK_SWIPE_TO: &str = "Click where the swipe ends.";
+    pub const SWIPE_SECONDS: &str = "seconds it takes";
+    pub const SWIPE_END_MARK: &str = "end";
+    pub fn swipe_line(key: &str, from: [u32; 2], to: [u32; 2]) -> String {
+        format!(
+            "Swipe {key} from {}, {} to {}, {}",
+            from[0], from[1], to[0], to[1]
+        )
+    }
+    pub const FOUR_KEYS: &str = "Four keys";
+    pub const LEFT_STICK: &str = "Gamepad's left stick";
+    pub const RIGHT_STICK: &str = "Gamepad's right stick";
+    pub const PAD_TURNS: &str = "Gamepad's right stick turns it too";
+    pub const LEFT_STICK_MARK: &str = "L stick";
+    pub const RIGHT_STICK_MARK: &str = "R stick";
+    pub fn pad_stick_line(center: [u32; 2]) -> String {
+        format!("Stick at {}, {}", center[0], center[1])
+    }
     pub const REBIND: &str = "Key";
     pub const REMOVE: &str = "Remove";
     pub const RADIUS: &str = "radius";
@@ -1481,7 +1543,7 @@ pub mod gui {
         format!("Tap {key} at {}, {}", at[0], at[1])
     }
 
-    pub fn stick_line(keys: [&String; 4], center: [u32; 2]) -> String {
+    pub fn stick_line(keys: [&str; 4], center: [u32; 2]) -> String {
         format!(
             "Stick {}/{}/{}/{} at {}, {}",
             keys[0], keys[1], keys[2], keys[3], center[0], center[1]

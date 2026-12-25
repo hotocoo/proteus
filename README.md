@@ -267,6 +267,19 @@ four keys, and a "look" mode in which the mouse drags the view. `assets/keymaps/
 the format; copy it, put your game's button positions in, and start with `--keymap <file>`. Keys the
 map does not use still reach Android as a keyboard.
 
+An **aimed skill** (MOBA games) holds a finger on the skill's button while its key is down and drags
+it the way the mouse points from your character (the middle of the screen unless set); letting go
+casts, and a cancel key drags it to the game's cancel place first. It reads the pointer, so it aims
+while the pointer is free; with a camera map that holds the mouse, a skill is cast without a drag.
+A tap can instead **repeat** while its key is held (10 times a second unless the map says, at most
+20), or **stay down** from one press to the next (auto-run, crouch), and a key can **swipe** from
+one place to another in a set time. Leaving the window, pausing,
+turning the screen or switching the map lifts it, as it does every finger of the map. A **gamepad** can feed a map, for games that only know touch: its buttons work as keys do, its
+sticks as a stick or to turn the view (the right one also aims a held skill). While such a map is
+on, and its window is in front, the gamepad belongs to the map and Android's gamepad is left alone;
+Android still sees one plugged in. Tried with unit tests only, not with a real gamepad.
+An older Proteus refuses a map that has a kind of control it does not know.
+
 To have the map follow the app in front, put maps in a folder named after the apps' package names
 (`com.example.game.toml`), optionally with a `default.toml` for every other app, and start with
 `--keymap-dir <folder>`. The emulator checks which app is in front once a second.
@@ -478,7 +491,9 @@ Honest list, most important first:
 - **No Bluetooth or phone network.** The board has neither, so Bluetooth is switched off at boot.
 - **More game controls.** Key maps are written by hand; few games have a preset yet, since
   every position is measured on the game's own screen.
-- **Not yet tried for real:** physical gamepads, one or several, unplugged and plugged back in (the
+- **Not yet tried for real:** key maps' aimed skills, repeats, kept taps, swipes and gamepad
+  sources in a window with a game (unit tests; the touches of skills, cancel, repeat, kept taps
+  and swipes, not of gamepad sources, were also replayed into a headless guest with `ctl`); physical gamepads, one or several, unplugged and plugged back in (the
   guest pads were checked with `--gamepads` and the `pad` command, plugging in and out with a simulated connect), dropping a file on the window (what it does
   was checked through `proteus ctl ... add`), and a split set of several APKs of one
   app (one-APK sessions and refused mixed sets were checked).

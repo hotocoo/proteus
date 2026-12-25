@@ -648,8 +648,13 @@ impl App {
 
     /// Gives a key or mouse button to the key map. Returns false if the map has no use for it.
     fn mapped(&mut self, code: u16, down: bool) -> bool {
+        // A frozen guest takes no touch: a press the map remembered would leave it out of step.
+        if down && PAUSE.paused() {
+            return true;
+        }
         // The wheel's finger may still be down from while the map stood aside.
         self.lift_wheel();
+        self.tick_map();
         let touches = self.mapper.as_mut().and_then(|map| map.key(code, down));
         let Some(touches) = touches else {
             return false;
@@ -657,6 +662,105 @@ impl App {
         self.apply(&touches);
         self.sync_pointer();
         true
+    }
+
+    /// Does what the key map has waiting for this moment, on the clock that stands still with
+    /// the guest; returns when it next has something.
+    fn tick_map(&mut self) -> Option<Instant> {
+        let map = self.mapper.as_mut().filter(|_| !PAUSE.paused())?;
+        let now = PAUSE.now();
+        let touches = map.tick(now);
+        let next = map.next_due();
+        self.apply(&touches);
+        next.map(|due| Instant::now() + due.saturating_duration_since(now))
+    }
+
+    /// A gamepad control, while the gamepads are the key map's: to the editor waiting for a
+    /// button, else to the map.
+    fn pad(&mut self, control: &str, value: f64) {
+        if let Some(editor) = self.editor.as_mut() {
+            let code = crate::input::pad_control(control).map(|control| control.code);
+            // The direction pad is a hat: the way it went names the button.
+            let name = match control {
+                "hatx" if value < 0.0 => Some("PadLeft"),
+                "hatx" if value > 0.0 => Some("PadRight"),
+                "haty" if value < 0.0 => Some("PadUp"),
+                "haty" if value > 0.0 => Some("PadDown"),
+                _ => code
+                    .filter(|_| value != 0.0)
+                    .and_then(crate::input::pad_button_name),
+            };
+            if let Some(name) = name.filter(|_| editor.wants_key()) {
+                editor.key(name);
+                if let Some(shown) = &self.shown {
+                    shown.window.request_redraw();
+                }
+            }
+            return;
+        }
+        self.tick_map();
+        let touches = self.mapper.as_mut().map(|map| map.pad(control, value));
+        if let Some(touches) = touches {
+            self.apply(&touches);
+            self.sync_pointer();
+        }
+    }
+
+    /// Gives the host's gamepads to the key map while it reads them and can act, and back to
+    /// Android otherwise, letting go on the side that loses them.
+    fn sync_pads(&mut self) {
+        let wanted = self.focused
+            && !self.occluded
+            && !PAUSE.paused()
+            && (self.editor.as_ref().is_some_and(Editor::wants_key)
+                || self
+                    .mapper
+                    .as_ref()
+                    .is_some_and(|map| map.active() && map.uses_pad()));
+        if wanted == self.controller.pads_mapped.swap(wanted, Ordering::SeqCst) {
+            return;
+        }
+        if wanted {
+            // What Android's gamepad has down stays down otherwise: its release goes to the map.
+            for (pad, there) in self.controller.pads_present().into_iter().enumerate() {
+                for control in crate::input::PAD_CONTROLS.into_iter().filter(|_| there) {
+                    self.send(Command::Pad {
+                        pad,
+                        control,
+                        value: 0.0,
+                    });
+                }
+            }
+        } else if let Some(map) = self.mapper.as_mut() {
+            let touches = map.release();
+            self.apply(&touches);
+        }
+    }
+
+    /// Tells the key map where the pointer is, for the skills it aims: in the picture's pixels,
+    /// past its edges too.
+    fn aim(&mut self) {
+        let (Some((rect, size)), Some(at)) = (self.picture, self.pointer_points()) else {
+            return;
+        };
+        let part = self.shown_part.unwrap_or(rect);
+        let Some(map) = self.mapper.as_mut().filter(|map| map.aims()) else {
+            return;
+        };
+        let scale = f64::from(size.0) / f64::from(rect.width().max(1.0));
+        let pixel = |point: egui::Pos2| {
+            let from = point - rect.min;
+            (f64::from(from.x) * scale, f64::from(from.y) * scale)
+        };
+        let (start, end) = (pixel(part.min), pixel(part.max));
+        let screen = (
+            start.0.round() as u32,
+            start.1.round() as u32,
+            (end.0 - start.0).round() as u32,
+            (end.1 - start.1).round() as u32,
+        );
+        let touches = map.point(pixel(at), screen);
+        self.apply(&touches);
     }
 
     fn apply(&self, touches: &[Touch]) {
@@ -1359,6 +1463,7 @@ impl App {
                     shown.window.request_redraw();
                 }
             }
+            WindowRequest::Pad(control, value) => self.pad(control, value),
             WindowRequest::Shot(path, reply) => match self.shown.as_mut() {
                 Some(shown) => {
                     shown.painter.capture(move |image| {
@@ -1983,6 +2088,11 @@ impl ApplicationHandler<Notice> for App {
                     shown.window.request_redraw();
                 }
             }
+            // A stick reports far more often than the window needs drawing.
+            Notice::Request(crate::ctl::WindowRequest::Pad(control, value)) => {
+                self.pad(control, value);
+                return;
+            }
             Notice::Request(request) => self.request(event_loop, request),
             Notice::Filled { wanted, got } => {
                 self.asking = false;
@@ -2015,6 +2125,7 @@ impl ApplicationHandler<Notice> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_pads();
         if self.shown.is_some() && self.counted.elapsed() >= crate::config::FRAME_RATE_PERIOD {
             self.count();
         }
@@ -2050,6 +2161,9 @@ impl ApplicationHandler<Notice> for App {
             crate::wheel::Step::Nothing => {}
         }
         if let Some(at) = self.wheel.next_step() {
+            wake = Some(wake.map_or(at, |wake| wake.min(at)));
+        }
+        if let Some(at) = self.tick_map() {
             wake = Some(wake.map_or(at, |wake| wake.min(at)));
         }
         if let Some(resized) = self.resized {
@@ -2097,6 +2211,7 @@ impl ApplicationHandler<Notice> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = position;
+                self.aim();
                 self.reveal_toolbar();
                 if self.touching {
                     self.touch(true);
