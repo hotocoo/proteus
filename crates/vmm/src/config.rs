@@ -866,7 +866,10 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 pub const AUDIO_HAL_RESTART: Duration = Duration::from_secs(8);
 pub const AUDIO_HAL_SETTLE: Duration = Duration::from_secs(4);
 pub const AUDIO_HAL_FIX_TIMEOUT: Duration = Duration::from_secs(30);
-pub const ORIENTATION_POLL: Duration = Duration::from_millis(500);
+/// How long one stream of the guest's rotation changes runs before `orientation` opens another,
+/// and how soon after one ends.
+pub const ORIENTATION_FOLLOW: Duration = Duration::from_secs(60);
+pub const ORIENTATION_RETRY: Duration = Duration::from_millis(500);
 pub const ORIENTATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait for the `adb` forward to accept a connection.
 pub const ADB_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);

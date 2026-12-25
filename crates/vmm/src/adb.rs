@@ -176,7 +176,6 @@ pub fn exec(
     exec_within(port, command, input, output, ADB_IDLE_TIMEOUT)
 }
 
-/// As `exec`, giving up if the guest is silent for `idle`.
 /// A stream whose time limits do not count a pause: the guest cannot answer while frozen.
 struct PauseAware<'a, S>(S, &'a Pause);
 
@@ -215,7 +214,8 @@ impl<S: Write> Write for PauseAware<'_, S> {
     }
 }
 
-fn exec_within(
+/// As `exec`, giving up if the guest is silent for `idle`.
+pub fn exec_within(
     port: u16,
     command: &str,
     input: Option<Input<'_>>,
