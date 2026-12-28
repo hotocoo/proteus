@@ -288,8 +288,12 @@ mod mac {
         pub fn start(notify: Notify) -> Option<Self> {
             let mut link = std::ptr::null_mut();
             // SAFETY: makes a display link for the displays now active, or fails.
-            if unsafe { CVDisplayLinkCreateWithActiveCGDisplays(&mut link) } != 0 || link.is_null()
-            {
+            let created = unsafe { CVDisplayLinkCreateWithActiveCGDisplays(&mut link) };
+            if created != 0 || link.is_null() {
+                if !link.is_null() {
+                    // SAFETY: a non-null link was returned even on failure; release that object.
+                    unsafe { CVDisplayLinkRelease(link) };
+                }
                 return None;
             }
             let notify = Box::into_raw(Box::new(notify));
