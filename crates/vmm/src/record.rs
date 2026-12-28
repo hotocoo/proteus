@@ -677,35 +677,36 @@ impl Worker {
         };
         let mut failed = None;
         for segment in encoder.writer.take() {
-            let (piece, header) = match segment {
-                Segment::Header(bytes) => (Arc::new(bytes), true),
-                Segment::Second(bytes) => (Arc::new(bytes), false),
+            let (bytes, header) = match segment {
+                Segment::Header(bytes) => (bytes, true),
+                Segment::Second(bytes) => (bytes, false),
             };
-            if header {
-                self.header = Some(Arc::clone(&piece));
-            } else {
+            if !header {
                 // A piece runs for about `RECORD_PIECE` from where it says it begins.
                 let scales = self.header.as_deref().map(|h| mp4::timescales(h));
-                if let Some(start) = mp4::start(&piece, &scales.unwrap_or_default()) {
+                if let Some(start) = mp4::start(&bytes, &scales.unwrap_or_default()) {
                     encoder.reached = start + config::RECORD_PIECE.as_secs_f64();
                 }
-                if self.flags.replay.load(Ordering::SeqCst) {
-                    self.ring.push(
-                        Arc::clone(&piece),
-                        config::RECORD_REPLAY_SECONDS,
-                        config::RECORD_REPLAY_MAX_BYTES,
-                    );
-                }
             }
+            let replay = !header && self.flags.replay.load(Ordering::SeqCst);
             if let Some(recording) = &mut self.recording
                 && failed.is_none()
                 && (header || recording.out.length > 0)
-                && let Err(err) = recording.out.append(&piece)
+                && let Err(err) = recording.out.append(&bytes)
             {
                 failed = Some(copy::record_write_failed(
                     &part_path(&recording.path, recording.part),
                     &err,
                 ));
+            }
+            if header {
+                self.header = Some(Arc::new(bytes));
+            } else if replay {
+                self.ring.push(
+                    Arc::new(bytes),
+                    config::RECORD_REPLAY_SECONDS,
+                    config::RECORD_REPLAY_MAX_BYTES,
+                );
             }
         }
         let reached = encoder.reached;
