@@ -353,6 +353,8 @@ struct Encoder {
     sound: u64,
     /// Zeroed scratch space, reused for each chunk of silence.
     quiet: Vec<u8>,
+    /// Reused storage for pieces taken from `writer`.
+    segments: Vec<Segment>,
 }
 
 impl Encoder {
@@ -637,6 +639,7 @@ impl Worker {
                         pictured: now - config::RECORD_STILL_FRAME,
                         sound: 0,
                         quiet: Vec::new(),
+                        segments: Vec::new(),
                     });
                 }
                 Err(why) => return self.give_up(&why),
@@ -676,7 +679,8 @@ impl Worker {
             return self.settle(f64::INFINITY);
         };
         let mut failed = None;
-        for segment in encoder.writer.take() {
+        encoder.writer.take_into(&mut encoder.segments);
+        for segment in encoder.segments.drain(..) {
             let (bytes, header) = match segment {
                 Segment::Header(bytes) => (bytes, true),
                 Segment::Second(bytes) => (bytes, false),

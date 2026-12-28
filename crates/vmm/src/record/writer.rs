@@ -365,9 +365,10 @@ impl Writer {
         (status == AVAssetWriterStatus::Failed).then(|| why(&self.writer))
     }
 
-    /// The pieces finished since the last call.
-    pub fn take(&mut self) -> Vec<Segment> {
-        std::mem::take(&mut *lock(&self.outbox))
+    /// The pieces finished since the last call, drained into `out`.
+    pub fn take_into(&mut self, out: &mut Vec<Segment>) {
+        out.clear();
+        out.extend(lock(&self.outbox).drain(..));
     }
 
     /// Ends the recording; the last piece is then ready to `take`.
