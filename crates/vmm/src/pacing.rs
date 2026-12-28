@@ -166,6 +166,9 @@ impl<T> Pacer<T> {
 
     /// The usual wait between the guest's last few frames.
     fn usual_gap(&self) -> Option<f64> {
+        if self.gaps.is_empty() {
+            return None;
+        }
         let recent = self.gaps.len().saturating_sub(PACING_HOLD_FRAMES);
         // Pacing runs for every guest frame: keep the samples on the stack, not in a Vec.
         let mut gaps = [0.0; PACING_CADENCE_FRAMES];
@@ -173,9 +176,6 @@ impl<T> Pacer<T> {
         for &gap in self.gaps.iter().skip(recent) {
             gaps[len] = gap;
             len += 1;
-        }
-        if len == 0 {
-            return None;
         }
         // Only the median is needed; selecting it avoids sorting every sample.
         let median = len / 2;
