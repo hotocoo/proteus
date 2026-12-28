@@ -119,7 +119,7 @@ pub struct HostRam<V: Vm> {
 impl<V: Vm> HostRam<V> {
     /// An alias for each range of guest RAM; `None` if one cannot be made.
     pub fn new(vm: Arc<V>, mem: GuestMemoryMmap, ranges: &[(GuestAddress, usize)]) -> Option<Self> {
-        let mut regions = Vec::new();
+        let mut regions = Vec::with_capacity(ranges.len());
         for &(start, len) in ranges {
             let Ok(host) = mem.get_host_address(start) else {
                 deallocate(&regions);
