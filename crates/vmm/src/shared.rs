@@ -52,6 +52,10 @@ impl<T> Ring<T> {
             }
             stale.get_or_insert(at);
         }
+        // Every slot is held: making one would only allocate a buffer that is immediately dropped.
+        if count >= capacity && stale.is_none() {
+            return None;
+        }
         let made = Arc::new(make()?);
         match stale {
             _ if count < capacity => self.slots.push(Arc::clone(&made)),
@@ -288,5 +292,25 @@ mod tests {
         let mut ring: Ring<u32> = Ring::default();
         assert!(ring.take(3, |_| true, || None).is_none());
         assert!(ring.slots.is_empty());
+    }
+
+    #[test]
+    fn a_full_ring_does_not_make_an_unused_slot() {
+        let mut ring = Ring::default();
+        let held: Vec<_> = (0..3).map(|_| take(&mut ring, 1).unwrap()).collect();
+        let mut made = 0;
+        assert!(
+            ring.take(
+                3,
+                |_| true,
+                || {
+                    made += 1;
+                    Some(2)
+                }
+            )
+            .is_none()
+        );
+        assert_eq!(made, 0);
+        assert_eq!(held.len(), 3);
     }
 }

@@ -55,10 +55,19 @@ pub fn log_frame_at(tag: char, when: std::time::SystemTime) {
 }
 
 /// Recent waits between the guest's frames, for the 1% low.
-#[derive(Default)]
 pub struct FrameGaps {
     last: Option<Instant>,
     gaps: std::collections::VecDeque<Duration>,
+}
+
+impl Default for FrameGaps {
+    fn default() -> Self {
+        Self {
+            last: None,
+            // The ring has a fixed bound; do not grow it while frames arrive.
+            gaps: std::collections::VecDeque::with_capacity(crate::config::LOW_FPS_FRAMES),
+        }
+    }
 }
 
 impl FrameGaps {
@@ -78,11 +87,21 @@ impl FrameGaps {
     /// The frame rate of the slowest 1% of the recent frames (at least one frame).
     pub fn one_percent_low(&self) -> Option<f64> {
         const SHARE: usize = 100;
-        let mut gaps: Vec<Duration> = self.gaps.iter().copied().collect();
-        gaps.sort_unstable_by(|a, b| b.cmp(a));
-        let worst = &gaps[..gaps.len().div_ceil(SHARE)];
-        let total: Duration = worst.iter().sum();
-        (!worst.is_empty() && !total.is_zero()).then(|| worst.len() as f64 / total.as_secs_f64())
+        // The ring is bounded, so the meter need not allocate or sort every sample.
+        let mut gaps = [Duration::ZERO; crate::config::LOW_FPS_FRAMES];
+        let mut len = 0;
+        for &gap in &self.gaps {
+            gaps[len] = gap;
+            len += 1;
+        }
+        if len == 0 {
+            return None;
+        }
+        let count = len.div_ceil(SHARE);
+        let split = len - count;
+        gaps[..len].select_nth_unstable_by(split, |a, b| a.cmp(b));
+        let total: Duration = gaps[split..len].iter().sum();
+        (!total.is_zero()).then(|| count as f64 / total.as_secs_f64())
     }
 }
 
@@ -266,6 +285,12 @@ mod tests {
     }
 
     #[test]
+    fn frame_gap_storage_is_reserved_before_frames_arrive() {
+        let gaps = FrameGaps::default();
+        assert!(gaps.gaps.capacity() >= crate::config::LOW_FPS_FRAMES);
+    }
+
+    #[test]
     fn one_percent_low_is_the_slowest_frames_and_skips_still_screens() {
         let mut gaps = FrameGaps::default();
         assert_eq!(gaps.one_percent_low(), None);
@@ -280,6 +305,23 @@ mod tests {
         gaps.frame(at);
         let low = gaps.one_percent_low().unwrap();
         assert!((low - 20.0).abs() < 0.01, "{low}");
+    }
+
+    #[test]
+    fn one_percent_low_matches_a_sorted_reference_at_window_boundaries() {
+        for len in [0, 1, 2, 99, 100, 101, crate::config::LOW_FPS_FRAMES] {
+            let values: Vec<Duration> = (0..len)
+                .map(|n| Duration::from_nanos((n % 13) as u64))
+                .collect();
+            let mut gaps = FrameGaps::default();
+            gaps.gaps.extend(values.iter().copied());
+            let mut sorted = values;
+            sorted.sort_unstable_by(|a, b| b.cmp(a));
+            let count = len.div_ceil(100);
+            let total: Duration = sorted[..count].iter().sum();
+            let expected = (!total.is_zero()).then(|| count as f64 / total.as_secs_f64());
+            assert_eq!(gaps.one_percent_low(), expected, "{len} samples");
+        }
     }
 
     #[cfg(target_os = "macos")]

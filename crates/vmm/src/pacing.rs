@@ -46,12 +46,13 @@ pub struct Pacer<T> {
 impl<T> Default for Pacer<T> {
     fn default() -> Self {
         Self {
-            queued: VecDeque::new(),
+            // Both queues have fixed bounds; reserve them before frames start arriving.
+            queued: VecDeque::with_capacity(PACING_MAX_QUEUED),
             last_arrival: None,
             period: 0.0,
             slot: None,
             phase: (0.0, 0.0),
-            gaps: VecDeque::new(),
+            gaps: VecDeque::with_capacity(PACING_CADENCE_FRAMES),
             arrived: 0,
             drawn: 0,
             next_due: None,
@@ -110,7 +111,9 @@ impl<T> Pacer<T> {
             return None;
         }
         let half = self.period / 2.0;
-        let length = self.frame_length();
+        // Both cadence decisions use the same samples; compute the median once, not twice.
+        let usual = self.usual_gap();
+        let length = self.frame_length(usual);
         let hold = length.round() as u32;
         let whole = (length - f64::from(hold)).abs() <= PACING_WHOLE_SLACK;
         // Most refreshes one frame stays when it is placed by when it came.
@@ -137,7 +140,7 @@ impl<T> Pacer<T> {
         self.slot = Some((refresh, true));
         self.last_shown = Some(refresh);
         self.next_due = whole.then_some((refresh + f64::from(hold) * self.period, hold));
-        self.skip_to_pace();
+        self.skip_to_pace(usual);
         self.drawn = self.arrived - (self.queued.len() as u64 - 1);
         self.queued.pop_front().map(|(_, frame)| (frame, refresh))
     }
@@ -145,9 +148,9 @@ impl<T> Pacer<T> {
     /// With a guest faster than the display, brings the frame to draw to the front: as many after
     /// the last one as the guest draws in a refresh, so that movement stays even wherever in the
     /// refresh frames come, and not older than it has to be.
-    fn skip_to_pace(&mut self) {
+    fn skip_to_pace(&mut self, usual: Option<f64>) {
         let faster = |gap: &f64| *gap > 0.0 && *gap <= PACING_FASTER * self.period;
-        let Some(gap) = self.usual_gap().filter(faster) else {
+        let Some(gap) = usual.filter(faster) else {
             return;
         };
         let wanted = self.drawn + (self.period / gap).round() as u64;
@@ -163,15 +166,26 @@ impl<T> Pacer<T> {
     /// The usual wait between the guest's last few frames.
     fn usual_gap(&self) -> Option<f64> {
         let recent = self.gaps.len().saturating_sub(PACING_HOLD_FRAMES);
-        let mut gaps: Vec<f64> = self.gaps.iter().skip(recent).copied().collect();
-        gaps.sort_by(f64::total_cmp);
-        gaps.get(gaps.len() / 2).copied()
+        // Pacing runs for every guest frame: keep the samples on the stack, not in a Vec.
+        let mut gaps = [0.0; PACING_CADENCE_FRAMES];
+        let mut len = 0;
+        for &gap in self.gaps.iter().skip(recent) {
+            gaps[len] = gap;
+            len += 1;
+        }
+        if len == 0 {
+            return None;
+        }
+        // Only the median is needed; selecting it avoids sorting every sample.
+        let median = len / 2;
+        gaps[..len].select_nth_unstable_by(median, f64::total_cmp);
+        Some(gaps[median])
     }
 
     /// The guest's usual frame time in refreshes, from its last few frames: 1 to `PACING_MAX_HOLD`.
-    fn frame_length(&self) -> f64 {
+    fn frame_length(&self, usual: Option<f64>) -> f64 {
         let rhythm = |gap: &f64| *gap <= PACING_SLOWEST.as_secs_f64();
-        let Some(usual) = self.usual_gap().filter(rhythm) else {
+        let Some(usual) = usual.filter(rhythm) else {
             return 1.0;
         };
         (usual / self.period).clamp(1.0, f64::from(PACING_MAX_HOLD))
@@ -399,6 +413,33 @@ mod tests {
     }
 
     const WOBBLE: [f64; 8] = [0.0, 1.0, 0.3, 0.8, 0.1, 0.95, 0.2, 0.6];
+
+    #[test]
+    fn usual_gap_ignores_old_samples_and_uses_the_median() {
+        let mut pacer = Pacer::<()>::default();
+        assert_eq!(pacer.usual_gap(), None);
+        for gap in [1000.0, 1000.0, 8.0, 1.0, 7.0, 2.0, 6.0, 3.0, 5.0, 4.0] {
+            pacer.gaps.push_back(gap);
+        }
+        assert_eq!(pacer.usual_gap(), Some(5.0));
+    }
+
+    #[test]
+    fn usual_gap_matches_sorted_median_at_every_cadence_length() {
+        for len in 0..=PACING_CADENCE_FRAMES {
+            let mut pacer = Pacer::<()>::default();
+            let values: Vec<f64> = (0..len).map(|n| ((n * 17 % 23) as f64) / 7.0).collect();
+            pacer.gaps.extend(values.iter().copied());
+            let recent = len.saturating_sub(PACING_HOLD_FRAMES);
+            let mut expected = values[recent..].to_vec();
+            expected.sort_by(f64::total_cmp);
+            assert_eq!(
+                pacer.usual_gap(),
+                expected.get(expected.len() / 2).copied(),
+                "{len} samples"
+            );
+        }
+    }
 
     #[test]
     fn uneven_60_fps_frames_land_one_per_refresh_at_60_hz_whatever_their_phase() {

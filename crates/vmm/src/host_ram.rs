@@ -92,6 +92,13 @@ struct Region {
     len: usize,
 }
 
+fn deallocate(regions: &[Region]) {
+    for region in regions {
+        // SAFETY: each alias is this function's or the owner's own mapping, used by nobody.
+        unsafe { mach_vm_deallocate(task(), region.alias as u64, region.len as u64) };
+    }
+}
+
 pub struct HostRam<V: Vm> {
     vm: Arc<V>,
     regions: Vec<Region>,
@@ -109,18 +116,17 @@ impl<V: Vm> HostRam<V> {
     pub fn new(vm: Arc<V>, mem: GuestMemoryMmap, ranges: &[(GuestAddress, usize)]) -> Option<Self> {
         let mut regions = Vec::new();
         for &(start, len) in ranges {
-            let host = mem.get_host_address(start).ok()? as usize;
+            let Ok(host) = mem.get_host_address(start) else {
+                deallocate(&regions);
+                return None;
+            };
+            let host = host as usize;
             match share(host, None, len) {
                 Ok(alias) => regions.push(Region { host, alias, len }),
                 Err(kr) => {
                     // The aliases made for the earlier regions have no owner any more: take
                     // them back before giving up, or they stay mapped for the process's life.
-                    for region in &regions {
-                        // SAFETY: each alias is this function's own mapping, used by nobody.
-                        unsafe {
-                            mach_vm_deallocate(task(), region.alias as u64, region.len as u64)
-                        };
-                    }
+                    deallocate(&regions);
                     log::warn!("{}", copy::ram_alias_failed(kr));
                     return None;
                 }
@@ -230,10 +236,7 @@ impl<V: Vm> devices::virtio::balloon::RamReleaser for HostRam<V> {
 
 impl<V: Vm> Drop for HostRam<V> {
     fn drop(&mut self) {
-        for region in &self.regions {
-            // SAFETY: the alias is this struct's own mapping and nothing uses it any more.
-            unsafe { mach_vm_deallocate(task(), region.alias as u64, region.len as u64) };
-        }
+        deallocate(&self.regions);
     }
 }
 
