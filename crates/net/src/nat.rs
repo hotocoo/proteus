@@ -1306,11 +1306,14 @@ impl Worker {
         }
         if let Phase::Sniffing { deadline, partial } = flow.phase {
             let guest_may_send_more = socket.may_recv();
+            let queued = socket.recv_queue() > 0;
             let seen = socket.peek(sni::MAX_CLIENT_HELLO).unwrap_or_default();
-            if seen.is_empty() && self.policy.inspects_dns() {
+            // `peek` returns only a contiguous prefix; queued bytes still count as input.
+            let has_bytes = queued || !seen.is_empty();
+            if !has_bytes && self.policy.inspects_dns() {
                 flow.late = Late::Waiting;
             }
-            let deadline = if seen.is_empty() { deadline } else { partial };
+            let deadline = if has_bytes { partial } else { deadline };
             let (verdict, name) = match sni::client_hello_sni(seen) {
                 Sni::Name(name) => (
                     self.policy.tls_sni(flow.dst, Some(name)),
@@ -1319,7 +1322,7 @@ impl Worker {
                 Sni::Incomplete if now < deadline && guest_may_send_more => return true,
                 // A hello that was started and never finished, or that hides its name in a later
                 // record, cannot be judged: with a block list on, it does not pass unjudged.
-                Sni::Incomplete | Sni::Split if !seen.is_empty() && self.policy.inspects_dns() => {
+                Sni::Incomplete | Sni::Split if has_bytes && self.policy.inspects_dns() => {
                     (Verdict::Sinkhole, None)
                 }
                 Sni::Incomplete | Sni::Split | Sni::Absent | Sni::NotClientHello => {
@@ -1390,8 +1393,10 @@ impl Worker {
 
         if flow.late != Late::Judged {
             let guest_may_send_more = socket.may_recv();
+            let queued = socket.recv_queue() > 0;
             let seen = socket.peek(sni::MAX_CLIENT_HELLO).unwrap_or_default();
-            if !seen.is_empty() {
+            let has_bytes = queued || !seen.is_empty();
+            if has_bytes {
                 let by = match flow.late {
                     Late::Partial(by) => by,
                     Late::Judged | Late::Waiting => now + self.cfg.sniff_partial_timeout,
