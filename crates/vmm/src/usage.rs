@@ -87,15 +87,15 @@ impl FrameGaps {
     /// The frame rate of the slowest 1% of the recent frames (at least one frame).
     pub fn one_percent_low(&self) -> Option<f64> {
         const SHARE: usize = 100;
+        if self.gaps.is_empty() {
+            return None;
+        }
         // The ring is bounded, so the meter need not allocate or sort every sample.
         let mut gaps = [Duration::ZERO; crate::config::LOW_FPS_FRAMES];
         let mut len = 0;
         for &gap in &self.gaps {
             gaps[len] = gap;
             len += 1;
-        }
-        if len == 0 {
-            return None;
         }
         let count = len.div_ceil(SHARE);
         let split = len - count;
