@@ -725,10 +725,10 @@ impl Worker {
         {
             self.end_recording(None);
         }
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clips)
-            .into_iter()
-            .partition(|(until, ..)| *until <= reached);
-        self.clips = waiting;
+        let due: Vec<_> = self
+            .clips
+            .extract_if(.., |(until, ..)| *until <= reached)
+            .collect();
         for (_, path, answer) in due {
             let _ = answer.send(self.save(&path));
         }

@@ -36,6 +36,40 @@ fn the_replay_buffer_keeps_the_newest_seconds_within_its_bytes() {
 }
 
 #[test]
+fn settling_clips_preserves_waiting_storage_and_order() {
+    let mut worker = Worker {
+        screen: Arc::new(Screen::default()),
+        flags: Arc::new(Flags::default()),
+        problem: Arc::new(Mutex::new(None)),
+        remember: None,
+        encoder: None,
+        header: None,
+        recording: None,
+        ring: Ring::default(),
+        clips: Vec::new(),
+        resize: None,
+        pause: Box::leak(Box::default()),
+    };
+    let (due_answer, due_result) = mpsc::channel();
+    let (waiting_answer, waiting_result) = mpsc::channel();
+    worker.clips = vec![
+        (1.0, PathBuf::from("due.mp4"), due_answer),
+        (5.0, PathBuf::from("later.mp4"), waiting_answer),
+    ];
+    worker.clips.reserve(8);
+    let capacity = worker.clips.capacity();
+    worker.settle(2.0);
+    assert_eq!(
+        due_result.try_recv().unwrap(),
+        Err(copy::RECORD_NOTHING_YET.to_owned())
+    );
+    assert!(waiting_result.try_recv().is_err());
+    assert_eq!(worker.clips.len(), 1);
+    assert_eq!(worker.clips[0].0, 5.0);
+    assert!(worker.clips.capacity() >= capacity);
+}
+
+#[test]
 fn later_parts_of_a_recording_are_numbered() {
     let path = Path::new("/tmp/a game.mp4");
     assert_eq!(part_path(path, 1), path);
