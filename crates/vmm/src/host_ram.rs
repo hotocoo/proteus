@@ -223,6 +223,8 @@ impl<V: Vm> devices::virtio::balloon::RamReleaser for HostRam<V> {
             )
         };
         if fresh == libc::MAP_FAILED {
+            // The alias still holds the old pages: do not let refresh map them back.
+            self.in_step.store(false, Ordering::SeqCst);
             log::warn!(
                 "{}",
                 copy::ram_release_failed(&std::io::Error::last_os_error())
