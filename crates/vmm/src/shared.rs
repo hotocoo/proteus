@@ -29,6 +29,14 @@ impl<T> Default for Ring<T> {
 }
 
 impl<T> Ring<T> {
+    /// An empty ring with room for `capacity` slots before the first one is needed.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            slots: Vec::with_capacity(capacity),
+            next: 0,
+        }
+    }
+
     /// A slot nobody holds but the ring that `fits`. When every free one is the wrong kind it is
     /// replaced with one `make` builds, and a ring below `capacity` grows by one. `None` when
     /// every slot is held, or `make` fails.
@@ -172,7 +180,7 @@ mod metal {
         pub fn new() -> Option<Self> {
             Some(Self {
                 device: MTLCreateSystemDefaultDevice()?,
-                ring: std::sync::Mutex::new(Ring::default()),
+                ring: std::sync::Mutex::new(Ring::with_capacity(SHARED_FRAME_SLOTS)),
             })
         }
 
@@ -253,7 +261,8 @@ mod tests {
 
     #[test]
     fn a_ring_grows_to_its_capacity_then_reuses_what_nobody_holds() {
-        let mut ring = Ring::default();
+        let mut ring = Ring::with_capacity(3);
+        assert!(ring.slots.capacity() >= 3);
         let held: Vec<_> = (0..3).map(|_| take(&mut ring, 1).unwrap()).collect();
         assert!(take(&mut ring, 1).is_none(), "every slot is held");
         let order: Vec<_> = held.iter().map(Arc::as_ptr).collect();
