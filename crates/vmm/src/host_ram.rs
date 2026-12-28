@@ -92,6 +92,11 @@ struct Region {
     len: usize,
 }
 
+/// Whether `at..at + len` lies inside `region`, without overflowing either end.
+fn contains_range(region: &Region, at: usize, len: usize) -> bool {
+    at >= region.host && len <= region.len && at - region.host <= region.len - len
+}
+
 fn deallocate(regions: &[Region]) {
     for region in regions {
         // SAFETY: each alias is this function's or the owner's own mapping, used by nobody.
@@ -195,7 +200,7 @@ impl<V: Vm> devices::virtio::balloon::RamReleaser for HostRam<V> {
         let Some(region) = self
             .regions
             .iter()
-            .find(|region| at >= region.host && at + len <= region.host + region.len)
+            .find(|region| contains_range(region, at, len))
         else {
             return;
         };
@@ -256,6 +261,22 @@ mod tests {
         let slow = Duration::from_millis(400);
         assert_eq!(refresh_delay(slow), slow * HOST_RAM_REFRESH_SPACING);
         assert!(refresh_delay(slow) > HOST_RAM_REFRESH_PERIOD);
+    }
+
+    #[test]
+    fn release_range_check_handles_overflow_and_boundaries() {
+        let region = Region {
+            host: 1000,
+            alias: 2000,
+            len: 500,
+        };
+        assert!(contains_range(&region, 1000, 0));
+        assert!(contains_range(&region, 1000, 500));
+        assert!(contains_range(&region, 1400, 100));
+        assert!(!contains_range(&region, 999, 1));
+        assert!(!contains_range(&region, 1400, 101));
+        assert!(!contains_range(&region, usize::MAX - 10, 100));
+        assert!(!contains_range(&region, 1000, usize::MAX));
     }
 
     #[test]
