@@ -231,10 +231,18 @@ fn place(next: u64, want: u64, gap: u64) -> (u64, bool) {
 }
 
 /// The last seconds, as the writer cut them.
-#[derive(Default)]
 struct Ring {
     seconds: VecDeque<Arc<Vec<u8>>>,
     bytes: usize,
+}
+
+impl Default for Ring {
+    fn default() -> Self {
+        Self {
+            seconds: VecDeque::with_capacity(config::RECORD_REPLAY_SECONDS),
+            bytes: 0,
+        }
+    }
 }
 
 impl Ring {
@@ -250,7 +258,8 @@ impl Ring {
     }
 
     fn clear(&mut self) {
-        *self = Self::default();
+        self.seconds.clear();
+        self.bytes = 0;
     }
 }
 

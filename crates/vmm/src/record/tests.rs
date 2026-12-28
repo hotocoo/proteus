@@ -21,6 +21,7 @@ fn sound_is_padded_after_a_pause_and_left_alone_when_it_is_nearly_in_step() {
 #[test]
 fn the_replay_buffer_keeps_the_newest_seconds_within_its_bytes() {
     let mut ring = Ring::default();
+    assert!(ring.seconds.capacity() >= config::RECORD_REPLAY_SECONDS);
     let held = |ring: &Ring| ring.seconds.iter().map(|s| s[0]).collect::<Vec<_>>();
     for n in 0..6u8 {
         ring.push(Arc::new(vec![n; 10]), 4, 1000);
@@ -31,6 +32,7 @@ fn the_replay_buffer_keeps_the_newest_seconds_within_its_bytes() {
     assert_eq!(ring.bytes, 45);
     ring.clear();
     assert_eq!(ring.bytes, 0);
+    assert!(ring.seconds.capacity() >= config::RECORD_REPLAY_SECONDS);
 }
 
 #[test]
