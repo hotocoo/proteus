@@ -679,7 +679,7 @@ fn drain_control(
                 }
             }
             if let Backend::Accelerated(gpu) = backend {
-                for (head, written) in std::mem::take(&mut gpu.orphaned) {
+                for (head, written) in gpu.orphaned.drain(..) {
                     queue.add_used(mem, head, written)?;
                     used_any = true;
                 }
