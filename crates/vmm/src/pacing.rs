@@ -71,8 +71,9 @@ impl<T> Pacer<T> {
             let period = self.period;
             let angle = std::f64::consts::TAU * (at - refresh).rem_euclid(period) / period;
             let w = PACING_PHASE_WEIGHT;
-            self.phase.0 += w * (angle.cos() - self.phase.0);
-            self.phase.1 += w * (angle.sin() - self.phase.1);
+            let (sin, cos) = angle.sin_cos();
+            self.phase.0 += w * (cos - self.phase.0);
+            self.phase.1 += w * (sin - self.phase.1);
         }
         if let Some(gap) = self.last_arrival.map(|last| at - last).filter(|_| settled) {
             if self.gaps.len() == PACING_CADENCE_FRAMES {
@@ -199,7 +200,8 @@ impl<T> Pacer<T> {
         // Plus whole refreshes of buffer: a frame that much late still makes its refresh.
         let buffer = f64::from(PACING_BUFFER_REFRESHES) * period;
         let (x, y) = self.phase;
-        if period <= 0.0 || x.hypot(y) < 0.5 {
+        // The phase is a bounded mean of unit vectors, so squared magnitude avoids a square root.
+        if period <= 0.0 || x * x + y * y < 0.25 {
             // No settled phase (frames come at all points of the period).
             return earliest + buffer;
         }
