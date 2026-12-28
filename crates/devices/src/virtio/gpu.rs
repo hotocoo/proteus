@@ -864,13 +864,15 @@ fn release_fence(
     let ready = gpu.pending.release(done);
     let any = !ready.is_empty();
     // Answer every released fence even if one fails; report the first error.
-    ready
-        .into_iter()
-        .map(|(head, written)| queue_used(control, mem, head, written))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .collect::<Result<(), _>>()
-        .map(|()| any)
+    let mut failure = None;
+    for (head, written) in ready {
+        if let Err(err) = queue_used(control, mem, head, written)
+            && failure.is_none()
+        {
+            failure = Some(err);
+        }
+    }
+    failure.map_or(Ok(any), Err)
 }
 
 fn queue_used(

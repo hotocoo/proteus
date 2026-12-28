@@ -920,20 +920,23 @@ impl<T> PendingFences<T> {
 
     /// Takes every held answer `done` releases: those on its timeline up to its id, in order.
     pub fn release(&mut self, done: Fence) -> Vec<T> {
-        let (ready, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(|(fence, _)| fence.timeline == done.timeline && fence.id <= done.id);
-        self.waiting = still;
-        ready.into_iter().map(|(_, answer)| answer).collect()
+        // Extract in place: rebuilding both sides would allocate on every fence.
+        self.waiting
+            .extract_if(.., |(fence, _)| {
+                fence.timeline == done.timeline && fence.id <= done.id
+            })
+            .map(|(_, answer)| answer)
+            .collect()
     }
 
     /// Takes every held answer on a per-ring timeline of context `ctx`, which is gone.
     pub fn release_context(&mut self, ctx: u32) -> Vec<T> {
-        let (gone, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(|(fence, _)| fence.timeline.ctx == ctx && fence.timeline.ring.is_some());
-        self.waiting = still;
-        gone.into_iter().map(|(_, answer)| answer).collect()
+        self.waiting
+            .extract_if(.., |(fence, _)| {
+                fence.timeline.ctx == ctx && fence.timeline.ring.is_some()
+            })
+            .map(|(_, answer)| answer)
+            .collect()
     }
 }
 
@@ -1474,6 +1477,7 @@ pub(super) mod tests {
         pending.hold(fence(2, ring(7, 0)), "b");
         pending.hold(fence(1, ring(7, 1)), "c");
         pending.hold(fence(5, Timeline { ctx: 0, ring: None }), "d");
+        let capacity = pending.waiting.capacity();
         assert_eq!(pending.release(fence(1, ring(7, 0))), ["a"]);
         assert!(pending.release(fence(9, ring(8, 0))).is_empty());
         assert_eq!(pending.release(fence(3, ring(7, 0))), ["b"]);
@@ -1483,14 +1487,23 @@ pub(super) mod tests {
         );
         assert_eq!(pending.release(fence(1, ring(7, 1))), ["c"]);
         assert!(pending.waiting.is_empty());
+        assert!(
+            pending.waiting.capacity() >= capacity,
+            "releasing answers must retain waiting storage"
+        );
 
         // A destroyed context's answers all go; the global timeline's and others' stay.
         pending.hold(fence(8, ring(7, 0)), "e");
         pending.hold(fence(9, ring(7, 3)), "f");
         pending.hold(fence(8, ring(6, 0)), "g");
         pending.hold(fence(8, Timeline { ctx: 0, ring: None }), "h");
+        let capacity = pending.waiting.capacity();
         assert_eq!(pending.release_context(7), ["e", "f"]);
         assert_eq!(pending.waiting.len(), 2);
+        assert!(
+            pending.waiting.capacity() >= capacity,
+            "context release must retain waiting storage"
+        );
         pending.waiting.clear();
 
         let fenced = Header {
