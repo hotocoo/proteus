@@ -351,6 +351,8 @@ struct Encoder {
     pictured: Instant,
     /// The end of the sound track, in samples.
     sound: u64,
+    /// Zeroed scratch space, reused for each chunk of silence.
+    quiet: Vec<u8>,
 }
 
 impl Encoder {
@@ -362,8 +364,8 @@ impl Encoder {
     fn silence(&mut self, mut samples: u64) {
         while samples > 0 {
             let now = samples.min(u64::from(SAMPLE_RATE / 10));
-            let quiet = vec![0; now as usize * BYTES_PER_AUDIO_FRAME];
-            self.writer.sound(&quiet, self.sound);
+            self.quiet.resize(now as usize * BYTES_PER_AUDIO_FRAME, 0);
+            self.writer.sound(&self.quiet, self.sound);
             self.sound += now;
             samples -= now;
         }
@@ -634,6 +636,7 @@ impl Worker {
                         // Due at once.
                         pictured: now - config::RECORD_STILL_FRAME,
                         sound: 0,
+                        quiet: Vec::new(),
                     });
                 }
                 Err(why) => return self.give_up(&why),
