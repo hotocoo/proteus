@@ -315,6 +315,8 @@ struct Stream {
     fresh: bool,
     /// When the last buffer played was handed back.
     handed_back: Option<Instant>,
+    /// Reused storage for the current playback period.
+    sound: Vec<u8>,
 }
 
 impl Stream {
@@ -425,16 +427,20 @@ fn play_one(
         return Ok(false);
     };
     let head = chain.head_index();
-    let mut sound = Vec::new();
     let mut header = [0u8; 4];
+    stream.sound.clear();
     let read = chain.clone().reader(mem).ok().and_then(|mut reader| {
         reader.read_exact(&mut header).ok()?;
-        reader.take(PERIOD_MAX as u64).read_to_end(&mut sound).ok()
+        reader
+            .take(PERIOD_MAX as u64)
+            .read_to_end(&mut stream.sound)
+            .ok()
     });
     let ours = read.is_some() && u32::from_le_bytes(header) < STREAMS;
     if ours && stream.running {
         // Whole frames only; a stray byte at the end would shift every later sample.
-        let frames = &sound[..sound.len() - sound.len() % BYTES_PER_FRAME];
+        let len = stream.sound.len();
+        let frames = &stream.sound[..len - len % BYTES_PER_FRAME];
         if std::mem::take(&mut stream.fresh) {
             sink.start();
         }
