@@ -658,6 +658,19 @@ mod tests {
     }
 
     #[test]
+    fn owned_frames_recycle_buffers_without_changing_pixels() {
+        let screen = Screen::default();
+        let first = screen.present_owned(1, 1, FORMAT_RGBA, vec![1, 2, 3, 4]);
+        assert!(first.is_empty());
+        let second = screen.present_owned(1, 1, FORMAT_RGBA, vec![5, 6, 7, 8]);
+        assert!(second.is_empty());
+        let third = screen.present_owned(1, 1, FORMAT_RGBA, vec![9, 10, 11, 12]);
+        assert_eq!(third, vec![1, 2, 3, 4]);
+        let held = screen.hold_latest().unwrap();
+        held.with(|frame, _| assert_eq!(frame.pixels, &[9u8, 10, 11, 12]));
+    }
+
+    #[test]
     fn held_owned_frames_keep_their_bytes() {
         let screen = Screen::default();
         screen.present(&frame(FORMAT_RGBA, 1, 1, &[7; 4]));
