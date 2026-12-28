@@ -721,9 +721,10 @@ enum Wake {
 
 /// Takes the wakes that piled up while the worker was busy, after its own `Wake::Queue`:
 /// extra kicks join the round under way and cost nothing, fences come back to be answered
-/// after the drain, and a stop ends the loop once the round is done.
-fn coalesce(wake: &Receiver<Wake>) -> (Vec<Fence>, bool) {
-    let mut fences = Vec::new();
+/// after the drain, and a stop ends the loop once the round is done. `fences` is reused between
+/// rounds so a command storm does not allocate a new list each time.
+fn coalesce(wake: &Receiver<Wake>, fences: &mut Vec<Fence>) -> bool {
+    fences.clear();
     let mut stopped = false;
     while let Ok(extra) = wake.try_recv() {
         match extra {
@@ -735,7 +736,7 @@ fn coalesce(wake: &Receiver<Wake>) -> (Vec<Fence>, bool) {
             }
         }
     }
-    (fences, stopped)
+    stopped
 }
 
 /// How the device is accelerated, if it is.
@@ -810,6 +811,7 @@ fn serve(
         }
         None => plain(),
     };
+    let mut fences = Vec::new();
     loop {
         let first = match wake.recv() {
             Ok(first) => first,
@@ -818,12 +820,15 @@ fn serve(
         // One drain round empties the queues, so kicks that piled up while the worker was busy
         // coalesce into the round they would have joined: a command storm costs one round per
         // round, not one per kick. Fences collected here are answered after the drain.
-        let (first, fences, stopped) = match first {
+        let (first, stopped) = match first {
             Wake::Queue => {
-                let (fences, stopped) = coalesce(&wake);
-                (Wake::Queue, fences, stopped)
+                let stopped = coalesce(&wake, &mut fences);
+                (Wake::Queue, stopped)
             }
-            other => (other, Vec::new(), false),
+            other => {
+                fences.clear();
+                (other, false)
+            }
         };
         let mut used = match first {
             Wake::Queue => drain_control(&mut control, &mem, &mut backend, mode, &irq)
@@ -831,7 +836,7 @@ fn serve(
             Wake::Fence(done) => release_fence(&mut backend, &mut control, &mem, done),
             Wake::Stop => return,
         };
-        for fence in fences {
+        for fence in fences.drain(..) {
             match release_fence(&mut backend, &mut control, &mem, fence) {
                 Ok(any) => used = used.map(|used| used | any),
                 Err(err) => used = used.and(Err(err)),
@@ -1714,12 +1719,16 @@ mod tests {
         wakes.send(Wake::Stop).unwrap();
         wakes.send(Wake::Queue).unwrap();
 
-        let (fences, stopped) = coalesce(&wake);
+        let mut fences = Vec::with_capacity(4);
+        let capacity = fences.capacity();
+        let stopped = coalesce(&wake, &mut fences);
         assert_eq!(
             fences.iter().map(|fence| fence.id).collect::<Vec<_>>(),
             [1, 2],
             "kicks vanish, fences are kept for after the drain"
         );
         assert!(stopped, "a stop ends the loop once the round is done");
+        for _ in fences.drain(..) {}
+        assert_eq!(fences.capacity(), capacity, "fence storage is reused");
     }
 }
