@@ -130,7 +130,8 @@ pub struct Screen {
     spare: Mutex<Vec<u8>>,
     /// The frame before the newest. Handed back one frame later than the newest is replaced, by
     /// when the window has nearly always finished uploading it, so that buffers are reused.
-    previous: Mutex<Pixels>,
+    /// `None` only while `keep` recycles the older frame.
+    previous: Mutex<Option<Pixels>>,
     /// Memory frames can be read into where the GPU samples it, once the window has a GPU.
     shared: Mutex<Option<Arc<SharedPool>>>,
     /// Called after every new frame, on the thread that delivered it.
@@ -155,6 +156,11 @@ enum Pixels {
     Shared(Arc<SharedBuffer>),
 }
 
+enum IncomingPixels {
+    Owned(Vec<u8>),
+    Shared(Arc<SharedBuffer>),
+}
+
 impl Default for Pixels {
     fn default() -> Self {
         Self::Owned(Arc::default())
@@ -167,6 +173,13 @@ impl Pixels {
             Self::Owned(pixels) => pixels,
             Self::Shared(buffer) => buffer.bytes(),
         }
+    }
+}
+
+fn recycle_owned(pixels: Option<Pixels>) -> Vec<u8> {
+    match pixels {
+        Some(Pixels::Owned(pixels)) => Arc::try_unwrap(pixels).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
@@ -267,13 +280,13 @@ impl FrameSink for Screen {
             frame.width,
             frame.height,
             frame.format,
-            Pixels::Owned(Arc::new(pixels)),
+            IncomingPixels::Owned(pixels),
         );
         *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = old;
     }
 
     fn present_owned(&self, width: u32, height: u32, format: u32, pixels: Vec<u8>) -> Vec<u8> {
-        self.keep(width, height, format, Pixels::Owned(Arc::new(pixels)))
+        self.keep(width, height, format, IncomingPixels::Owned(pixels))
     }
 
     fn slot(&self, width: u32, height: u32) -> Option<Box<dyn FrameSlot>> {
@@ -296,7 +309,7 @@ impl FrameSink for Screen {
             width,
             height,
         } = *lent;
-        self.keep(width, height, format, Pixels::Shared(buffer));
+        let _ = self.keep(width, height, format, IncomingPixels::Shared(buffer));
     }
 
     fn wanted(&self) -> bool {
@@ -346,23 +359,40 @@ impl Screen {
         demand.asked = false;
     }
 
-    /// Makes `pixels` the newest frame and tells the listener. Returns the frame before the one
-    /// it replaces if no reader still holds that one, or else an empty buffer.
-    fn keep(&self, width: u32, height: u32, format: u32, pixels: Pixels) -> Vec<u8> {
+    /// Makes the incoming frame the newest and tells the listener. An unshared older owned frame
+    /// supplies the `Arc` allocation for the new frame; its old bytes are returned for reuse.
+    fn keep(&self, width: u32, height: u32, format: u32, incoming: IncomingPixels) -> Vec<u8> {
         self.drawn.fetch_add(1, Ordering::Relaxed);
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut previous = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+        let older = previous.take();
+        let (pixels, recycled) = match (incoming, older) {
+            (IncomingPixels::Owned(pixels), Some(Pixels::Owned(mut old))) => {
+                if let Some(old_pixels) = Arc::get_mut(&mut old) {
+                    let recycled = std::mem::replace(old_pixels, pixels);
+                    (Pixels::Owned(old), recycled)
+                } else {
+                    let recycled = Arc::try_unwrap(old).unwrap_or_default();
+                    (Pixels::Owned(Arc::new(pixels)), recycled)
+                }
+            }
+            (IncomingPixels::Owned(pixels), older) => {
+                (Pixels::Owned(Arc::new(pixels)), recycle_owned(older))
+            }
+            (IncomingPixels::Shared(buffer), older) => {
+                (Pixels::Shared(buffer), recycle_owned(older))
+            }
+        };
         latest.width = width;
         latest.height = height;
         latest.format = format;
         let old = std::mem::replace(&mut latest.pixels, pixels);
         latest.serial += 1;
+        *previous = Some(old);
+        drop(previous);
         drop(latest);
         lock(&self.demand).stale = false;
         self.caught_up.notify_all();
-        let older = std::mem::replace(
-            &mut *self.previous.lock().unwrap_or_else(PoisonError::into_inner),
-            old,
-        );
         let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(listener) = listener.as_ref() {
             listener();
@@ -370,10 +400,7 @@ impl Screen {
         if let Some(recorder) = lock(&self.recorder).as_ref() {
             recorder();
         }
-        match older {
-            Pixels::Owned(pixels) => Arc::try_unwrap(pixels).unwrap_or_default(),
-            Pixels::Shared(_) => Vec::new(),
-        }
+        recycled
     }
 
     /// Has `listener` called after every new frame. It runs on a device thread, so it should only
@@ -588,6 +615,36 @@ mod tests {
         let saved = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(saved, png(&frame(FORMAT_RGBA, 1, 1, &last)).unwrap());
+    }
+
+    #[test]
+    fn unheld_owned_frames_reuse_arc_allocations() {
+        let screen = Screen::default();
+        let show = |byte| screen.present(&frame(FORMAT_RGBA, 1, 1, &[byte; 4]));
+        let owned = |screen: &Screen| {
+            let latest = screen.latest.lock().unwrap();
+            match &latest.pixels {
+                Pixels::Owned(pixels) => Arc::as_ptr(pixels),
+                Pixels::Shared(_) => panic!("expected an owned frame"),
+            }
+        };
+        show(1);
+        show(2);
+        let first = owned(&screen);
+        show(3);
+        show(4);
+        assert_eq!(owned(&screen), first);
+    }
+
+    #[test]
+    fn held_owned_frames_keep_their_bytes() {
+        let screen = Screen::default();
+        screen.present(&frame(FORMAT_RGBA, 1, 1, &[7; 4]));
+        let held = screen.hold_latest().unwrap();
+        for byte in 8u8..20 {
+            screen.present(&frame(FORMAT_RGBA, 1, 1, &[byte; 4]));
+        }
+        held.with(|frame, _| assert_eq!(frame.pixels, &[7u8; 4]));
     }
 
     #[test]
