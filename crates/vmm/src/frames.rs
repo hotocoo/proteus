@@ -156,8 +156,9 @@ enum Pixels {
     Shared(Arc<SharedBuffer>),
 }
 
-enum IncomingPixels {
+enum IncomingPixels<'a> {
     Owned(Vec<u8>),
+    Copy { spare: Vec<u8>, bytes: &'a [u8] },
     Shared(Arc<SharedBuffer>),
 }
 
@@ -272,15 +273,16 @@ struct Latest {
 
 impl FrameSink for Screen {
     fn present(&self, frame: &Frame<'_>) {
-        let mut pixels =
+        let pixels =
             std::mem::take(&mut *self.spare.lock().unwrap_or_else(PoisonError::into_inner));
-        pixels.clear();
-        pixels.extend_from_slice(frame.pixels);
         let old = self.keep(
             frame.width,
             frame.height,
             frame.format,
-            IncomingPixels::Owned(pixels),
+            IncomingPixels::Copy {
+                spare: pixels,
+                bytes: frame.pixels,
+            },
         );
         *self.spare.lock().unwrap_or_else(PoisonError::into_inner) = old;
     }
@@ -360,28 +362,46 @@ impl Screen {
     }
 
     /// Makes the incoming frame the newest and tells the listener. An unshared older owned frame
-    /// supplies the `Arc` allocation for the new frame; its old bytes are returned for reuse.
-    fn keep(&self, width: u32, height: u32, format: u32, incoming: IncomingPixels) -> Vec<u8> {
+    /// supplies the `Arc` allocation for the new frame. Copied frames fill it directly; owned
+    /// frames return the displaced bytes for reuse.
+    fn keep(&self, width: u32, height: u32, format: u32, incoming: IncomingPixels<'_>) -> Vec<u8> {
         self.drawn.fetch_add(1, Ordering::Relaxed);
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut previous = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
         let older = previous.take();
-        let (pixels, recycled) = match (incoming, older) {
-            (IncomingPixels::Owned(pixels), Some(Pixels::Owned(mut old))) => {
-                if let Some(old_pixels) = Arc::get_mut(&mut old) {
-                    let recycled = std::mem::replace(old_pixels, pixels);
-                    (Pixels::Owned(old), recycled)
-                } else {
-                    let recycled = Arc::try_unwrap(old).unwrap_or_default();
-                    (Pixels::Owned(Arc::new(pixels)), recycled)
+        let (pixels, recycled) = match incoming {
+            IncomingPixels::Owned(pixels) => match (pixels, older) {
+                (pixels, Some(Pixels::Owned(mut old))) => {
+                    if let Some(old_pixels) = Arc::get_mut(&mut old) {
+                        let recycled = std::mem::replace(old_pixels, pixels);
+                        (Pixels::Owned(old), recycled)
+                    } else {
+                        let recycled = Arc::try_unwrap(old).unwrap_or_default();
+                        (Pixels::Owned(Arc::new(pixels)), recycled)
+                    }
                 }
-            }
-            (IncomingPixels::Owned(pixels), older) => {
-                (Pixels::Owned(Arc::new(pixels)), recycle_owned(older))
-            }
-            (IncomingPixels::Shared(buffer), older) => {
-                (Pixels::Shared(buffer), recycle_owned(older))
-            }
+                (pixels, older) => (Pixels::Owned(Arc::new(pixels)), recycle_owned(older)),
+            },
+            IncomingPixels::Copy { mut spare, bytes } => match older {
+                Some(Pixels::Owned(mut old)) => {
+                    if let Some(old_pixels) = Arc::get_mut(&mut old) {
+                        old_pixels.clear();
+                        old_pixels.extend_from_slice(bytes);
+                        (Pixels::Owned(old), spare)
+                    } else {
+                        spare.clear();
+                        spare.extend_from_slice(bytes);
+                        let recycled = Arc::try_unwrap(old).unwrap_or_default();
+                        (Pixels::Owned(Arc::new(spare)), recycled)
+                    }
+                }
+                older => {
+                    spare.clear();
+                    spare.extend_from_slice(bytes);
+                    (Pixels::Owned(Arc::new(spare)), recycle_owned(older))
+                }
+            },
+            IncomingPixels::Shared(buffer) => (Pixels::Shared(buffer), recycle_owned(older)),
         };
         latest.width = width;
         latest.height = height;
@@ -634,6 +654,7 @@ mod tests {
         show(3);
         show(4);
         assert_eq!(owned(&screen), first);
+        assert!(screen.spare.lock().unwrap().is_empty());
     }
 
     #[test]
