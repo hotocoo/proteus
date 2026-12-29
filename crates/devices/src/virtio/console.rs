@@ -270,8 +270,12 @@ impl Ports {
             let mut written = 0;
             if let Some(buffer) = chain.next().filter(|buffer| buffer.is_write_only()) {
                 let step = pending.len().min(buffer.len() as usize).min(CHUNK);
-                let chunk: Vec<u8> = pending.iter().take(step).copied().collect();
-                if mem.write_slice(&chunk, buffer.addr()).is_ok() {
+                // Make the deque contiguous in place; no temporary allocation or partial write.
+                let wrote = {
+                    let chunk = pending.make_contiguous();
+                    mem.write_slice(&chunk[..step], buffer.addr()).is_ok()
+                };
+                if wrote {
                     pending.drain(..step);
                     written = step as u32;
                 }
@@ -658,6 +662,27 @@ mod tests {
         assert_eq!(rig.read(second, 3), b"fgh");
         assert_eq!(rig.used_len(receive_queue(2), 0), 5);
         assert_eq!(rig.used_len(receive_queue(2), 1), 3);
+    }
+
+    #[test]
+    fn wrapped_pending_bytes_are_written_in_order() {
+        let mem = memory();
+        let mut rig = Rig::new(&mem);
+        {
+            let mut to_guest = rig.ports.shared.to_guest.lock().unwrap();
+            let pending = &mut to_guest[2];
+            *pending = VecDeque::with_capacity(8);
+            pending.extend(b"abcdefgh");
+            pending.drain(..4);
+            pending.extend(b"ijkl");
+            assert!(
+                pending.as_slices().0.len() < pending.len(),
+                "test must wrap"
+            );
+        }
+        let buffer = rig.post(receive_queue(2), None, 8);
+        assert!(rig.ports.feed_guest(2, &mem).unwrap());
+        assert_eq!(rig.read(buffer, 8), b"efghijkl");
     }
 
     #[test]
