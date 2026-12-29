@@ -44,6 +44,7 @@ fn settling_clips_preserves_waiting_storage_and_order() {
         remember: None,
         encoder: None,
         header: None,
+        scales: Vec::new(),
         recording: None,
         ring: Ring::default(),
         clips: Vec::new(),

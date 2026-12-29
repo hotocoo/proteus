@@ -102,6 +102,7 @@ impl Recorder {
                     remember,
                     encoder: None,
                     header: None,
+                    scales: Vec::new(),
                     recording: None,
                     ring: Ring::default(),
                     clips: Vec::new(),
@@ -450,6 +451,8 @@ struct Worker {
     encoder: Option<Encoder>,
     /// The MP4 header of the pieces in `ring`, once the writer has given it.
     header: Option<Arc<Vec<u8>>>,
+    /// Track clocks parsed from that header, reused for every fragment.
+    scales: Vec<mp4::Timescale>,
     recording: Option<Recording>,
     ring: Ring,
     /// Clips waiting for the second under way, with the moment the pieces must reach.
@@ -630,6 +633,7 @@ impl Worker {
                     // Its time begins at zero again, so older pieces do not go with its own.
                     self.ring.clear();
                     self.header = None;
+                    self.scales.clear();
                     self.encoder = Some(Encoder {
                         writer,
                         size,
@@ -687,8 +691,7 @@ impl Worker {
             };
             if !header {
                 // A piece runs for about `RECORD_PIECE` from where it says it begins.
-                let scales = self.header.as_deref().map(|h| mp4::timescales(h));
-                if let Some(start) = mp4::start(&bytes, &scales.unwrap_or_default()) {
+                if let Some(start) = mp4::start(&bytes, &self.scales) {
                     encoder.reached = start + config::RECORD_PIECE.as_secs_f64();
                 }
             }
@@ -704,6 +707,7 @@ impl Worker {
                 ));
             }
             if header {
+                self.scales = mp4::timescales(&bytes);
                 self.header = Some(Arc::new(bytes));
             } else if replay {
                 self.ring.push(
