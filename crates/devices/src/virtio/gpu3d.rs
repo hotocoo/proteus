@@ -298,6 +298,8 @@ pub struct Gpu3d {
     commands: Vec<u8>,
     /// The last submission's fence ids, kept to read the next one into.
     fences: Vec<u64>,
+    /// Guest backing entries, reused between commands.
+    entries: Vec<(u64, u32)>,
     /// The scanout flushed and not yet read back. It is read after the flush is answered, so
     /// the guest gets on with its next frame meanwhile; nothing the guest sends after the flush
     /// runs before the read, so the frame cannot change under it.
@@ -340,16 +342,20 @@ fn host_ranges(mem: &GuestMemoryMmap, entries: &[(u64, u32)]) -> Result<Vec<Host
         .collect()
 }
 
-fn read_entries(body: &mut Body<'_, impl Read>, count: u32) -> Result<Vec<(u64, u32)>, u32> {
+fn read_entries(
+    body: &mut Body<'_, impl Read>,
+    count: u32,
+    entries: &mut Vec<(u64, u32)>,
+) -> Result<(), u32> {
     if count > MAX_BACKING_ENTRIES {
         return Err(RESP_ERR_INVALID_PARAMETER);
     }
-    (0..count)
-        .map(|_| {
-            let (addr, len, _padding) = (body.u64()?, body.u32()?, body.u32()?);
-            Ok((addr, len))
-        })
-        .collect()
+    entries.clear();
+    for _ in 0..count {
+        let (addr, len, _padding) = (body.u64()?, body.u32()?, body.u32()?);
+        entries.push((addr, len));
+    }
+    Ok(())
 }
 
 impl Gpu3d {
@@ -374,6 +380,7 @@ impl Gpu3d {
             spare: Vec::new(),
             commands: Vec::new(),
             fences: Vec::new(),
+            entries: Vec::new(),
             due: None,
         }
     }
@@ -491,8 +498,8 @@ impl Gpu3d {
             }
             CMD_ATTACH_BACKING => {
                 let (resource, count) = (body.u32()?, body.u32()?);
-                let entries = read_entries(&mut body, count)?;
-                let backing = host_ranges(mem, &entries)?;
+                read_entries(&mut body, count, &mut self.entries)?;
+                let backing = host_ranges(mem, &self.entries)?;
                 let attached = self.renderer.attach_backing(resource, backing);
                 attached.map_err(renderer_failed("backing"))?;
                 Ok(Answer::NoData)
@@ -579,11 +586,11 @@ impl Gpu3d {
                     return Err(RESP_ERR_INVALID_PARAMETER);
                 }
                 self.admit(resource, size)?;
-                let entries = read_entries(&mut body, count)?;
-                let backing = if entries.is_empty() {
+                read_entries(&mut body, count, &mut self.entries)?;
+                let backing = if self.entries.is_empty() {
                     None
                 } else {
-                    Some(host_ranges(mem, &entries)?)
+                    Some(host_ranges(mem, &self.entries)?)
                 };
                 let blob = Blob {
                     ctx,
@@ -1189,6 +1196,29 @@ pub(super) mod tests {
             *log.0.lock().unwrap(),
             ["create 7 3 game", "submit 7 5 [42]", "submit 7 5 [43]"]
         );
+    }
+
+    #[test]
+    fn backing_entries_reuse_their_storage() {
+        let (mut gpu, log, _) = setup(PAGE as usize);
+        let mut backing = words(&[1, 2]);
+        for (addr, len) in [(0u64, 4u32), (4, 4)] {
+            backing.extend(addr.to_le_bytes());
+            backing.extend(len.to_le_bytes());
+            backing.extend(0u32.to_le_bytes());
+        }
+        assert_eq!(
+            run(&mut gpu, CMD_ATTACH_BACKING, 0, &backing),
+            Ok(Answer::NoData)
+        );
+        let allocation = gpu.entries.as_ptr();
+        assert_eq!(
+            run(&mut gpu, CMD_ATTACH_BACKING, 0, &backing),
+            Ok(Answer::NoData)
+        );
+        assert_eq!(gpu.entries.as_ptr(), allocation);
+        assert_eq!(gpu.entries, [(0, 4), (4, 4)]);
+        assert_eq!(*log.0.lock().unwrap(), ["backing 1 2", "backing 1 2"]);
     }
 
     #[test]
