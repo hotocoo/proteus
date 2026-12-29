@@ -296,6 +296,8 @@ pub struct Gpu3d {
     spare: Vec<u8>,
     /// The last submission's commands, kept to read the next one into.
     commands: Vec<u8>,
+    /// The last submission's fence ids, kept to read the next one into.
+    fences: Vec<u64>,
     /// The scanout flushed and not yet read back. It is read after the flush is answered, so
     /// the guest gets on with its next frame meanwhile; nothing the guest sends after the flush
     /// runs before the read, so the frame cannot change under it.
@@ -371,6 +373,7 @@ impl Gpu3d {
             readback: (0, std::time::Duration::ZERO, std::time::Instant::now()),
             spare: Vec::new(),
             commands: Vec::new(),
+            fences: Vec::new(),
             due: None,
         }
     }
@@ -559,10 +562,11 @@ impl Gpu3d {
                 if read.ok() != Some(size as usize) {
                     return Err(RESP_ERR_INVALID_PARAMETER);
                 }
-                let fences = (0..waits)
-                    .map(|_| body.u64())
-                    .collect::<Result<Vec<_>, _>>()?;
-                let submitted = self.renderer.submit(ctx, &mut self.commands, &fences);
+                self.fences.clear();
+                for _ in 0..waits {
+                    self.fences.push(body.u64()?);
+                }
+                let submitted = self.renderer.submit(ctx, &mut self.commands, &self.fences);
                 submitted.map_err(renderer_failed("submit"))?;
                 Ok(Answer::NoData)
             }
@@ -1170,6 +1174,12 @@ pub(super) mod tests {
         submit.extend([9; 5]);
         submit.extend(42u64.to_le_bytes());
         assert_eq!(run(&mut gpu, CMD_SUBMIT_3D, 7, &submit), Ok(Answer::NoData));
+        let allocation = gpu.fences.as_ptr();
+        let mut submit = words(&[5, 1]);
+        submit.extend([9; 5]);
+        submit.extend(43u64.to_le_bytes());
+        assert_eq!(run(&mut gpu, CMD_SUBMIT_3D, 7, &submit), Ok(Answer::NoData));
+        assert_eq!(gpu.fences.as_ptr(), allocation);
         // A submission longer than its body is refused before the renderer sees it.
         assert_eq!(
             run(&mut gpu, CMD_SUBMIT_3D, 7, &words(&[64, 0])),
@@ -1177,7 +1187,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             *log.0.lock().unwrap(),
-            ["create 7 3 game", "submit 7 5 [42]"]
+            ["create 7 3 game", "submit 7 5 [42]", "submit 7 5 [43]"]
         );
     }
 
