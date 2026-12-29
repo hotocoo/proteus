@@ -299,6 +299,10 @@ fn a_file_cut_from_later_in_a_run_begins_at_zero_with_its_tracks_still_in_step()
     };
     let piece = |video, sound| mp4_box(b"moof", &[traf(1, video), traf(2, sound)].concat());
     assert_eq!(mp4::timescales(&header), [(1, 600), (2, 48_000)]);
+    assert_eq!(
+        mp4::start(&piece(2460, 192_000), &[(1, 600), (2, 48_000)]),
+        Some(4.0)
+    );
 
     let path = std::env::temp_dir().join(format!("proteus-origin-{}", std::process::id()));
     let mut out = Output::create(&path).unwrap();

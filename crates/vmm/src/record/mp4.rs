@@ -52,34 +52,43 @@ pub fn timescales(header: &[u8]) -> Vec<Timescale> {
     tracks
 }
 
-/// Where each track of a fragment says it begins: the track, where the time is written, its width
-/// and the time in ticks.
-fn decode_times(piece: &[u8]) -> Vec<(u32, usize, usize, u64)> {
-    let mut times = Vec::new();
+/// Calls `found` for each track's time in a fragment: the track, where the time is written, its
+/// width and the time in ticks.
+fn each_time(piece: &[u8], mut found: impl FnMut(u32, usize, usize, u64)) {
     each(piece, 0..piece.len(), b"traf", &mut |traf| {
         let mut track = None;
         each(piece, traf.clone(), b"tfhd", &mut |b| {
-            track = number(piece, b.start + 4, 4);
+            track = number(piece, b.start + 4, 4).map(|id| id as u32);
         });
         each(piece, traf, b"tfdt", &mut |b| {
             let width = if piece.get(b.start) == Some(&1) { 8 } else { 4 };
             if let (Some(track), Some(time)) = (track, number(piece, b.start + 4, width)) {
-                times.push((track as u32, b.start + 4, width, time));
+                found(track, b.start + 4, width, time);
             }
         });
+    });
+}
+
+/// Where each track of a fragment says it begins: the track, where the time is written, its width
+/// and the time in ticks.
+fn decode_times(piece: &[u8]) -> Vec<(u32, usize, usize, u64)> {
+    let mut times = Vec::new();
+    each_time(piece, |track, at, width, time| {
+        times.push((track, at, width, time))
     });
     times
 }
 
 /// When a fragment begins, in seconds: the earliest of its tracks.
 pub fn start(piece: &[u8], scales: &[Timescale]) -> Option<f64> {
-    decode_times(piece)
-        .into_iter()
-        .filter_map(|(track, .., time)| {
-            let (_, scale) = scales.iter().find(|(id, _)| *id == track)?;
-            Some(time as f64 / *scale as f64)
-        })
-        .reduce(f64::min)
+    let mut earliest: Option<f64> = None;
+    each_time(piece, |track, _, _, time| {
+        if let Some((_, scale)) = scales.iter().find(|(id, _)| *id == track) {
+            let at = time as f64 / *scale as f64;
+            earliest = Some(earliest.map_or(at, |old| old.min(at)));
+        }
+    });
+    earliest
 }
 
 /// Moves a fragment `by` seconds earlier, every track by the same, so sound stays with picture.
